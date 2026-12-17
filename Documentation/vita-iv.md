@@ -1,0 +1,311 @@
+# VITA IV · Board, boot, and limitations
+
+## Sources and scope
+
+- Two identical 4 MiB local dumps, verified against `backup/SHA256SUMS`.
+  The stock ThreadX/Mocor system uses SCI. PiOS loads into RAM.
+- `docs/SC6531E.pdf` identifies the ARM926EJ-S and GSM/GPRS DSP. VITA-specific
+  addresses also come from the reverse-vita notes and board tests.
+- The LCD, keyboard, power, mailbox, Bluetooth, H4/L2CAP transport, VIV1
+  reader, and offline validators were adapted from the experimental pi-os
+  project. That project's interface and scheduler are not used here.
+- `vendor/fpdoom` contains the local 02-monitor-pc SDK with panel initialization,
+  a minimal library, and headers. The tree includes the original license.
+  The `num_turn` table includes the terminator. `sys_event`, `_malloc_init`,
+  and `malloc` retain their symbols for interception and calls in the emulator.
+  The linker script places the stack above the Bluetooth region.
+- [spreadtrum_flash](https://github.com/ilyakurdyukov/spreadtrum_flash) is the
+  basis of the service tools. BIN defaults to `~/VITA-IV/projetos/02-monitor-pc/bin`
+  and FPHELPER to `~/.local/libexec/pi-os/fphelper`. Both can be passed to make.
+  The ARM build does not depend on these executables.
+- `crypto/monocypher.c` and `.h` come from
+  [Monocypher 4.0.2](https://github.com/LoupVaillant/Monocypher/tree/4.0.2/src),
+  with licenses in the file headers. The Linux side uses PyNaCl.
+
+## RAM and peripherals
+
+| Range (exclusive end) | Use |
+| --- | --- |
+| 0x14000000–0x14300000 | Linker range for the image and BSS; heap starts after BSS |
+| End of BSS–end of BSS + approximately 512 KiB | malloc arena, including the temporary USB packet |
+| End of BSS + approximately 512 KiB–0x14374000 | 4 KiB physical pages for stacks, L2 tables, and USR processes |
+| 0x14374000–0x143b0000 | 240 KiB for the Bluetooth controller |
+| 0x143b0000–0x143c0000 | 64 KiB ARM stack |
+| 0x143c0000–0x14400000 | Outside the arena, including the MMU table near the top (0x143fc000) |
+| 0x00400000–0x00500000 | Per-process virtual address space (code at 0x00400000, stack at the top) |
+
+This is the map of the experimental load, not Mocor's reservations.
+The display uses two physical 128×160 RGB565 buffers, each 40,960 bytes.
+The code rotates the view to 160×128. The panel's commercial identity is
+still uncertain. The physical matrix has 19 keys; the red key is separate.
+The table at offset `0x905fc` in the dump contains codes `0x04` and `0x05`
+for the arrows, `0x0d` for the center key, `0x08` and `0x09` for the upper
+keys, and `0x01` for call. The photo guides the emulator's keypad layout.
+The physical function of `0x2b` remains unconfirmed. In PiOS, a short
+press of the red key cancels editing. Holding it for three seconds and
+releasing it requests shutdown. PiOS does not yet offer audio, FM, camera,
+battery measurement, or standalone boot. The phone's FM receiver does not
+provide a bidirectional IP link.
+
+## Terminal path
+
+The SDK initializes the board and calls `init/main.c`. Linux sends a VIV1
+packet once, with a CRC, a private VBT1 payload, the adapter address, and a
+random 32-byte key. The loader uses temporary storage in `/dev/shm`.
+The provisioning USB link and PC must be trusted. CRC detects accidental
+corruption; it does not authenticate the boot.
+
+The VITA initiates Classic Bluetooth L2CAP on PSM 0x1003. Each request has
+a little-endian 64-bit sequence number, ciphertext, and a 16-byte tag.
+XChaCha20-Poly1305 uses a 24-byte nonce consisting of the sequence number,
+direction 0 or 1, and fifteen zero bytes. The response repeats the sequence
+number. The receiver rejects old sequence numbers and invalid tags. A
+session keeps its key and counter across reconnects. Losing the bridge
+requires rebooting. Never reuse `live.bin`. There is no forward secrecy
+or protection against radio unavailability. The protocol has not been audited.
+
+The Bluetooth callback queues one packet at a time. The cooperative
+`remoted` task verifies authentication and calls the interpreter with the
+remote session ID. The response goes only to the transport. The physical
+keyboard uses a separate input path, and the LCD history belongs exclusively
+to the local console. The names `tty1` and `remote` are identifiers for the
+`tty` command. There is no devpts, termios, process group, or POSIX PTY support.
+Each device has one remote session, shared among bridge clients.
+
+The local socket at `~/.local/state/pios/console.sock` accepts the Linux
+user. The bridge resolves allowed destinations in `tools/bridge.py`.
+`PIOS_IFACE` restricts curl to one interface. The phone does not assemble IP
+packets. The kernel handles one request at a time, with a 30-second timeout.
+The `/tmp` volume uses 128 KiB of RAM as FAT12. `/proc/version`,
+`/proc/uptime`, `/proc/tasks`, `/proc/net`, `/proc/meminfo`, and
+`/proc/kmsg` are virtual reads. Each terminal starts a user-mode `sh` process
+on its first command. The line goes into the tty queue, and the shell reads
+it using `SYS_READ`. Every command uses descriptor and service system calls:
+`SYS_OPEN`/`SYS_READ`/`SYS_WRITE`/`SYS_LSEEK`/`SYS_GETDENTS` for file access;
+`SYS_CHDIR`/`SYS_GETCWD`/`SYS_MKDIR`/`SYS_UNLINK`/`SYS_RMDIR`/
+`SYS_UTIME`/`SYS_MOVE`/`SYS_MOUNT`/`SYS_UMOUNT` for directories and metadata;
+`SYS_LIGHT`/`SYS_TASK`/`SYS_NET`/`SYS_SHUTDOWN`/`SYS_KLOG`/
+`SYS_PROCS`/`SYS_JOB`/`SYS_FSLOG` for small privileged services; and
+`SYS_SPAWN`/`SYS_WAIT` for `run`. There is no `SYS_SHELL` bridge:
+syscall 15 returns `ENOSYS`. The process owns its working directory;
+`cd` calls `SYS_CHDIR`, and Tab completion looks up the tty's `sh` through
+`proc_shell_cwd`. If the embedded shell ELF fails to load, the kernel logs
+`proc shell failed` and returns `ENOMEM`.
+
+## User-mode processes
+
+- Each process uses the fixed virtual address range `0x00400000–0x00500000`
+  with 4 KiB pages and its own L2 table. Code is read-only; data, BSS, and the
+  stack are writable. The initial stack is at the top of the range.
+  PiOS supports up to 8 processes and 64 user pages per process, including
+  a stack of 1 to 8 pages. L2 tables and kernel stacks come from the same
+  physical page pool.
+- Custom vectors in `arch/arm/trap.s` handle SWI/SVC, prefetch abort, data
+  abort, undefined instructions, and IRQ. Timer 0 generates a preemption IRQ
+  with a load value of 328. The scheduler switches the TTB via
+  `mmu_switch_user` when it chooses another process. Aborts and undefined
+  instructions in USR become `SIGSEGV`/`SIGILL`. `SIGKILL` cannot be
+  caught. `SYS_SIGACTION` installs handlers, and the Thumb `SYS_SIGRETURN`
+  restorer returns from them. `SIGINT`, `SIGTERM`, and other unhandled
+  signals terminate the process with status `128 + signal`.
+- System calls in `include/pios/proc.h`: `exit`, `yield`, `getpid`, `write`,
+  `kill`, `sigaction`, `sigreturn`, `read`, `open`, `close`, `pipe`,
+  `spawn`, `wait`, `exec`, `tty`, `chdir`, `getcwd`, `lseek`,
+  `getdents`, `mkdir`, `unlink`, `rmdir`, `utime`, `move`, `mount`,
+  `umount`, `light`, `task`, `net`, `shutdown`, `klog`, `procs`,
+  `job`, and `fslog`. Syscall 15, formerly the `SYS_SHELL` bridge, returns
+  `-ENOSYS`. The kernel checks user pointers against the process's mapped pages
+  before copying and returns `-EFAULT` rather than accessing kernel memory
+  directly. A blocking syscall puts the process in `PROC_BLOCKED` and is
+  retried when an event arrives. If a caught signal arrives while the process
+  waits, the syscall returns `-EINTR` and the handler runs.
+- Per-process descriptors 0, 1, and 2 refer to the process's tty console.
+  FAT files use a shared table of 16 open files, with up to 16 descriptors
+  per process. Directories (`O_DIRECTORY` with `SYS_GETDENTS`) and virtual
+  `/proc/*` reads have their own reference-counted tables. Pipes use up to
+  8 single-page buffers (4 KiB each) and count readers and writers to decide
+  whether to block or return `-EAGAIN`, `-EPIPE`, or EOF. There is no
+  `fork`: `spawn` inherits the descriptor table and working directory.
+  `exec` preserves descriptors and the working directory but only replaces
+  the image after validating the ELF. Closing a descriptor or terminating a
+  process releases resources as applicable: pages, TTB/L2, files, directories,
+  and pipes. `wait` reaps the zombie and releases its kernel stack.
+- The loader accepts little-endian ARM ELF32 (`ET_EXEC`, `EM_ARM`) with up
+  to 16 `PT_LOAD` segments. It verifies `filesz <= memsz`, bounds, and a
+  mapped entry point, zeros BSS, and loads from the embedded blob or a FAT
+  path (`/tmp`, `/sd`, `/internal`, `/stock`). The final embedded shell
+  blob is 12,142 bytes and includes `top`. `run` passes no arguments or
+  environment; there is no dynamic linking, `brk`, `mmap`, or Linux/POSIX ABI.
+- Current limitations: drivers and network tasks remain cooperative kernel
+  tasks, accessible only through small service syscalls that do not support
+  arbitrary execution. There is no devpts, termios, process group, PTY,
+  descriptor duplication (`dup`), or multiple remote sessions. FAT remains
+  synchronous and unjournaled. The loader, descriptors, shell, and `top`
+  were exercised in Unicorn. Mode switching, the MMU, vectors, and Timer 0
+  still need dedicated physical VITA testing.
+
+## What has been tested
+
+Unicorn runs the ARM binary from the kernel functions, with simulated events,
+time, LCD output, and transport. The LCD uses Noto Sans Mono Medium in 6×12
+cells with 16 coverage levels. `tools/font.py` generates the table using
+Pillow. The window redraws text from ARM calls at higher resolution. F2
+shows the RGB565 framebuffer directly. The controller test separately
+executes portions of the dump. These tests do not exercise a complete reset,
+RF, the panel registers, or real USB.
+
+### Physical VITA test on December 17, 2026
+
+Image size: 87,348 bytes. SHA-256:
+`85c89f6642a2312b9ce4cf69f724d9f59a8369038b68caecbc08fd85e011f8fc`.
+The first attempt returned `ffffffff`. After reconnecting with 1 held down,
+USB confirmed SPRD3 and 0x65620001. The LCD reported ID 0x7c89f0 without a
+commercial identifier. `proc_init` returned, and the Bluetooth controller
+was ready in 247 ms. The bridge logged the L2CAP link and received authenticated
+responses.
+
+- `procs` showed remote `sh` PID 1 and local `sh` PID 2. The former advanced
+  from 2 to 37 ticks. The counter increments on an acknowledged Timer 0 IRQ.
+  System calls and processes exercised USR/SVC, vectors, and mappings. Direct
+  reads of DACR, TTB, L1/L2, and vectors, an isolation fault test, and
+  timing and preemption measurements under load remain to be done.
+- The remote session ran `mkdir`, `touch`, `write`, `cat`, `cp`, `mv`, `rm`,
+  and `rmdir` successfully in `/tmp`. A second `touch` preserved the file's
+  contents. The test directory was removed. Nothing was written to NOR or the
+  card.
+- `ping` to the bridge returned in 435 ms, including polling. Linux
+  performed the loopback ICMP test. `get example` returned HTML in
+  `/tmp/http`, using HTTPS at the bridge and L2CAP to the device. This does
+  not demonstrate GPRS on the phone.
+- Check the panel and keyboard visually, and verify reconnection and
+  shutdown in separate tests. An `ENOENT` in the local log means the command
+  was not recognized.
+
+Unicorn results for this session:
+
+- `tests/proc.py` passed 10 ARM tests: two processes at the same virtual
+  address using `yield`; MMU isolation with Data Abort, `SIGSEGV`, and
+  `-EFAULT`; timer IRQ preemption; `SIGINT`/`SIGKILL`;
+  `sigaction`/`sigreturn`; FAT descriptors with
+  `O_CREAT`/`O_TRUNC`/`O_APPEND`/`O_EXCL`; `EBADF`/`EINVAL`/`ENOENT`
+  errors; pipe cleanup after `EFAULT`; a blocking pipe inherited by a child;
+  `spawn`/`wait`/`exec` of an ELF in `/tmp`; invalid `exec` preserving the
+  previous image; and a caught signal interrupting a blocking `SYS_READ`
+  with `-EINTR`.
+- `tests/check.py` passed 24 ARM tests, including the `sh` process appearing
+  in `procs` on the remote tty, no `proc shell fallback` in `dmesg`, and
+  `run /tmp/missing.elf` returning `ENOENT` from the user-mode shell.
+- `tests/disks.py` passed 8 tests on disposable images, covering
+  `run /sd/app.elf`, propagation of `cd /sd` to the process, invalid and
+  missing ELF files, and FAT persistence. `make check-storage` and
+  `make preview` also passed.
+- `make check` builds the native binary and verifies the local SHA-256
+  checksums. The shell ELF in the blob was 5,092 bytes. The ARM binary
+  measured 78,524 bytes of text and 336,112 bytes of BSS in the last build
+  of this session. These tests and measurements do not constitute physical
+  validation.
+
+The reverse-vita `rede/modem-sim.md` analysis points to 16 tasks in the
+first GSM group and another 8 for the second SIM, SIM base 0x89000000 with IRQ
+17, and DSP IRQ 21. It does not establish a usable AT port. DSP initialization,
+calibration, Layer 1, network registration, SIM authentication, and a GPRS data
+context are still missing. PiOS sends no commands to the internal modem.
+
+## Storage
+
+The stack uses [FatFs R0.16](../vendor/fatfs/README.md). The SDIO and NV
+indexing drivers were adapted from the pi-os tests. `fs/block.c` exposes
+separate volumes and bounds-checks every operation. The kernel never formats
+the card or NOR flash. The emulator window creates a private image only when
+the file does not already exist. The native test uses an existing image
+specified by `PIOS_SD_IMAGE`. Do not open it from two instances.
+
+On the device, `drivers/mmc/media.c` verifies each sector write by reading it
+back. The controller uses an aligned 512-byte DMA buffer. An error stops access
+until the volume is unmounted. Copies use a temporary file and publish via
+rename. FAT is not transactional; a reset or power loss during a write can
+leave a temporary file or inconsistencies. Process descriptors use the same
+FatFs. Opening `/stock` for writing fails with `-EROFS`. The loop is
+cooperative. Mounting can take up to 3 seconds, and a transfer can delay keypad
+input and remote responses.
+
+The 4 MiB flash holds firmware and board configuration as well as filesystem
+records. The NV reader verifies the layout and checksums of active items
+0xb54 through 0xbed. The 154 logical sectors of 512 bytes include the BPB,
+one FAT, the root directory, and 120 data clusters. Only 53 sectors are
+available in this dump. `/internal` first checks for altered sectors in
+RAM, then falls back to the stock reader. There is no NOR write path.
+The NV controller needs to be reconstructed and bench-tested before enabling
+persistence.
+
+FAT timestamps use Linux local time synchronized through the authenticated
+link and the kernel counter. The bridge updates the value every minute.
+Timestamps are unavailable before synchronization or after 24 hours without
+an update.
+
+## Diagnostics
+
+The kernel keeps 64 events in RAM and lists the most recent first. Physical SD
+logs include err, step, cmd, and why as defined in `drivers/mmc/sd_ro.h` and
+`drivers/mmc/sd_ro.c`. An emulated disk error reports the operation and LBA.
+`EIO` can also indicate missing NV data. `ENODEV` means an unavailable
+volume, `ENOTFAT` an incompatible format, `EROFS` write protection, `EEXIST`
+an existing destination that cannot be overwritten, and `EBUSY` a busy
+resource. The emulator watches the ARM `log_commit` call and mirrors events
+to Linux. `emulator.log` and `bridge.log` are in `~/.local/state/pios/log`,
+rotating at 128 KiB with up to three copies per application. Do not log file
+contents, keystrokes, packets, addresses, or user names.
+
+### Physical reload and interactive terminal on December 17, 2026
+
+The new RAM boot used an 88,072-byte image with SHA-256
+`7759ccb7b698054c00028d50c33d6407ad0a6d4f57b0d1b895c549edbed80325`.
+The L2CAP link recovered after USB reconnection. In an Arch pseudoterminal, a
+`vita` session showed the remote tty, two `top` samples at 7,109 and 8,127 ms
+of uptime, two bridge pongs at 757 and 813 ms, `pwd`, and `exit`. Ctrl+C
+stopped each update and kept the session open. The client controls repetition
+on Arch; tty1 controls it on ARM. The latter was tested with keyboard events
+in Unicorn. The physical key combination still needs confirmation.
+
+### Volume and disconnect diagnostics
+
+`SYS_DISKS` (36) provides `df`, `df -h`, and `lsblk`. Capacities come from
+`media_open`, the identified NV volume, and the RAM disk. The first `df`
+forces a FAT cluster count after the card is mounted. Later calls use FatFs's
+cached count. On ARM, the initial FAT32 scan reads one sector per scheduler
+pass. This was tested with a 64 MiB Unicorn image and an external integrity
+check.
+
+After the 17:58 boot, the bridge logged `TimeoutError` at 18:00:46. The
+available log does not distinguish between radio loss and a stall on the
+device or client. The following version separates Unix client failures from
+L2CAP failures and waits up to 9 seconds for a reply. The device closes ACL
+after replying to the L2CAP close request or after 20 seconds without service
+traffic. The session key and counters survive reconnection. Interrupted
+commands are not resent. The controller test in `tests/channel.c` uses a
+simulated mailbox.
+
+### Physical storage and reconnection test
+
+The first 89,600-byte image mounted the FAT32 card. The synchronous `df`
+count exceeded the bridge's 9-second limit. The ARM log recorded the drop at
+22,501 ms, HCI disconnect reason 22, and a new link at 27,215 ms. The bridge
+confirmed reauthentication without reboot. The next `ping` took 453 ms and the
+second `df` took 77 ms. This demonstrates a cause of a timeout without
+attributing the earlier drop to the SD card. The count found 15,489,024 usable
+512-byte sectors, 120 of them in use. The test did not write to the media.
+
+### Incremental FAT32 scan and CPU accounting
+
+The 89,992-byte image completed the physical VITA scan between 6,601 and
+20,130 ms of uptime. L2CAP responded to status queries during the scan. The
+verification `ping` took 357 ms.
+
+`SYS_CPU` (37) reads the SDK's millisecond counter on each process switch and
+at query time. It accumulates the interval against the previous process.
+The calculation includes synchronous system calls and may include I/O wait.
+The remaining share includes polling. It does not measure cycles, idle time,
+or load average. Unsigned subtraction handles counter wraparound. The first
+sample, intervals under 100 ms or over one hour, and reused slots cannot
+produce a percentage per PID without a valid baseline. The client queries
+`top`, `cpu`, `procs`, and `ps` sequentially, so the tables are not atomic.

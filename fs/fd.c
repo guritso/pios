@@ -1,0 +1,642 @@
+#include <string.h>
+#include "pios.h"
+#include "pios/fd.h"
+#include "pios/proc.h"
+#include "pios/storage.h"
+
+int vfs_lookup(const char *base, const char *in, char *rooted, char *native);
+
+struct kfile {
+    uint8_t used;
+    uint8_t flags;
+    uint8_t refs;
+    FIL fil;
+};
+
+enum { KDIR_FAT = 0, KDIR_ROOT = 1, KDIR_PROC = 2 };
+
+struct kdir {
+    uint8_t used;
+    uint8_t refs;
+    uint8_t kind;
+    uint16_t pos;
+    DIR dir;
+};
+
+struct kvirt {
+    uint8_t used;
+    uint8_t refs;
+    uint8_t kind;
+    uint32_t off;
+};
+
+struct kpipe {
+    uint8_t used;
+    uint8_t readers;
+    uint8_t writers;
+    uint8_t *buf;
+    unsigned head;
+    unsigned tail;
+    unsigned count;
+};
+
+static struct kfile kfiles[MAX_OPEN_FILES];
+static struct kdir kdirs[MAX_OPEN_FILES];
+static struct kvirt kvirts[MAX_OPEN_FILES];
+static struct kpipe pipes[MAX_PIPES];
+
+static int map_fr(FRESULT rc)
+{
+    return fs_errno(rc);
+}
+
+static int alloc_fd(struct proc *p)
+{
+    for (int i = 0; i < MAX_FDS; ++i)
+        if (p->fds[i].type == FD_NONE)
+            return i;
+    return -EMFILE_;
+}
+
+static void free_fd_slot(struct proc *p, int fd)
+{
+    if (fd >= 0 && fd < MAX_FDS)
+        memset(&p->fds[fd], 0, sizeof p->fds[fd]);
+}
+
+static int fd_readable(const struct pfd *ent)
+{
+    int acc = ent->flags & O_ACCMODE;
+    return acc == O_RDONLY || acc == O_RDWR;
+}
+
+static int fd_writable(const struct pfd *ent)
+{
+    int acc = ent->flags & O_ACCMODE;
+    return acc == O_WRONLY || acc == O_RDWR;
+}
+
+void fd_stdio(struct proc *p, int tty)
+{
+    memset(p->fds, 0, sizeof p->fds);
+    p->tty = tty;
+    p->fds[0].type = FD_CONSOLE;
+    p->fds[0].flags = O_RDONLY;
+    p->fds[1].type = FD_CONSOLE;
+    p->fds[1].flags = O_WRONLY;
+    p->fds[2].type = FD_CONSOLE;
+    p->fds[2].flags = O_WRONLY;
+}
+
+int fd_inherit(struct proc *dst, const struct proc *src)
+{
+    for (int i = 0; i < MAX_FDS; ++i) {
+        const struct pfd *e = &src->fds[i];
+        if (e->type == FD_FAT && (e->index >= MAX_OPEN_FILES || !kfiles[e->index].used))
+            return -EBADF_;
+        if (e->type == FD_DIR && (e->index >= MAX_OPEN_FILES || !kdirs[e->index].used))
+            return -EBADF_;
+        if (e->type == FD_VIRTUAL && (e->index >= MAX_OPEN_FILES || !kvirts[e->index].used))
+            return -EBADF_;
+        if (e->type == FD_PIPE && (e->index >= MAX_PIPES || !pipes[e->index].used))
+            return -EBADF_;
+    }
+    memcpy(dst->fds, src->fds, sizeof dst->fds);
+    for (int i = 0; i < MAX_FDS; ++i) {
+        struct pfd *e = &dst->fds[i];
+        if (e->type == FD_FAT) {
+            kfiles[e->index].refs++;
+        } else if (e->type == FD_DIR) {
+            kdirs[e->index].refs++;
+        } else if (e->type == FD_VIRTUAL) {
+            kvirts[e->index].refs++;
+        } else if (e->type == FD_PIPE) {
+            if ((e->flags & 3) == O_RDONLY)
+                pipes[e->index].readers++;
+            else
+                pipes[e->index].writers++;
+        }
+    }
+    return 0;
+}
+
+void fd_close_all(struct proc *p)
+{
+    for (int i = 0; i < MAX_FDS; ++i)
+        if (p->fds[i].type != FD_NONE)
+            fd_close(p, i);
+}
+
+int fd_close(struct proc *p, int fd)
+{
+    if (!p || fd < 0 || fd >= MAX_FDS || p->fds[fd].type == FD_NONE)
+        return -EBADF_;
+    struct pfd *e = &p->fds[fd];
+    if (e->type == FD_FAT) {
+        unsigned idx = e->index;
+        if (idx < MAX_OPEN_FILES && kfiles[idx].used) {
+            if (kfiles[idx].refs)
+                kfiles[idx].refs--;
+            if (!kfiles[idx].refs) {
+                f_close(&kfiles[idx].fil);
+                memset(&kfiles[idx], 0, sizeof kfiles[idx]);
+            }
+        }
+    } else if (e->type == FD_DIR) {
+        unsigned idx = e->index;
+        if (idx < MAX_OPEN_FILES && kdirs[idx].used) {
+            if (kdirs[idx].refs)
+                kdirs[idx].refs--;
+            if (!kdirs[idx].refs) {
+                if (kdirs[idx].kind == KDIR_FAT)
+                    f_closedir(&kdirs[idx].dir);
+                memset(&kdirs[idx], 0, sizeof kdirs[idx]);
+            }
+        }
+    } else if (e->type == FD_VIRTUAL) {
+        unsigned idx = e->index;
+        if (idx < MAX_OPEN_FILES && kvirts[idx].used) {
+            if (kvirts[idx].refs)
+                kvirts[idx].refs--;
+            if (!kvirts[idx].refs)
+                memset(&kvirts[idx], 0, sizeof kvirts[idx]);
+        }
+    } else if (e->type == FD_PIPE) {
+        unsigned idx = e->index;
+        if (idx < MAX_PIPES && pipes[idx].used) {
+            struct kpipe *pipe = &pipes[idx];
+            if ((e->flags & 3) == O_RDONLY) {
+                if (pipe->readers)
+                    pipe->readers--;
+            } else {
+                if (pipe->writers)
+                    pipe->writers--;
+            }
+            if (!pipe->readers && !pipe->writers) {
+                if (pipe->buf)
+                    page_free((uintptr_t)pipe->buf);
+                memset(pipe, 0, sizeof *pipe);
+            }
+        }
+    }
+    memset(e, 0, sizeof *e);
+    return 0;
+}
+
+static int virtual_kind(const char *rooted)
+{
+    if (!strcmp(rooted, "/proc/version"))
+        return INFO_VERSION;
+    if (!strcmp(rooted, "/proc/uptime"))
+        return INFO_UPTIME;
+    if (!strcmp(rooted, "/proc/meminfo"))
+        return INFO_MEMINFO;
+    if (!strcmp(rooted, "/proc/tasks"))
+        return INFO_TASKS;
+    if (!strcmp(rooted, "/proc/net"))
+        return INFO_NET;
+    if (!strcmp(rooted, "/proc/kmsg"))
+        return INFO_KMSG;
+    return 0;
+}
+
+static int proc_namespace(const char *rooted)
+{
+    return !strncmp(rooted, "/proc", 5) && (!rooted[5] || rooted[5] == '/');
+}
+
+static int mount_root_path(const char *rooted)
+{
+    return !strcmp(rooted, "/tmp") || !strcmp(rooted, "/sd") ||
+           !strcmp(rooted, "/internal") || !strcmp(rooted, "/stock");
+}
+
+static int stock_rooted(const char *rooted)
+{
+    return !strcmp(rooted, "/stock") || !strncmp(rooted, "/stock/", 7);
+}
+
+int fd_open(struct proc *p, const char *path, int flags)
+{
+    if (!p || !path || !*path)
+        return -EINVAL_;
+    int acc = flags & O_ACCMODE;
+    if (acc == O_ACCMODE)
+        return -EINVAL_;
+    int want_read = acc == O_RDONLY || acc == O_RDWR;
+    int want_write = acc == O_WRONLY || acc == O_RDWR;
+    char base[PATH_CAP], rooted[PATH_CAP], native[PATH_CAP];
+    strcpy(base, p->cwd[0] ? p->cwd : "/tmp");
+    if (!vfs_canon(base, path, rooted))
+        return -EINVAL_;
+
+    if (flags & O_DIRECTORY) {
+        if (acc != O_RDONLY || (flags & (O_CREAT | O_TRUNC | O_APPEND | O_EXCL)))
+            return -EINVAL_;
+        int kind = 0;
+        if (!strcmp(rooted, "/"))
+            kind = KDIR_ROOT;
+        else if (!strcmp(rooted, "/proc"))
+            kind = KDIR_PROC;
+        else if (virtual_kind(rooted))
+            return -ENOTDIR_;
+        else if (proc_namespace(rooted))
+            return -ENOENT_;
+        else {
+            int rc = vfs_lookup(base, path, rooted, native);
+            if (rc)
+                return rc;
+        }
+        struct kdir *d = NULL;
+        for (unsigned i = 0; i < MAX_OPEN_FILES; ++i) {
+            if (!kdirs[i].used) {
+                d = &kdirs[i];
+                break;
+            }
+        }
+        if (!d)
+            return -ENOMEM_;
+        int fd = alloc_fd(p);
+        if (fd < 0)
+            return fd;
+        memset(d, 0, sizeof *d);
+        if (kind == KDIR_FAT) {
+            fs_init();
+            FRESULT fr = f_opendir(&d->dir, native);
+            if (fr)
+                return map_fr(fr);
+        }
+        d->used = 1;
+        d->refs = 1;
+        d->kind = (uint8_t)kind;
+        p->fds[fd].type = FD_DIR;
+        p->fds[fd].flags = (uint8_t)flags;
+        p->fds[fd].index = (uint16_t)(d - kdirs);
+        return fd;
+    }
+
+    if (!strcmp(rooted, "/") || !strcmp(rooted, "/proc"))
+        return -EISDIR_;
+    int kind = virtual_kind(rooted);
+    if (kind) {
+        if (!want_read || want_write || (flags & (O_CREAT | O_TRUNC | O_APPEND | O_EXCL)) ||
+            (flags & O_ACCMODE) != O_RDONLY)
+            return -EROFS_;
+        struct kvirt *v = NULL;
+        for (unsigned i = 0; i < MAX_OPEN_FILES; ++i) {
+            if (!kvirts[i].used) {
+                v = &kvirts[i];
+                break;
+            }
+        }
+        if (!v)
+            return -ENOMEM_;
+        int fd = alloc_fd(p);
+        if (fd < 0)
+            return fd;
+        memset(v, 0, sizeof *v);
+        v->used = 1;
+        v->refs = 1;
+        v->kind = (uint8_t)kind;
+        p->fds[fd].type = FD_VIRTUAL;
+        p->fds[fd].flags = (uint8_t)flags;
+        p->fds[fd].index = (uint16_t)(v - kvirts);
+        return fd;
+    }
+    if (proc_namespace(rooted))
+        return -ENOENT_;
+    int rc = vfs_lookup(base, path, rooted, native);
+    if (rc)
+        return rc;
+
+    if (want_write) {
+        if (mount_root_path(rooted))
+            return -EBUSY_;
+        if (stock_rooted(rooted))
+            return -EROFS_;
+        if (copy_busy())
+            return -EBUSY_;
+        fs_init();
+        FILINFO st;
+        if (!f_stat(native, &st) && (st.fattrib & AM_DIR))
+            return -EISDIR_;
+    }
+    fs_init();
+    struct kfile *slot = NULL;
+    for (unsigned i = 0; i < MAX_OPEN_FILES; ++i) {
+        if (!kfiles[i].used) {
+            slot = &kfiles[i];
+            break;
+        }
+    }
+    if (!slot)
+        return -ENOMEM_;
+    int fd = alloc_fd(p);
+    if (fd < 0)
+        return fd;
+    BYTE mode = 0;
+    if (want_read)
+        mode |= FA_READ;
+    if (want_write) {
+        mode |= FA_WRITE;
+        if ((flags & O_CREAT) && (flags & O_EXCL))
+            mode |= FA_CREATE_NEW;
+        else if ((flags & O_CREAT) && (flags & O_TRUNC))
+            mode |= FA_CREATE_ALWAYS;
+        else if (flags & O_CREAT)
+            mode |= FA_OPEN_ALWAYS;
+        else
+            mode |= FA_OPEN_EXISTING;
+    }
+    memset(slot, 0, sizeof *slot);
+    FRESULT fr = f_open(&slot->fil, native, mode);
+    if (fr)
+        return map_fr(fr);
+    if (want_write && (flags & O_TRUNC) && !((flags & O_CREAT) && (flags & O_EXCL))) {
+        fr = f_truncate(&slot->fil);
+        if (fr) {
+            f_close(&slot->fil);
+            memset(slot, 0, sizeof *slot);
+            return map_fr(fr);
+        }
+    }
+    if (want_write && (flags & O_APPEND)) {
+        fr = f_lseek(&slot->fil, f_size(&slot->fil));
+        if (fr) {
+            f_close(&slot->fil);
+            memset(slot, 0, sizeof *slot);
+            return map_fr(fr);
+        }
+    }
+    slot->used = 1;
+    slot->flags = (uint8_t)flags;
+    slot->refs = 1;
+    p->fds[fd].type = FD_FAT;
+    p->fds[fd].flags = (uint8_t)flags;
+    p->fds[fd].index = (uint16_t)(slot - kfiles);
+    return fd;
+}
+
+long fd_read(struct proc *p, int fd, void *buf, uint32_t len)
+{
+    if (!p || fd < 0 || fd >= MAX_FDS || p->fds[fd].type == FD_NONE)
+        return -EBADF_;
+    struct pfd *e = &p->fds[fd];
+    if (!fd_readable(e))
+        return -EBADF_;
+    if (!len)
+        return 0;
+    if (e->type == FD_CONSOLE)
+        return tty_console_read(p->tty, buf, len);
+    if (e->type == FD_VIRTUAL) {
+        if (e->index >= MAX_OPEN_FILES || !kvirts[e->index].used)
+            return -EBADF_;
+        struct kvirt *v = &kvirts[e->index];
+        char tmp[512];
+        int total = proc_info_text(v->kind, tmp, sizeof tmp);
+        if (total < 0)
+            return total;
+        if (v->off >= (uint32_t)total)
+            return 0;
+        uint32_t avail = (uint32_t)total - v->off;
+        uint32_t n = len < avail ? len : avail;
+        memcpy(buf, tmp + v->off, n);
+        v->off += n;
+        return (long)n;
+    }
+    if (e->type == FD_FAT) {
+        if (e->index >= MAX_OPEN_FILES || !kfiles[e->index].used)
+            return -EBADF_;
+        UINT n = 0;
+        FRESULT rc = f_read(&kfiles[e->index].fil, buf, (UINT)len, &n);
+        if (rc)
+            return map_fr(rc);
+        return n;
+    }
+    if (e->type == FD_PIPE) {
+        if (e->index >= MAX_PIPES || !pipes[e->index].used)
+            return -EBADF_;
+        struct kpipe *pipe = &pipes[e->index];
+        if (!pipe->count) {
+            if (!pipe->writers)
+                return 0;
+            return -EAGAIN_;
+        }
+        uint32_t n = len < pipe->count ? len : pipe->count;
+        uint8_t *dst = (uint8_t *)buf;
+        for (uint32_t i = 0; i < n; ++i) {
+            dst[i] = pipe->buf[pipe->head];
+            pipe->head = (pipe->head + 1) % PIPE_CAPACITY;
+        }
+        pipe->count -= n;
+        return (long)n;
+    }
+    return e->type == FD_DIR ? -EISDIR_ : -EBADF_;
+}
+
+long fd_write(struct proc *p, int fd, const void *buf, uint32_t len)
+{
+    if (!p || fd < 0 || fd >= MAX_FDS || p->fds[fd].type == FD_NONE)
+        return -EBADF_;
+    struct pfd *e = &p->fds[fd];
+    if (!fd_writable(e))
+        return -EBADF_;
+    if (e->type == FD_CONSOLE)
+        return tty_console_write(p->tty, buf, len);
+    if (e->type == FD_FAT) {
+        if (e->index >= MAX_OPEN_FILES || !kfiles[e->index].used)
+            return -EBADF_;
+        if (kfiles[e->index].flags & O_APPEND) {
+            FRESULT rc = f_lseek(&kfiles[e->index].fil, f_size(&kfiles[e->index].fil));
+            if (rc)
+                return map_fr(rc);
+        }
+        UINT n = 0;
+        FRESULT rc = f_write(&kfiles[e->index].fil, buf, (UINT)len, &n);
+        if (rc)
+            return map_fr(rc);
+        return n;
+    }
+    if (e->type == FD_PIPE) {
+        if (e->index >= MAX_PIPES || !pipes[e->index].used)
+            return -EBADF_;
+        struct kpipe *pipe = &pipes[e->index];
+        if (!pipe->readers)
+            return -EPIPE_;
+        if (!len)
+            return 0;
+        unsigned free = PIPE_CAPACITY - pipe->count;
+        if (!free)
+            return -EAGAIN_;
+        uint32_t n = len < free ? len : free;
+        const uint8_t *src = (const uint8_t *)buf;
+        for (uint32_t i = 0; i < n; ++i) {
+            pipe->buf[pipe->tail] = src[i];
+            pipe->tail = (pipe->tail + 1) % PIPE_CAPACITY;
+        }
+        pipe->count += n;
+        return (long)n;
+    }
+    return e->type == FD_DIR || e->type == FD_VIRTUAL ? -EISDIR_ : -EBADF_;
+}
+
+long fd_lseek(struct proc *p, int fd, int32_t offset, int whence)
+{
+    if (!p || fd < 0 || fd >= MAX_FDS || p->fds[fd].type == FD_NONE)
+        return -EBADF_;
+    struct pfd *e = &p->fds[fd];
+    if (e->type == FD_FAT) {
+        if (e->index >= MAX_OPEN_FILES || !kfiles[e->index].used)
+            return -EBADF_;
+        FIL *f = &kfiles[e->index].fil;
+        long long size = (long long)f_size(f);
+        long long base;
+        if (whence == SEEK_SET_)
+            base = 0;
+        else if (whence == SEEK_CUR_)
+            base = (long long)f_tell(f);
+        else if (whence == SEEK_END_)
+            base = size;
+        else
+            return -EINVAL_;
+        long long pos = base + offset;
+        if (pos < 0 || pos > size)
+            return -EINVAL_;
+        FRESULT rc = f_lseek(f, (FSIZE_t)pos);
+        if (rc)
+            return map_fr(rc);
+        return (long)pos;
+    }
+    if (e->type == FD_VIRTUAL) {
+        if (e->index >= MAX_OPEN_FILES || !kvirts[e->index].used)
+            return -EBADF_;
+        struct kvirt *v = &kvirts[e->index];
+        char tmp[512];
+        int total = proc_info_text(v->kind, tmp, sizeof tmp);
+        if (total < 0)
+            return total;
+        long long base;
+        if (whence == SEEK_SET_)
+            base = 0;
+        else if (whence == SEEK_CUR_)
+            base = v->off;
+        else if (whence == SEEK_END_)
+            base = total;
+        else
+            return -EINVAL_;
+        long long pos = base + offset;
+        if (pos < 0 || pos > total)
+            return -EINVAL_;
+        v->off = (uint32_t)pos;
+        return (long)pos;
+    }
+    return -EINVAL_;
+}
+
+int fd_getdents(struct proc *p, int fd, char *name, uint32_t cap)
+{
+    if (!p || fd < 0 || fd >= MAX_FDS || p->fds[fd].type != FD_DIR)
+        return -EBADF_;
+    struct pfd *e = &p->fds[fd];
+    if (e->index >= MAX_OPEN_FILES || !kdirs[e->index].used)
+        return -EBADF_;
+    if (!name || cap < 2)
+        return -EINVAL_;
+    struct kdir *d = &kdirs[e->index];
+    if (d->kind == KDIR_ROOT || d->kind == KDIR_PROC) {
+        static const char *const root_names[] = {"tmp", "sd", "internal", "stock", "proc"};
+        static const char *const proc_names[] = {"version", "uptime", "meminfo",
+                                                 "tasks",   "net",    "kmsg"};
+        const char *s;
+        if (d->kind == KDIR_ROOT) {
+            if (d->pos >= 5)
+                return 0;
+            s = root_names[d->pos++];
+        } else {
+            if (d->pos >= 6)
+                return 0;
+            s = proc_names[d->pos++];
+        }
+        unsigned n = (unsigned)strlen(s);
+        if (n + 1 > cap)
+            return -ENAMETOOLONG_;
+        memcpy(name, s, n + 1);
+        return d->kind == KDIR_ROOT ? 2 : 1;
+    }
+    FILINFO info;
+    FRESULT rc = f_readdir(&d->dir, &info);
+    if (rc)
+        return map_fr(rc);
+    if (!info.fname[0])
+        return 0;
+    const char *s = info.fname;
+    unsigned slen = (unsigned)strlen(s);
+    if (slen > 120 && info.altname[0]) {
+        s = info.altname;
+        slen = (unsigned)strlen(s);
+    }
+    char tmp[121];
+    unsigned outlen = slen;
+    if (slen > 120) {
+        outlen = 120;
+        for (unsigned i = 0; i < outlen; ++i) {
+            unsigned char c = (unsigned char)s[i];
+            tmp[i] = (i >= 117) ? '.' : (c > 126 || c < 32 ? '?' : (char)c);
+        }
+    } else {
+        for (unsigned i = 0; i < outlen; ++i) {
+            unsigned char c = (unsigned char)s[i];
+            tmp[i] = (c > 126 || c < 32) ? '?' : (char)c;
+        }
+    }
+    tmp[outlen] = 0;
+    if (outlen + 1 > cap)
+        return -ENAMETOOLONG_;
+    memcpy(name, tmp, outlen + 1);
+    return (info.fattrib & AM_DIR) ? 2 : 1;
+}
+
+int fd_pipe(struct proc *p, int out[2])
+{
+    if (!p || !out)
+        return -EINVAL_;
+    struct kpipe *pipe = NULL;
+    for (unsigned i = 0; i < MAX_PIPES; ++i) {
+        if (!pipes[i].used) {
+            pipe = &pipes[i];
+            break;
+        }
+    }
+    if (!pipe)
+        return -ENOMEM_;
+    int rfd = alloc_fd(p);
+    if (rfd < 0)
+        return rfd;
+    uintptr_t page = page_alloc();
+    if (!page) {
+        free_fd_slot(p, rfd);
+        return -ENOMEM_;
+    }
+    /* Mark the read end before allocating the write end. */
+    memset(pipe, 0, sizeof *pipe);
+    pipe->used = 1;
+    pipe->buf = (uint8_t *)page;
+    pipe->readers = 1;
+    pipe->writers = 1;
+    p->fds[rfd].type = FD_PIPE;
+    p->fds[rfd].flags = O_RDONLY;
+    p->fds[rfd].index = (uint16_t)(pipe - pipes);
+    int wfd = alloc_fd(p);
+    if (wfd < 0) {
+        free_fd_slot(p, rfd);
+        page_free(page);
+        memset(pipe, 0, sizeof *pipe);
+        return wfd;
+    }
+    p->fds[wfd].type = FD_PIPE;
+    p->fds[wfd].flags = O_WRONLY;
+    p->fds[wfd].index = (uint16_t)(pipe - pipes);
+    out[0] = rfd;
+    out[1] = wfd;
+    return 0;
+}

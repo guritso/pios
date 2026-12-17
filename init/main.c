@@ -1,0 +1,100 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "syscode.h"
+#include "pios.h"
+#include "pios/storage.h"
+#include "pios/layout.h"
+#include "pios/proc.h"
+#include "drivers/bluetooth/bluetooth.h"
+#include "net/bluetooth/channel.h"
+#include "crypto/monocypher.h"
+#include "update.h"
+
+static int ready;
+__attribute__((used, noinline)) size_t app_mem_reserve(void *start, size_t size)
+{
+    uintptr_t p = (uintptr_t)start;
+    if (p >= BT_RAM_BASE || p + size != 0x143fc000)
+        return 0;
+    uintptr_t pool = (p + 512u * 1024u + PAGE_SIZE - 1u) & ~(uintptr_t)(PAGE_SIZE - 1u);
+    if (pool > BT_RAM_BASE)
+        pool = BT_RAM_BASE;
+    page_init(pool, BT_RAM_BASE);
+    heap_base = p;
+    heap_bytes = pool - p;
+    return heap_bytes;
+}
+
+static int read_usb(void *f, uint8_t *buf, unsigned n) { return fread(buf, 1, n, f); }
+
+static void provision(void)
+{
+    const unsigned size = sizeof(struct bt_packet) + 6 + 32;
+    uint8_t *buf = malloc(size);
+    if (!buf)
+        return;
+    FILE *f = fopen("live.bin", "rb");
+    uint32_t len = 0;
+    if (f) {
+        int ok = update_receive(read_usb, f, buf, size, &len, NULL) == UPDATE_READY;
+        fclose(f);
+        if (ok && len == size && !memcmp(buf, "VBT1", 4)) {
+            char status[40];
+            bt_test((struct bt_packet *)buf, status);
+            output(status);
+            if (!strcmp(status, "BT 17.47.4")) {
+                remote_init(buf + size - 32);
+                channel_start(buf + sizeof(struct bt_packet));
+                ready = 1;
+            }
+        }
+    }
+    crypto_wipe(buf, size);
+    free(buf);
+}
+void channel_request(const uint8_t *data, unsigned n) { remote_enqueue(data, n); }
+
+__attribute__((noinline, used)) int remote_send(const uint8_t *data, unsigned n)
+{
+    return channel_send(data, n);
+}
+__attribute__((noinline, used)) void radio(void)
+{
+    if (ready) {
+        channel_poll();
+        online = channel_ready();
+    }
+}
+extern void board_off(void);
+int main(void)
+{
+    if (sys_data.chip_id != 0x65620001 || sys_data.display.w2 != WIDTH ||
+        sys_data.display.h2 != HEIGHT)
+        return 1;
+    sys_data.page_reset = 1;
+    sys_start();
+    printf("PiOS: LCD started, entering proc_init\n");
+    fflush(stdout);
+    proc_init();
+    printf("PiOS: proc_init returned, starting USB provisioning\n");
+    fflush(stdout);
+    klog("kernel", "boot", "USB");
+    output("PiOS boot USB");
+    refresh();
+    provision();
+    klog("bt", "provision", ready ? "ready" : "unavailable");
+    printf("PiOS USB done, BT=%d\n", ready);
+    fflush(stdout);
+    output("help   # enter");
+    output("* erase  2-9 abc");
+    unsigned start = sys_timer_ms();
+    while (!shutdown_pending)
+        schedule(sys_timer_ms() - start);
+    start = sys_timer_ms();
+    while (sys_timer_ms() - start < 250)
+        radio();
+    eject_sd();
+    board_off();
+    return 0;
+}

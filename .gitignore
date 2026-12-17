@@ -1,0 +1,8 @@
+/backup/
+/docs/*.pdf
+/build/
+__pycache__/
+.venv/
+*.key
+live.bin
+/.codex-attachments/

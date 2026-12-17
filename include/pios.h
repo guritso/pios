@@ -1,0 +1,53 @@
+#pragma once
+#include <stdint.h>
+#define MSG 208
+#define LINE 112
+struct task {
+    const char *name;
+    void (*run)(void);
+    unsigned period, next, runs;
+    int paused;
+};
+enum { TASK_BT, TASK_TTY, TASK_LCD, TASK_NET, TASK_REMOTE, TASK_COPY, TASK_COUNT };
+enum terminal { TTY_LOCAL, TTY_REMOTE };
+extern enum terminal fetch_owner;
+extern struct task tasks[TASK_COUNT];
+extern unsigned uptime_ms, light, heap_bytes;
+extern unsigned requested;
+extern int mute_local_ping;
+extern uintptr_t heap_base;
+void meminfo(char *);
+int sync_wall(const char *);
+void klog(const char *, const char *, const char *);
+void log_read(const char *, char *);
+void log_read_skip(unsigned, char *);
+enum platform { VITA_BOARD, UNICORN_ARM, NATIVE_SIM };
+extern volatile unsigned platform;
+extern unsigned auth_rx, auth_tx;
+extern int online, shutdown_pending;
+extern char fetch[64];
+extern char ping_result[2][MSG];
+#define CLEAR_SCREEN "\033[2J\033[H"
+void schedule(unsigned);
+void keyboard(void);
+void radio(void);
+void refresh(void);
+void output(const char *);
+void brightness(unsigned);
+void shell(enum terminal, const char *, char *);
+#ifdef __arm__
+void shell_service(int, const char *, char *);
+static inline void shell_submit(enum terminal tty, const char *in, char *out)
+{
+    shell_service((int)tty, in, out);
+}
+#else
+#define shell_submit shell
+#endif
+void files(enum terminal, const char *, char *, char *);
+void remote_init(const uint8_t *);
+void remote_enqueue(const uint8_t *, unsigned);
+void remoted(void);
+int remote_send(const uint8_t *, unsigned);
+void complete_local(char *, char *, const char *const *);
+void shell_tab(char *, char *);
