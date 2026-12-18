@@ -87,6 +87,7 @@ class TerminalTab:
     label: str
     live: str = ""
     due: int = 0
+    drain_at: int = 0
     commands: list = field(default_factory=list)
     depth: int = 0
     saved: str = ""
@@ -296,6 +297,11 @@ def tick():
         return
     request.tick(vita.command)
     for tab in tabs:
+        if tab.sid and pg.time.get_ticks() >= tab.drain_at:
+            tab.drain_at = pg.time.get_ticks() + 250
+            data = rpc(tab, "@drain")
+            if data and re.fullmatch(r"(?:[0-9a-f]{2})+", data):
+                add_output(tab, bytes.fromhex(data).decode(errors="replace"))
         if not tab.live or pg.time.get_ticks() < tab.due:
             continue
         if not tab.foreground:

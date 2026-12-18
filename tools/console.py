@@ -587,8 +587,10 @@ def shell_loop(control, args, *, on_prompt=None):
             if interactive:
                 try:
                     cwd = monitor_query(control, "/bin/pwd" if isinstance(control, socket.socket) else "pwd")
-                except MonitorBusy:  # Only expected when explicitly sharing the legacy tty.
-                    cwd = "[busy]"
+                except MonitorBusy:
+                    # A legacy shared terminal may still be finishing a signal.
+                    time.sleep(0.1)
+                    continue
                 if isinstance(control, socket.socket):
                     for _ in range(3):
                         data = query(control, "@drain")

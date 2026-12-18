@@ -161,7 +161,7 @@ static void help(int argc, char **argv)
     if (fd < 0) { put_err(fd); return; }
     char out[OUT_CAP] = "", name[PROC_NAME];
     unsigned used = 0, pos = 0;
-    if (!offset) append_text(out, &used, sizeof out, "cd exit help run export unset");
+    if (!offset) append_text(out, &used, sizeof out, "cd exit help run export unset fg bg wait kill disown");
     int kind;
     while ((kind = sys_getdents(fd, name, sizeof name)) > 0) {
         if (kind != 1 || pos++ < offset) continue;
@@ -391,7 +391,7 @@ __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
         unsigned used = 0;
         for (;;) {
             char c = 0;
-            int n = sys_read(0, &c, 1);
+            int n = svc3(SYS_READCMD, 0, (uintptr_t)&c, 1);
             if (!n) sys_exit(0); /* EOF on a pipe; consoles block instead. */
             if (n == 1) {
                 if (c == '\n') break;

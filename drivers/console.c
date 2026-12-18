@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "pios.h"
 #define PIOS_INPUT_DRIVER
@@ -105,9 +106,37 @@ void output(const char *s)
 
 #include "drivers/video/fb.h"
 
+static int paused_owner(int pid)
+{
+    struct proc *p = pid ? proc_by_pid(pid) : NULL;
+    return p && p->state == PROC_STOPPED;
+}
+
 void refresh(void)
 {
-    if (fb_owner) {
+    /* A stopped graphics job keeps exclusive descriptors, but tty1 needs
+     * the physical screen and keypad back to run fg. */
+    static uint16_t *saved;
+    static int saved_owner;
+    int paused = paused_owner(fb_owner);
+    if (saved_owner && (!paused || saved_owner != fb_owner)) {
+        if (saved && !pending_frame && saved_owner == fb_owner) {
+            memcpy(pixels, saved, FRAME_BYTES);
+            pending_frame = 1;
+        }
+        free(saved);
+        saved = NULL;
+        saved_owner = 0;
+        dirty = 1;
+    }
+    if (paused && !saved_owner) {
+        saved_owner = fb_owner;
+        saved = malloc(FRAME_BYTES);
+        if (saved) memcpy(saved, pixels, FRAME_BYTES);
+        pending_frame = 0;
+        dirty = 1;
+    }
+    if (fb_owner && !paused) {
         if (pending_frame) {
             frame = pixels;
             present();
@@ -499,13 +528,15 @@ void keyboard(void)
                                       "jkl5", "mno6", "pqrs7", "tuv8", "wxyz9"};
     static unsigned pos;
     int k = 0;
-    input_tick();
+    int active_input = paused_owner(input_owner) ? 0 : input_owner;
+    if (active_input) input_tick();
     int red = red_down() != 0;
     enum power_action action = power_sample(&button, uptime_ms, red, copy_busy());
     if (action == POWER_OFF)
         shutdown_pending = 1;
     if (red_pressed && !red && action == IDLE) {
-        if (input_owner || fb_owner) proc_interrupt_group(input_owner ? input_owner : fb_owner);
+        if (active_input || (fb_owner && !paused_owner(fb_owner)))
+            proc_interrupt_group(active_input ? active_input : fb_owner);
         else stop_live();
     }
     red_pressed = red;
@@ -513,9 +544,9 @@ void keyboard(void)
     tty_drain(TTY_LOCAL, background, 0);
     if (*background) output(background);
     int event = sys_event(&k);
-    if (event == EVENT_KEYDOWN && ctrl_code(k) == 0x11a && (input_owner || *live_ticket)) {
+    if (event == EVENT_KEYDOWN && ctrl_code(k) == 0x11a && (active_input || *live_ticket)) {
         ctrl = 0;
-        if (input_owner) proc_suspend_group(input_owner);
+        if (active_input) proc_suspend_group(active_input);
         else {
             char result[MSG];
             tty_foreground(TTY_LOCAL, live_ticket, 2, result);
@@ -524,7 +555,7 @@ void keyboard(void)
         }
         return;
     }
-    if (input_owner) {
+    if (active_input) {
         if (event == EVENT_KEYDOWN && k == VITA_DIAL) {
             held = k;
             pressed_at = uptime_ms;

@@ -38,6 +38,13 @@ def pixel(x, y):
 step()
 assert pixel(107, 52) == 0xffb0
 assert "sky: opened :0" in cmd("@wait " + job)
+assert "Stopped" in cmd("@stop " + job)
+step()
+assert "Stopped sky" in cmd("jobs")
+job = foreground_id(cmd("fg %1"))
+assert job
+step()
+assert pixel(107, 52) == 0xffb0
 assert cmd(f"@s{sid}:sky") == "sky: DISPLAY is unset"
 assert cmd(f"@s{sid}:DISPLAY=:0 sky") == "EBUSY"
 assert cmd(f"@s{sid}:pwd") == "/tmp"

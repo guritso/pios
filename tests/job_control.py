@@ -40,6 +40,10 @@ expect("pwd", "/tmp")
 expect("nohup env X=ok echo hello", "")
 expect("cat nohup.out", "hello")
 expect("nohup env echo hello >/dev/null 2>&1", "")
+pid = cmd("get example &").split()[1]
+expect("kill " + pid, "")
+expect("wait " + pid, "")
+assert " get" not in cmd("procs")
 sid = cmd("@open").split()[1]
 def remote(line):
     return cmd(f"@s{sid}:" + line)

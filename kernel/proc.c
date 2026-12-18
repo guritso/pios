@@ -595,6 +595,8 @@ static void proc_terminate(struct proc *p, int status)
      * number of processes is bounded by memory rather than a tiny table. */
     if (p && p->is_shell && p->tty >= 0) {
         /* A recycled tab must never inherit the old session's processes. */
+        struct ttybuf *tty = find_tty(p->tty);
+        if (tty && tty->job_live) tty->job_status = 128 + SIGHUP;
         p->waiting_pid = 0;
         for (struct proc *q = procs; q; q = q->next) {
             if (p == q || q->tty != p->tty) continue;
@@ -1654,6 +1656,7 @@ static void handle_syscall(struct trapframe *tf)
         tf->r[0] = (uint32_t)(int)rc;
         break;
     }
+    case SYS_READCMD:
     case SYS_READ: {
         int fd = (int)tf->r[0];
         uint32_t buf = tf->r[1], len = tf->r[2];
@@ -2156,6 +2159,7 @@ static void proc_dispatch(void)
     }
     slice_started = cpu_now();
     arch_sched_enter(current->tf);
+    reap_orphans();
 }
 
 __attribute__((noinline, used)) void proc_run(void)
@@ -2299,7 +2303,15 @@ static struct proc *find_shell(int tty);
 
 static int reading_command(const struct proc *sh)
 {
-    return !sh || (sh->blocked && sh->tf->r[7] == SYS_READ && !sh->tf->r[0]);
+    if (!sh) return 1;
+    /* A nested interactive shell can own the prompt. A normal stdin read
+     * (e.g. cat) must never publish a prompt on its behalf. */
+    for (unsigned depth = 0; sh && sh->blocked && depth < proc_count; depth++) {
+        if (sh->tf->r[7] == SYS_READCMD) return 1;
+        if (sh->tf->r[7] != SYS_WAIT) return 0;
+        sh = proc_by_pid(sh->waiting_pid);
+    }
+    return 0;
 }
 
 static void progress_foreground(struct ttybuf *t)
@@ -2312,6 +2324,7 @@ static void progress_foreground(struct ttybuf *t)
     if ((p && p->state == PROC_READY) || (sh && sh->state == PROC_READY))
         proc_run_tty(tty);
     if (reading_command(find_shell(tty))) {
+        reap_orphans();
         t->job_live = 0;
         t->foreground_pgid = 0;
         if (!t->job_len && t->job_status >= 128) {

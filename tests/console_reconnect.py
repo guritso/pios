@@ -51,6 +51,8 @@ class ReconnectTests(unittest.TestCase):
         link.sendall(b"tty 00000001\n")
         self.assertEqual(link.recv(128), b"/bin/pwd")
         link.sendall(b"/\n")
+        self.assertEqual(link.recv(128), b"@drain")
+        link.sendall(b"\n")
         return link
 
     def test_delayed_connection_then_drop_does_not_replay(self):
