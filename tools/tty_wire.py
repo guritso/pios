@@ -7,7 +7,7 @@ CONTROL = re.compile(r"@(?:wait|intr) [0-9a-f]{8}\Z")
 
 
 def command_allowed(text):
-    return not text.startswith("@") or CONTROL.fullmatch(text) is not None
+    return text == "@drain" or not text.startswith("@") or CONTROL.fullmatch(text) is not None
 
 
 def foreground_id(reply):

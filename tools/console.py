@@ -578,6 +578,13 @@ def shell_loop(control, args, *, on_prompt=None):
                     cwd = monitor_query(control, "/bin/pwd" if isinstance(control, socket.socket) else "pwd")
                 except MonitorBusy:  # Only expected when explicitly sharing the legacy tty.
                     cwd = "[busy]"
+                if isinstance(control, socket.socket):
+                    for _ in range(3):
+                        data = query(control, "@drain")
+                        if not data or data == "EINVAL":
+                            break
+                        sys.stdout.buffer.write(bytes.fromhex(data))
+                        sys.stdout.buffer.flush()
                 prefix = "vita:" + cwd + "$ "
                 if on_prompt is not None:
                     on_prompt()

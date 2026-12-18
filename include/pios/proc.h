@@ -77,7 +77,7 @@ enum {
     SYS_FSTAB = 42,
     SYS_PKG = 43,
     /* 44 retired with the display flag. */
-    SYS_SPAWNVE = 45, SYS_EXECVE = 46, SYS_GETPGRP = 47, SYS_DUP = 48,
+    SYS_SPAWNVE = 45, SYS_EXECVE = 46, SYS_GETPGRP = 47, SYS_DUP = 48, SYS_JOBCTL = 49,
 };
 
 enum { SWAP_OP_STATUS = 0, SWAP_OP_OFF = 2, SWAP_OP_RAM, SWAP_OP_SD, SWAP_OP_SHOW };
@@ -248,6 +248,15 @@ struct proc {
     char name[PROC_NAME];
     char cwd[PROC_PATH];
     struct pfd fds[MAX_FDS];
+    unsigned job_id, launch_id;
+    int background;
+};
+
+enum { JOB_PREPARE, JOB_QUERY };
+struct job_info {
+    unsigned id;
+    int pid, state;
+    char name[PROC_NAME];
 };
 
 void page_init(uintptr_t start, uintptr_t end);
@@ -292,6 +301,7 @@ int tty_session_open(void);
 int tty_session_lookup(unsigned id);
 void tty_session_close(int tty);
 void tty_sessions_reset(void);
+void tty_drain(int tty, char *out, int hex);
 void tty_foreground(int tty, const char *ticket, int interrupt, char *reply);
 void proc_list_text(char *out, unsigned cap);
 void proc_top_sample(int reset);

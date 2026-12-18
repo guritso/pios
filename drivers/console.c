@@ -508,6 +508,9 @@ void keyboard(void)
         else stop_live();
     }
     red_pressed = red;
+    char background[MSG];
+    tty_drain(TTY_LOCAL, background, 0);
+    if (*background) output(background);
     int event = sys_event(&k);
     if (input_owner) {
         if (event == EVENT_KEYDOWN && k == VITA_DIAL) {

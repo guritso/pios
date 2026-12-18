@@ -271,6 +271,8 @@ struct ttybuf {
     unsigned in_head, in_tail, in_count;
     char out[TTY_OUT_CAP];
     unsigned out_len;
+    char background[MSG];
+    unsigned bg_len;
     char job[NET_TICKET + 1];
     char job_out[MSG];
     unsigned job_len;
@@ -962,6 +964,12 @@ static int spawn_image(struct elf_image *img, int tty, int ppid, const char *nam
     fd_stdio(p, tty);
     p->pgid = parent && !parent->is_shell ? parent->pgid : p->pid;
     if (parent) {
+        p->background = parent->background;
+        if (parent->is_shell && parent->launch_id) {
+            p->job_id = parent->launch_id;
+            p->background = 1;
+            parent->launch_id = 0;
+        }
         p->tty = parent->tty;
         memcpy(p->cwd, parent->cwd, sizeof p->cwd);
         if (fd_inherit(p, parent) < 0)
@@ -1517,6 +1525,23 @@ static int wait_user(struct proc *p, int pid, uint32_t status_va)
     return cpid;
 }
 
+static int job_control(int op, unsigned id, unsigned address)
+{
+    if (!current->is_shell) return -EPERM_;
+    if (op == JOB_PREPARE) {
+        current->launch_id = id;
+        return 0;
+    }
+    struct proc *job = NULL;
+    for (struct proc *p = procs; p; p = p->next)
+        if (p->ppid == current->pid && p->job_id > id &&
+            (!job || p->job_id < job->job_id)) job = p;
+    if (!job) return 0;
+    struct job_info info = {job->job_id, job->pid, job->state, {0}};
+    name_copy(info.name, job->name);
+    return copy_to_user(current, address, &info, sizeof info) ? -EFAULT_ : 1;
+}
+
 static void handle_syscall(struct trapframe *tf)
 {
     uint32_t num = tf->r[7];
@@ -1579,6 +1604,9 @@ static void handle_syscall(struct trapframe *tf)
         tf->r[0] = (uint32_t)(int)rc;
         break;
     }
+    case SYS_JOBCTL:
+        tf->r[0] = job_control(tf->r[0], tf->r[1], tf->r[2]);
+        break;
     case SYS_DUP:
         tf->r[0] = fd_dup(current, tf->r[0], tf->r[1]);
         break;
@@ -2082,6 +2110,7 @@ int tty_console_read(int tty, void *buf, uint32_t len)
 {
     struct ttybuf *t = find_tty(tty);
     if (!t) return tty < 0 ? 0 : -EBADF_;
+    if (current && current->background) return -EIO_;
     if (!t->in_count)
         return -EAGAIN_;
     if (!len)
@@ -2119,6 +2148,13 @@ int tty_console_write(int tty, const void *buf, uint32_t len)
     }
     struct ttybuf *t = find_tty(tty);
     if (!t) return -EBADF_;
+    if (current && current->background) {
+        unsigned room = sizeof t->background - t->bg_len;
+        if (len > room) len = room;
+        memcpy(t->background + t->bg_len, src, len);
+        t->bg_len += len;
+        return len;
+    }
     int job = t->job_live && current &&
               (current->pgid == t->foreground_pgid || current->pid == t->job_parent);
     char *dst = job ? t->job_out : t->out;
@@ -2147,6 +2183,27 @@ static void wake_writers(int tty)
             p->tf->r[7] == SYS_WRITE && p->tf->r[0] < MAX_FDS &&
             p->fds[p->tf->r[0]].type == FD_CONSOLE)
             p->state = PROC_READY;
+}
+
+void tty_drain(int tty, char *out, int hex)
+{
+    struct ttybuf *t = find_tty(tty);
+    *out = 0;
+    if (!t || !t->bg_len) return;
+    unsigned n = (MSG - 1) / (hex ? 2 : 1);
+    if (n > t->bg_len) n = t->bg_len;
+    for (unsigned i = 0; i < n; i++) {
+        unsigned char c = t->background[i];
+        if (hex) {
+            static const char digits[] = "0123456789abcdef";
+            *out++ = digits[c >> 4];
+            *out++ = digits[c & 15];
+        } else *out++ = c ? c : '.';
+    }
+    *out = 0;
+    t->bg_len -= n;
+    memmove(t->background, t->background + n, t->bg_len);
+    wake_writers(tty);
 }
 
 static struct proc *find_shell(int tty);

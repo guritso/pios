@@ -15,16 +15,25 @@ static int identifier(char c, int first)
 
 struct redirect { int fd, flags; char *path; };
 static struct redirect redirects[LINE_CAP];
-static unsigned nredirect;
+static unsigned nredirect, last_job;
+static int background;
 
 static int split(char *s, char **argv)
 {
     static char words[PROC_ARG_BYTES];
     char *out = words, *end = words + sizeof words;
     int argc = 0, target = 0;
-    nredirect = 0;
+    nredirect = background = 0;
     while (*s) {
         if (*s == ' ' || *s == '\t') { s++; continue; }
+        if (*s == '&') {
+            if (target || !argc) return -EINVAL_;
+            s++;
+            while (*s == ' ' || *s == '\t') s++;
+            if (*s) return -EINVAL_;
+            background = 1;
+            break;
+        }
         int explicit_fd = *s >= '0' && *s <= '2' && (s[1] == '>' || s[1] == '<');
         if (*s == '>' || *s == '<' || explicit_fd) {
             if (target) return -EINVAL_;
@@ -54,7 +63,7 @@ static int split(char *s, char **argv)
             argv[argc++] = out;
         }
         char quote = 0;
-        while (*s && (quote || (*s != '>' && *s != '<' && *s != ' ' && *s != '\t'))) {
+        while (*s && (quote || (*s != '&' && *s != '>' && *s != '<' && *s != ' ' && *s != '\t'))) {
             char c = *s++;
             if (c == quote) { quote = 0; continue; }
             if (!quote && (c == '"' || c == 39)) { quote = c; continue; }
@@ -233,12 +242,22 @@ static void dispatch(int argc, char **argv)
         return;
     }
     int legacy = str_eq(argv[0], "run");
+    if (background) {
+        int rc = svc3(SYS_JOBCTL, JOB_PREPARE, last_job + 1, 0);
+        if (rc < 0) { put_err(rc); return; }
+    }
     int pid = argc > legacy ? exec_name(argc - legacy, argv + legacy, legacy) : -EINVAL_;
     if (pid < 0) {
+        if (background) svc3(SYS_JOBCTL, JOB_PREPARE, 0, 0);
         if (!legacy && pid == -ENOENT_) {
             sys_fslog(FSLOG_UNKNOWN, pid);
             err_text("ENOENT: help");
         } else put_err(pid);
+        return;
+    }
+    if (background) {
+        background = pid;
+        last_job++;
         return;
     }
     int status = 0, rc;
@@ -301,6 +320,9 @@ static void run_line(char *text)
     for (int i = 0; i < 3; i++) if (saved[i] >= 0) {
         duplicate(saved[i], i);
         sys_close(saved[i]);
+    }
+    if (background > 1) {
+        put("["); put_uint(last_job); put("] "); put_uint(background);
     }
 }
 

@@ -49,6 +49,8 @@ static void routed(const char *text, char *reply)
     if (!strcmp(text, "@close")) {
         tty_session_close(tty);
         strcpy(reply, "OK");
+    } else if (!strcmp(text, "@drain")) {
+        tty_drain(tty, reply, 1);
     } else if (!strncmp(text, "@wait ", 6) || !strncmp(text, "@intr ", 6)) {
         tty_foreground(tty, text + 6, text[1] == 'i', reply);
     } else if (*text == '@') {
@@ -164,6 +166,8 @@ static unsigned remote(const uint8_t *in, unsigned n, uint8_t *out)
     } else if (!strncmp(text, "@data ", 6)) {
         net_complete(text + 6, reply, 0);
 #ifdef __arm__
+    } else if (!strcmp(text, "@drain")) {
+        tty_drain(TTY_REMOTE, reply, 1);
     } else if (!strncmp(text, "@wait ", 6) || !strncmp(text, "@intr ", 6)) {
         tty_foreground(TTY_REMOTE, text + 6, text[1] == 'i', reply);
 #endif
