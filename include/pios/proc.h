@@ -17,7 +17,7 @@ enum {
 };
 
 enum {
-    SIGHUP = 1, SIGINT = 2,
+    SIGHUP = 1, SIGINT = 2, SIGQUIT = 3, SIGWINCH = 28,
     SIGILL = 4,
     SIGKILL = 9,
     SIGSEGV = 11,
@@ -78,6 +78,7 @@ enum {
     SYS_PKG = 43,
     /* 44 retired with the display flag. */
     SYS_SPAWNVE = 45, SYS_EXECVE = 46, SYS_GETPGRP = 47, SYS_DUP = 48, SYS_JOBCTL = 49, SYS_ISATTY = 50, SYS_READCMD = 51,
+    SYS_IOCTL = 52, SYS_SLEEP_MS = 53,
 };
 
 enum { SWAP_OP_STATUS = 0, SWAP_OP_OFF = 2, SWAP_OP_RAM, SWAP_OP_SD, SWAP_OP_SHOW };
@@ -250,6 +251,8 @@ struct proc {
     struct pfd fds[MAX_FDS];
     unsigned job_id, launch_id;
     int background, disowned;
+    unsigned wake_ms;
+    int sleeping;
 };
 
 enum { JOB_PREPARE, JOB_QUERY, JOB_TRACK, JOB_FG, JOB_BG, JOB_SIGNAL, JOB_DISOWN };
@@ -302,6 +305,7 @@ int tty_session_open(void);
 int tty_session_lookup(unsigned id);
 void tty_session_close(int tty);
 void tty_sessions_reset(void);
+void tty_master(int tty, const char *command, char *reply);
 void tty_drain(int tty, char *out, int hex);
 void tty_foreground(int tty, const char *ticket, int interrupt, char *reply);
 void proc_list_text(char *out, unsigned cap);

@@ -2,6 +2,7 @@
 #pragma once
 #include <stdint.h>
 #include "pios/proc.h"
+#include "pios/termios.h"
 
 enum { OUT_CAP = 208, LINE_CAP = 112 };
 
@@ -27,6 +28,17 @@ static inline long svc4(unsigned num, uint32_t a0, uint32_t a1, uint32_t a2, uin
                      : "r"(r1), "r"(r2), "r"(r3), "r"(r7)
                      : "memory");
     return (long)r0;
+}
+
+static inline int sys_ioctl(int fd, unsigned request, void *arg)
+{
+    return svc3(SYS_IOCTL, fd, request, (uintptr_t)arg);
+}
+
+static inline int tcgetattr(int fd, struct termios *attr) { return sys_ioctl(fd, TCGETS, attr); }
+static inline int tcsetattr(int fd, int op, const struct termios *attr)
+{
+    return sys_ioctl(fd, op, (void *)attr);
 }
 
 static inline int sys_read(int fd, void *buf, uint32_t len)

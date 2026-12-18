@@ -391,7 +391,15 @@ __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
     if (argc == 2 && cli_info("sh", argv[1], "sh\nRead commands from stdin.\nType help for commands.", 1))
         sys_exit(0);
     for (;;) {
+        int interactive = sys_ioctl(0, TIOCGPTY, 0) == 1;
+        if (interactive) {
+            char cwd[PROC_PATH];
+            put("vita:");
+            if (sys_getcwd(cwd, sizeof cwd) >= 0) put(cwd);
+            put("$ ");
+        }
         unsigned used = 0;
+        int interrupted = 0;
         for (;;) {
             char c = 0;
             int n = svc3(SYS_READCMD, 0, (uintptr_t)&c, 1);
@@ -399,9 +407,12 @@ __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
             if (n == 1) {
                 if (c == '\n') break;
                 if (c != '\r' && used + 1 < sizeof line) line[used++] = c;
-            } else if (n != -EINTR_) sys_exit(1);
+            } else if (n == -EINTR_) { interrupted = 1; break; }
+            else sys_exit(1);
         }
+        if (interrupted || !used) continue;
         line[used] = 0;
         run_line(line);
+        if (interactive) put("\n");
     }
 }

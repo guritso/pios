@@ -49,6 +49,8 @@ static void routed(const char *text, char *reply)
     if (!strcmp(text, "@close")) {
         tty_session_close(tty);
         strcpy(reply, "OK");
+    } else if (!strncmp(text, "@pty ", 5) || !strncmp(text, "@io", 3)) {
+        tty_master(tty, text, reply);
     } else if (!strcmp(text, "@drain")) {
         tty_drain(tty, reply, 1);
     } else if (!strncmp(text, "@wait ", 6) || !strncmp(text, "@intr ", 6) || !strncmp(text, "@stop ", 6)) {

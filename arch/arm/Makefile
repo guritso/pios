@@ -1,9 +1,9 @@
 NAME = pios
 OBJDIR = arm
-vpath %.c ../drivers/input ../init ../kernel ../mm ../usr ../drivers ../drivers/mmc ../drivers/mtd ../vendor/fatfs ../drivers/bluetooth ../net/bluetooth ../net ../fs ../crypto ../arch/arm
+vpath %.c ../drivers/tty ../drivers/input ../init ../kernel ../mm ../usr ../drivers ../drivers/mmc ../drivers/mtd ../vendor/fatfs ../drivers/bluetooth ../net/bluetooth ../net ../fs ../crypto ../arch/arm
 vpath %.s ../arch/arm
 TWO_STAGE = 0
-APP_OBJS1 = $(addprefix arm/app/,main.o heap.o page.o proc.o swap.o mmu.o trap.o update.o bluetooth.o channel.o sched.o log.o shell.o time.o block.o bin.o vfs.o fstab.o fd.o copy.o nv.o media.o sd_ro.o ff.o ffunicode.o remote.o queue.o repository.o package.o monocypher.o console.o events.o)
+APP_OBJS1 = $(addprefix arm/app/,main.o heap.o page.o proc.o pty.o swap.o mmu.o trap.o update.o bluetooth.o channel.o sched.o log.o shell.o time.o block.o bin.o vfs.o fstab.o fd.o copy.o nv.o media.o sd_ro.o ff.o ffunicode.o remote.o queue.o repository.o package.o monocypher.o console.o events.o)
 SH_ELF = arm/sh_user.elf
 APP_ELF = arm/applets.elf
 APP_OBJS1 += arm/app/sh_elf.o arm/app/apps_elf.o
@@ -16,7 +16,8 @@ APP_CFLAGS += -DPI_SD_READ_DMA=1 -DPI_SD_WRITE_TRIAL=1 -std=c99 -I.. -I../includ
 USER_FLAGS = -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector \
     -fno-asynchronous-unwind-tables -fno-unwind-tables -I../include \
     -Wl,-T,../arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-n -Wl,--strip-all
-USER_DEPS = ../usr/env.h ../arch/arm/Makefile ../usr/user.h ../usr/user_rt.c ../include/pios/proc.h ../arch/arm/user.ld
+arm/app/proc.o arm/app/pty.o: ../drivers/tty/pty.h ../include/pios/termios.h
+USER_DEPS = ../include/pios/termios.h ../usr/env.h ../arch/arm/Makefile ../usr/user.h ../usr/user_rt.c ../include/pios/proc.h ../arch/arm/user.ld
 
 $(SH_ELF): ../usr/shell_user.c ../usr/cli.h ../usr/env.h $(USER_DEPS) | objdir
 	$(CC) $(USER_FLAGS) $< ../usr/user_rt.c -o $@

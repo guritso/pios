@@ -6,6 +6,7 @@
 #include "pios/bin.h"
 #include "pios/net.h"
 #include "pios/fd.h"
+#include "drivers/tty/pty.h"
 #include "pios/layout.h"
 #include "pios/proc.h"
 #include "pios/storage.h"
@@ -268,6 +269,7 @@ unsigned proc_stdout_len;
 enum { TTY_IN_CAP = 512, TTY_OUT_CAP = MSG };
 
 struct ttybuf {
+    struct pty *pty;
     char in[TTY_IN_CAP];
     unsigned in_head, in_tail, in_count;
     char out[TTY_OUT_CAP];
@@ -1204,7 +1206,7 @@ __attribute__((noinline, used)) int proc_kill(int pid, int sig)
         }
         return 0;
     }
-    if (p->sig_handler[sig] == 1) return 0;
+    if (p->sig_handler[sig] == 1 || (sig == SIGWINCH && !p->sig_handler[sig])) return 0;
     p->sig_pending |= 1u << sig;
     if (p->state == PROC_BLOCKED)
         p->state = PROC_READY;
@@ -1246,6 +1248,8 @@ static struct proc *pick_next(void)
 {
     struct proc *first = NULL;
     for (struct proc *p = procs; p; p = p->next) {
+        if (p->state == PROC_BLOCKED && p->sleeping && (int32_t)(uptime_ms - p->wake_ms) >= 0)
+            p->state = PROC_READY;
         if (p->state != PROC_READY || (dispatch_tty >= 0 && p->tty != dispatch_tty))
             continue;
         if (p->pid > dispatch_after) return p;
@@ -1384,7 +1388,7 @@ static int controls_terminal(const struct proc *p)
 }
 static void capture_foreground(struct proc *p, const char *id)
 {
-    if (!controls_terminal(p)) return;
+    if (!controls_terminal(p) || find_tty(p->tty)->pty) return;
     struct ttybuf *t = find_tty(p->tty);
     if (t->job_live) {
         if (t->job_pid == t->job_parent && !p->is_shell) {
@@ -1620,6 +1624,42 @@ static int job_control(int op, unsigned id, unsigned address)
     return copy_to_user(current, address, &info, sizeof info) ? -EFAULT_ : 1;
 }
 
+static int terminal_ioctl(unsigned fd, unsigned op, uint32_t va)
+{
+    if (fd >= MAX_FDS || !current->fds[fd].type) return -EBADF_;
+    struct ttybuf *t = find_tty(current->tty);
+    if (!t || current->fds[fd].type != FD_CONSOLE || !t->pty) return -25; /* ENOTTY */
+    struct pty *p = t->pty;
+    struct termios attr;
+    struct winsize size;
+    switch (op) {
+    case TIOCGPTY: return 1;
+    case TIOCGPGRP: return copy_to_user(current, va, &p->foreground, sizeof(int));
+    case TIOCGWINSZ: return copy_to_user(current, va, &p->size, sizeof size);
+    case TIOCSWINSZ:
+        if (copy_from_user(current, va, &size, sizeof size)) return -EFAULT_;
+        if (!size.ws_col || !size.ws_row) return -EINVAL_;
+        p->size = size;
+        signal_group(current->tty, p->foreground, SIGWINCH);
+        return 0;
+    case TCGETS: return copy_to_user(current, va, &p->attr, sizeof attr);
+    case TCSETS: case TCSETSW: case TCSETSF:
+        if (copy_from_user(current, va, &attr, sizeof attr)) return -EFAULT_;
+        if (attr.c_cc[VTIME] || (attr.c_iflag & ~ICRNL) ||
+            (attr.c_oflag & ~(OPOST | ONLCR)) ||
+            (attr.c_lflag & ~(ICANON | ISIG | ECHO))) return -EINVAL_;
+        if (op != TCSETS && p->used) return -EAGAIN_;
+        if (op == TCSETSF) p->ready = p->edit = 0;
+        if (!(attr.c_lflag & ICANON)) {
+            p->ready += p->edit;
+            p->edit = 0;
+        }
+        p->attr = attr;
+        return 0;
+    default: return -25;
+    }
+}
+
 static void handle_syscall(struct trapframe *tf)
 {
     uint32_t num = tf->r[7];
@@ -1684,6 +1724,21 @@ static void handle_syscall(struct trapframe *tf)
         tf->r[0] = (uint32_t)(int)rc;
         break;
     }
+    case SYS_IOCTL: {
+        int rc = terminal_ioctl(tf->r[0], tf->r[1], tf->r[2]);
+        if (rc == -EAGAIN_) { block_current(); return; }
+        tf->r[0] = rc;
+        break;
+    }
+    case SYS_SLEEP_MS:
+        if (!current->sleeping) {
+            if (tf->r[0] > 0x7fffffff) { tf->r[0] = -EINVAL_; break; }
+            current->wake_ms = uptime_ms + tf->r[0];
+            current->sleeping = 1;
+        }
+        if ((int32_t)(uptime_ms - current->wake_ms) < 0) { block_current(); return; }
+        current->sleeping = tf->r[0] = 0;
+        break;
     case SYS_ISATTY:
         tf->r[0] = tf->r[0] < MAX_FDS && current->fds[tf->r[0]].type == FD_CONSOLE;
         break;
@@ -1736,6 +1791,10 @@ static void handle_syscall(struct trapframe *tf)
         if (rc == -EAGAIN_) {
             block_current();
             struct ttybuf *t = find_tty(current->tty);
+            if (current->is_shell && t && t->pty) {
+                struct proc *child = proc_by_pid(current->waiting_pid);
+                if (child && !child->background) t->pty->foreground = child->pgid;
+            }
             if (current->is_shell && t && t->job_live && !t->foreground_pgid) {
                 t->job_pid = current->waiting_pid;
                 t->foreground_pgid = current->waiting_pid;
@@ -2044,6 +2103,7 @@ static int resume_proc(struct proc *p)
     if (p->blocked) {
         p->blocked = 0;
         if (caught) {
+            p->sleeping = 0;
             p->waiting_ticket[0] = 0;
             p->tf->r[0] = p->tty_written ? p->tty_written : (uint32_t)-EINTR_;
             p->tty_written = 0;
@@ -2211,6 +2271,10 @@ int tty_console_read(int tty, void *buf, uint32_t len)
         if (current->state == PROC_STOPPED) current->blocked = 1;
         return -EINTR_;
     }
+    if (t->pty) {
+        if (current && current->is_shell) t->pty->foreground = current->pgid;
+        return pty_slave_read(t->pty, buf, len);
+    }
     if (!t->in_count)
         return -EAGAIN_;
     if (!len)
@@ -2248,6 +2312,7 @@ int tty_console_write(int tty, const void *buf, uint32_t len)
     }
     struct ttybuf *t = find_tty(tty);
     if (!t) return -EBADF_;
+    if (t->pty) return pty_slave_write(t->pty, buf, len);
     if (current && current->background) {
         unsigned room = sizeof t->background - t->bg_len;
         if (len > room) len = room;
@@ -2456,6 +2521,7 @@ void tty_session_close(int tty)
         proc_reap(p);
     }
     *link = tab->next;
+    free(tab->buf.pty);
     free(tab);
 }
 
@@ -2505,6 +2571,94 @@ int tty_session_lookup(unsigned id)
     return -1;
 }
 
+static int unhex(const char *s, unsigned n)
+{
+    int value = 0;
+    while (n--) {
+        unsigned c = *s++;
+        if (c >= '0' && c <= '9') c -= '0';
+        else if (c >= 'a' && c <= 'f') c -= 'a' - 10;
+        else return -1;
+        value = value * 16 + c;
+    }
+    return value;
+}
+
+/* One authenticated master per private session. Never mix command RPC
+ * replies with the byte stream after the terminal has switched modes. */
+void tty_master(int tty, const char *cmd, char *reply)
+{
+    struct ttybuf *t = find_tty(tty);
+    struct proc *sh = find_shell(tty);
+    strcpy(reply, "EINVAL");
+    if (!t || !t->session) return;
+    if (!strncmp(cmd, "@pty ", 5)) {
+        if (!sh || strlen(cmd) != 13) return;
+        int rows = unhex(cmd + 5, 4), cols = unhex(cmd + 9, 4);
+        if (rows <= 0 || cols <= 0) return;
+        struct winsize size = {rows, cols, 0, 0};
+        if (!t->pty) {
+            if (t->job_live || sh->waiting_pid || t->in_count) return;
+            t->pty = malloc(sizeof *t->pty);
+            if (!t->pty) { strcpy(reply, "ENOMEM"); return; }
+            pty_init(t->pty, sh->pgid, size);
+            if (sh->blocked && sh->tf->r[7] == SYS_READCMD) {
+                sh->blocked = 0;
+                sh->tf->r[0] = -EINTR_;
+                sh->state = PROC_READY;
+            }
+        } else {
+            t->pty->size = size;
+            signal_group(tty, t->pty->foreground, SIGWINCH);
+        }
+        strcpy(reply, "OK");
+        return;
+    }
+    struct pty *p = t->pty;
+    if (!p || strncmp(cmd, "@io", 3)) return;
+    cmd += 3;
+    unsigned len = strlen(cmd);
+    if (len % 2 || len > 108) return;
+    for (unsigned i = 0; i < len; i += 2)
+        if (unhex(cmd+i, 2) < 0) return;
+    unsigned consumed = 0;
+    while (sh && consumed < len/2) {
+        int sig;
+        if (!pty_receive(p, unhex(cmd + 2*consumed, 2), &sig)) break;
+        consumed++;
+        if (sig && p->foreground != p->session) signal_group(tty, p->foreground, sig);
+        else if (sig && sh->blocked && sh->tf->r[7] == SYS_READCMD) {
+            sh->blocked = 0;
+            sh->tf->r[0] = -EINTR_;
+            sh->state = PROC_READY;
+        }
+    }
+    if (consumed)
+        for (struct proc *q = procs; q; q = q->next)
+            if (q->tty == tty && q->state == PROC_BLOCKED &&
+                (q->tf->r[7] == SYS_READ || q->tf->r[7] == SYS_READCMD))
+                q->state = PROC_READY;
+    proc_run_tty(tty);
+    static const char digits[] = "0123456789abcdef";
+    unsigned char data[(MSG - 4) / 2];
+    unsigned n = pty_master_read(p, data, sizeof data);
+    reply[0] = find_shell(tty) || p->used ? '+' : '-';
+    reply[1] = digits[consumed >> 4];
+    reply[2] = digits[consumed & 15];
+    for (unsigned i = 0; i < n; i++) {
+        reply[3+i*2] = digits[data[i] >> 4];
+        reply[4+i*2] = digits[data[i] & 15];
+    }
+    reply[3+n*2] = 0;
+    if (n) {
+        wake_writers(tty);
+        if (!p->used)
+            for (struct proc *q = procs; q; q = q->next)
+                if (q->tty == tty && q->state == PROC_BLOCKED && q->tf->r[7] == SYS_IOCTL)
+                    q->state = PROC_READY;
+    }
+}
+
 __attribute__((noinline, used)) void shell_service(int tty, const char *input, char *reply)
 {
     struct ttybuf *t = find_tty(tty);
@@ -2512,6 +2666,7 @@ __attribute__((noinline, used)) void shell_service(int tty, const char *input, c
         strcpy(reply, "EINVAL");
         return;
     }
+    if (t->pty) { strcpy(reply, "EBUSY: pty"); return; }
     progress_foreground(t);
     if (t->job_live) {
         strcpy(reply, "EBUSY: foreground");
