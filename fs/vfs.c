@@ -1,6 +1,8 @@
 #include <stdio.h>
 #include <string.h>
 #include "pios.h"
+#include "pios/bin.h"
+#include "pios/fd.h"
 #include "pios/proc.h"
 #include "pios/storage.h"
 
@@ -71,6 +73,8 @@ const char *errno_text(int err)
         return "EINTR";
     case EIO_:
         return "EIO";
+    case E2BIG_:
+        return "E2BIG";
     case EBADF_:
         return "EBADF";
     case ECHILD_:
@@ -167,11 +171,48 @@ static int path_base(const char *base, const char *s, char *p)
     return 1;
 }
 
+static int mount_root_path(const char *p)
+{
+    for (unsigned d=0;d<FF_VOLUMES;++d)
+        if (!strcmp(p,roots[d])) return 1;
+    return 0;
+}
+
+static int tmp_path(const char *p)
+{
+    return !strncmp(p,"/tmp",4) && (!p[4] || p[4] == '/');
+}
+
+/* FatFs short names are case-insensitive. While the alias is mounted,
+ * allow its users to write through /tmp only; standard FatFs directory
+ * handle locks alone do not prevent an ancestor rename. */
+int vfs_tmp_protected(const char *rooted)
+{
+    if (!tmp_sd_path() || strncmp(rooted,"/sd/",4)) return 0;
+    rooted+=4;
+    const char *want="PIOS-TMP";
+    for (;*want;++want,++rooted) {
+        char c=*rooted;
+        if (c >= 'a' && c <= 'z') c-=('a'-'A');
+        if (c != *want) return 0;
+    }
+    return !*rooted || *rooted == '/';
+}
+
+/* Positive if mapped, zero for a missing volume, errno for overflow
+ * when the temporary volume has a longer native backing path. */
 static int drive(const char *p, char *native)
 {
     for (unsigned d = 0; d < FF_VOLUMES; d++) {
         unsigned n = strlen(roots[d]);
         if (!strncmp(p, roots[d], n) && (!p[n] || p[n] == '/')) {
+            const char *tmp=d == RAM ? tmp_sd_path() : NULL;
+            if (tmp) {
+                if (strlen(tmp)+strlen(p+n) >= PATH_CAP) return -ENAMETOOLONG_;
+                strcpy(native,tmp);
+                strcat(native,p+n);
+                return 1;
+            }
             native[0] = '0' + d;
             native[1] = ':';
             strcpy(native + 2, p[n] ? p + n : "/");
@@ -217,9 +258,8 @@ int vfs_lookup(const char *base, const char *in, char *rooted, char *native)
         return -EINVAL_;
     if (!strcmp(rooted, "/"))
         return -EISDIR_;
-    if (!drive(rooted, native))
-        return -ENOENT_;
-    return 0;
+    int rc=drive(rooted,native);
+    return rc > 0 ? 0 : rc ? rc : -ENOENT_;
 }
 
 #ifndef __arm__
@@ -428,6 +468,11 @@ static const char *find_names(struct matches *m, char *parent, int dirs)
         for (unsigned i = 0; i < FF_VOLUMES; i++)
             candidate(m, roots[i] + 1, 1);
         candidate(m, "proc", 1);
+        candidate(m, "bin", 1);
+        return NULL;
+    }
+    if (!strcmp(full, "/bin")) {
+        for (unsigned i = 0; !dirs && bin_name(i); ++i) candidate(m, bin_name(i), 0);
         return NULL;
     }
     if (!strcmp(full, "/proc")) {
@@ -437,8 +482,8 @@ static const char *find_names(struct matches *m, char *parent, int dirs)
             candidate(m, nodes[i], 0);
         return NULL;
     }
-    if (!drive(full, native))
-        return "ENOENT";
+    int mapping=drive(full,native);
+    if (mapping<=0) return mapping ? errno_text(mapping) : "ENOENT";
     fs_init();
     DIR dir;
     FILINFO info;
@@ -542,9 +587,7 @@ static const char *dispatch(enum terminal tty, const char *cmd, char *arg, char 
         return NULL;
     }
     if (IS("umount")) {
-        if (strcmp(arg, "/sd"))
-            return "EINVAL";
-        return eject_sd() ? "EBUSY" : "OK";
+        return errno_text(vfs_umount(arg));
     }
     while (*arg == ' ')
         arg++;
@@ -552,15 +595,50 @@ static const char *dispatch(enum terminal tty, const char *cmd, char *arg, char 
     if (!first || (!*first && !IS("ls")) || !path(tty, first, full))
         return "EINVAL";
     if (IS("ls") && !strcmp(full, "/"))
-        return "/tmp /sd /internal /stock /proc";
+        return "/tmp /sd /internal /stock /proc /bin";
     if (IS("ls") && !strcmp(full, "/proc"))
         return "version uptime meminfo tasks net kmsg";
-    if (IS("cd") && !strcmp(full, "/")) {
-        strcpy(cwd[tty], "/");
+    if (IS("ls") && !strcmp(full, "/bin")) {
+        unsigned pos;
+        if (!number(arg, &pos)) return "EINVAL";
+        if (!bin_name(pos)) return "(empty)";
+        out[0] = 0;
+        const char *entry;
+        for (; (entry = bin_name(pos)); pos++) {
+            if (strlen(out) + strlen(entry) + 24 >= MSG) {
+                sprintf(out + strlen(out), "\n[offset %u]", pos);
+                break;
+            }
+            if (*out) strcat(out, "\n");
+            strcat(out, entry);
+        }
+        return NULL;
+    }
+    if (IS("cat") && bin_path(full)) {
+        struct bin_image *image = bin_lookup(full);
+        unsigned offset, n = 0;
+        if (!image) return "ENOENT";
+        if (!number(arg, &offset) || offset > image->size) return "EINVAL";
+        unsigned limit = image->size - offset;
+        if (limit > MSG - 24) limit = MSG - 24;
+        int rc = bin_read(image, offset, out, limit);
+        if (rc) return errno_text(rc);
+        for (; n < limit; ++n) {
+            unsigned c = (unsigned char)out[n];
+            out[n] = (c >= 32 && c <= 126) || c == '\n' ? c : '.';
+        }
+        offset += n;
+        out[n] = 0;
+        if (offset < image->size) sprintf(out+n, "\n[offset %u]", offset);
+        return NULL;
+    }
+    if (IS("cd") && (!strcmp(full, "/") || !strcmp(full, "/bin"))) {
+        strcpy(cwd[tty], full);
         return "OK";
     }
-    if (!drive(full, src))
-        return "ENOENT";
+    if (bin_path(full)) return "EROFS";
+    int mapping=drive(full,src);
+    if (mapping<=0) return mapping ? errno_text(mapping) : "ENOENT";
     if (IS("ls") || IS("cat")) {
         unsigned offset;
         if (!number(arg, &offset))
@@ -568,6 +646,8 @@ static const char *dispatch(enum terminal tty, const char *cmd, char *arg, char 
         return IS("ls") ? list(src, offset, out) : read_text(src, offset, out);
     }
     if (IS("cd") || IS("mount")) {
+        if (IS("mount") && !strcmp(full,"/tmp") && !strcmp(arg,"sd"))
+            return errno_text(tmp_mount_sd());
         if (*arg)
             return "EINVAL";
         DIR dir;
@@ -579,7 +659,9 @@ static const char *dispatch(enum terminal tty, const char *cmd, char *arg, char 
         }
         return fs_error(rc);
     }
-    if (!src[3])
+    if (mount_root_path(full))
+        return "EBUSY";
+    if (!IS("cp") && vfs_tmp_protected(full))
         return "EBUSY";
     if (*src == '0' + STOCK && !IS("cp"))
         return "EROFS";
@@ -588,9 +670,14 @@ static const char *dispatch(enum terminal tty, const char *cmd, char *arg, char 
     if (IS("write"))
         return write_text(src, arg);
     if (IS("cp") || IS("mv")) {
+        int persistent_sd=*src == '0'+SD && !tmp_path(full);
         char *second = word(&arg);
-        if (!second || !*second || *arg || !path(tty, second, full) || !drive(full, dst))
+        if (!second || !*second || *arg || !path(tty, second, full))
             return "EINVAL";
+        if (vfs_tmp_protected(full)) return "EBUSY";
+        mapping=drive(full,dst);
+        if (mapping<=0) return mapping ? errno_text(mapping) : "ENOENT";
+        if (IS("mv") && persistent_sd && tmp_path(full)) return errno_text(-EXDEV_);
         return move_copy(src, dst, IS("mv"));
     }
     if (*arg)
@@ -658,9 +745,9 @@ static int resolve_path(struct proc *p, const char *in, char *rooted, char *nati
     strcpy(base, p->cwd[0] ? p->cwd : "/tmp");
     if (!path_base(base, in, rooted))
         return -EINVAL_;
-    if (!drive(rooted, native))
-        return -ENOENT_;
-    return 0;
+    if (bin_path(rooted)) return -EROFS_;
+    int rc=drive(rooted,native);
+    return rc > 0 ? 0 : rc ? rc : -ENOENT_;
 }
 
 int vfs_chdir(struct proc *p, const char *path)
@@ -671,12 +758,12 @@ int vfs_chdir(struct proc *p, const char *path)
     const char *base = p->cwd[0] ? p->cwd : "/tmp";
     if (!path_base(base, path, rooted))
         return -EINVAL_;
-    if (!strcmp(rooted, "/")) {
-        strcpy(p->cwd, "/");
+    if (!strcmp(rooted, "/") || !strcmp(rooted, "/bin")) {
+        strcpy(p->cwd, rooted);
         return 0;
     }
-    if (!drive(rooted, native))
-        return -ENOENT_;
+    int mapping=drive(rooted,native);
+    if (mapping<=0) return mapping ? mapping : -ENOENT_;
     fs_init();
     DIR dir;
     FRESULT rc = f_opendir(&dir, native);
@@ -695,7 +782,7 @@ int vfs_mkdir(struct proc *p, const char *path)
     int rc = resolve_path(p, path, rooted, native);
     if (rc)
         return rc;
-    if (!native[3])
+    if (mount_root_path(rooted) || vfs_tmp_protected(rooted))
         return -EBUSY_;
     if (stock_path(rooted))
         return -EROFS_;
@@ -711,7 +798,7 @@ int vfs_unlink(struct proc *p, const char *path, int rmdir)
     int rc = resolve_path(p, path, rooted, native);
     if (rc)
         return rc;
-    if (!native[3])
+    if (mount_root_path(rooted) || vfs_tmp_protected(rooted))
         return -EBUSY_;
     if (stock_path(rooted))
         return -EROFS_;
@@ -739,7 +826,7 @@ int vfs_utime(struct proc *p, const char *path)
     int rc = resolve_path(p, path, rooted, native);
     if (rc)
         return rc;
-    if (!native[3])
+    if (mount_root_path(rooted) || vfs_tmp_protected(rooted))
         return -EBUSY_;
     if (stock_path(rooted))
         return -EROFS_;
@@ -782,9 +869,10 @@ int vfs_mount_path(struct proc *p, const char *path)
 
 int vfs_umount(const char *path)
 {
-    if (!path || strcmp(path, "/sd"))
-        return -EINVAL_;
-    return eject_sd() ? -EBUSY_ : 0;
+    if (!path) return -EINVAL_;
+    if (!strcmp(path,"/tmp")) return tmp_umount();
+    if (!strcmp(path,"/sd")) return eject_sd() ? -EBUSY_ : 0;
+    return -EINVAL_;
 }
 
 int vfs_move(struct proc *p, const char *src_in, const char *dst_in, int move)
@@ -796,8 +884,10 @@ int vfs_move(struct proc *p, const char *src_in, const char *dst_in, int move)
     rc = resolve_path(p, dst_in, dst, dst_nat);
     if (rc)
         return rc;
-    if (!src_nat[3])
+    if (mount_root_path(src) || (move && vfs_tmp_protected(src)) || vfs_tmp_protected(dst))
         return -EBUSY_;
+    if (move && src_nat[0] == '0'+SD && !tmp_path(src) && tmp_path(dst))
+        return -EXDEV_; /* don't hide persistent files in a temporary session */
     if (move && stock_path(src))
         return -EROFS_;
     if (copy_busy())
@@ -812,7 +902,7 @@ int vfs_move(struct proc *p, const char *src_in, const char *dst_in, int move)
         return -EISDIR_;
     if (stock_path(dst))
         return -EROFS_;
-    int dest_is_dir = !dst_nat[3];
+    int dest_is_dir = mount_root_path(dst);
     if (!dest_is_dir) {
         fr = f_stat(dst_nat, &info);
         if (!fr && (info.fattrib & AM_DIR)) {
@@ -858,9 +948,9 @@ int vfs_write_absolute(const char *path, const char *data)
     char rooted[PATH_CAP], native[PATH_CAP];
     if (!path || !data || !path_base("/", path, rooted))
         return -EINVAL_;
-    if (!drive(rooted, native))
-        return -ENOENT_;
-    if (!native[3])
+    int mapping=drive(rooted,native);
+    if (mapping<=0) return mapping ? mapping : -ENOENT_;
+    if (mount_root_path(rooted) || vfs_tmp_protected(rooted))
         return -EBUSY_;
     if (stock_path(rooted))
         return -EROFS_;

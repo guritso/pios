@@ -1,5 +1,6 @@
 #include <string.h>
 #include "pios.h"
+#include "pios/bin.h"
 #include "pios/fd.h"
 #include "pios/proc.h"
 #include "pios/storage.h"
@@ -13,7 +14,7 @@ struct kfile {
     FIL fil;
 };
 
-enum { KDIR_FAT = 0, KDIR_ROOT = 1, KDIR_PROC = 2 };
+enum { KDIR_FAT = 0, KDIR_ROOT = 1, KDIR_PROC = 2, KDIR_BIN = 3 };
 
 struct kdir {
     uint8_t used;
@@ -28,6 +29,7 @@ struct kvirt {
     uint8_t refs;
     uint8_t kind;
     uint32_t off;
+    struct bin_image *app;
 };
 
 struct kpipe {
@@ -44,6 +46,18 @@ static struct kfile kfiles[MAX_OPEN_FILES];
 static struct kdir kdirs[MAX_OPEN_FILES];
 static struct kvirt kvirts[MAX_OPEN_FILES];
 static struct kpipe pipes[MAX_PIPES];
+
+int fd_volume_busy(unsigned drive)
+{
+    for (unsigned i=0;i<MAX_OPEN_FILES;++i) {
+        if (kfiles[i].used && kfiles[i].fil.obj.fs && kfiles[i].fil.obj.fs->pdrv == drive)
+            return 1;
+        if (kdirs[i].used && kdirs[i].kind == KDIR_FAT &&
+            kdirs[i].dir.obj.fs && kdirs[i].dir.obj.fs->pdrv == drive)
+            return 1;
+    }
+    return 0;
+}
 
 static int map_fr(FRESULT rc)
 {
@@ -158,8 +172,10 @@ int fd_close(struct proc *p, int fd)
         if (idx < MAX_OPEN_FILES && kvirts[idx].used) {
             if (kvirts[idx].refs)
                 kvirts[idx].refs--;
-            if (!kvirts[idx].refs)
+            if (!kvirts[idx].refs) {
+                bin_release(kvirts[idx].app);
                 memset(&kvirts[idx], 0, sizeof kvirts[idx]);
+            }
         }
     } else if (e->type == FD_PIPE) {
         unsigned idx = e->index;
@@ -238,6 +254,8 @@ int fd_open(struct proc *p, const char *path, int flags)
             kind = KDIR_ROOT;
         else if (!strcmp(rooted, "/proc"))
             kind = KDIR_PROC;
+        else if (!strcmp(rooted, "/bin")) kind = KDIR_BIN;
+        else if (bin_path(rooted)) return bin_lookup(rooted) ? -ENOTDIR_ : -ENOENT_;
         else if (virtual_kind(rooted))
             return -ENOTDIR_;
         else if (proc_namespace(rooted))
@@ -275,13 +293,15 @@ int fd_open(struct proc *p, const char *path, int flags)
         return fd;
     }
 
-    if (!strcmp(rooted, "/") || !strcmp(rooted, "/proc"))
+    if (!strcmp(rooted, "/") || !strcmp(rooted, "/proc") || !strcmp(rooted, "/bin"))
         return -EISDIR_;
     int kind = virtual_kind(rooted);
-    if (kind) {
+    struct bin_image *app = bin_lookup(rooted);
+    if (kind || app || bin_path(rooted)) {
         if (!want_read || want_write || (flags & (O_CREAT | O_TRUNC | O_APPEND | O_EXCL)) ||
             (flags & O_ACCMODE) != O_RDONLY)
             return -EROFS_;
+        if (!kind && !app) return -ENOENT_;
         struct kvirt *v = NULL;
         for (unsigned i = 0; i < MAX_OPEN_FILES; ++i) {
             if (!kvirts[i].used) {
@@ -298,6 +318,8 @@ int fd_open(struct proc *p, const char *path, int flags)
         v->used = 1;
         v->refs = 1;
         v->kind = (uint8_t)kind;
+        v->app = app;
+        bin_hold(app);
         p->fds[fd].type = FD_VIRTUAL;
         p->fds[fd].flags = (uint8_t)flags;
         p->fds[fd].index = (uint16_t)(v - kvirts);
@@ -310,6 +332,8 @@ int fd_open(struct proc *p, const char *path, int flags)
         return rc;
 
     if (want_write) {
+        if (vfs_tmp_protected(rooted))
+            return -EBUSY_;
         if (mount_root_path(rooted))
             return -EBUSY_;
         if (stock_rooted(rooted))
@@ -393,14 +417,19 @@ long fd_read(struct proc *p, int fd, void *buf, uint32_t len)
             return -EBADF_;
         struct kvirt *v = &kvirts[e->index];
         char tmp[512];
-        int total = proc_info_text(v->kind, tmp, sizeof tmp);
+        int total = v->app ? (int)v->app->size : proc_info_text(v->kind, tmp, sizeof tmp);
         if (total < 0)
             return total;
         if (v->off >= (uint32_t)total)
             return 0;
         uint32_t avail = (uint32_t)total - v->off;
         uint32_t n = len < avail ? len : avail;
-        memcpy(buf, tmp + v->off, n);
+        if (v->app) {
+            int rc = bin_read(v->app, v->off, buf, n);
+            if (rc) return rc;
+        } else {
+            memcpy(buf, tmp + v->off, n);
+        }
         v->off += n;
         return (long)n;
     }
@@ -512,7 +541,7 @@ long fd_lseek(struct proc *p, int fd, int32_t offset, int whence)
             return -EBADF_;
         struct kvirt *v = &kvirts[e->index];
         char tmp[512];
-        int total = proc_info_text(v->kind, tmp, sizeof tmp);
+        int total = v->app ? (int)v->app->size : proc_info_text(v->kind, tmp, sizeof tmp);
         if (total < 0)
             return total;
         long long base;
@@ -543,15 +572,18 @@ int fd_getdents(struct proc *p, int fd, char *name, uint32_t cap)
     if (!name || cap < 2)
         return -EINVAL_;
     struct kdir *d = &kdirs[e->index];
-    if (d->kind == KDIR_ROOT || d->kind == KDIR_PROC) {
-        static const char *const root_names[] = {"tmp", "sd", "internal", "stock", "proc"};
+    if (d->kind != KDIR_FAT) {
+        static const char *const root_names[] = {"tmp", "sd", "internal", "stock", "proc", "bin"};
         static const char *const proc_names[] = {"version", "uptime", "meminfo",
                                                  "tasks",   "net",    "kmsg"};
         const char *s;
         if (d->kind == KDIR_ROOT) {
-            if (d->pos >= 5)
+            if (d->pos >= sizeof root_names / sizeof *root_names)
                 return 0;
             s = root_names[d->pos++];
+        } else if (d->kind == KDIR_BIN) {
+            s = bin_name(d->pos++);
+            if (!s) return 0;
         } else {
             if (d->pos >= 6)
                 return 0;

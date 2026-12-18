@@ -83,6 +83,7 @@ int main(void)
     output("PiOS boot USB");
     refresh();
     provision();
+    (void)tmp_mount_sd(); /* One guarded attempt before user files/descriptors exist. */
     klog("bt", "provision", ready ? "ready" : "unavailable");
     printf("PiOS USB done, BT=%d\n", ready);
     fflush(stdout);
@@ -94,6 +95,7 @@ int main(void)
     start = sys_timer_ms();
     while (sys_timer_ms() - start < 250)
         radio();
+    (void)tmp_umount();
     eject_sd();
     board_off();
     return 0;

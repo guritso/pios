@@ -1,6 +1,7 @@
 #include <string.h>
 #include "pios/storage.h"
 #include "pios.h"
+#include "pios/net.h"
 
 #ifdef __arm__
 volatile unsigned platform = VITA_BOARD;
@@ -9,30 +10,9 @@ volatile unsigned platform = NATIVE_SIM;
 #endif
 unsigned uptime_ms, light = 55;
 int online, shutdown_pending;
-char fetch[64];
-char ping_result[2][MSG] = {"idle", "idle"};
-unsigned requested;
-int mute_local_ping;
-enum terminal fetch_owner;
-
-static void network(void)
-{
-    if (!fetch[0])
-        return;
-    if (uptime_ms - requested >= 30000) {
-        if (!strncmp(fetch, "ping:", 5))
-            strcpy(ping_result[fetch_owner], "ETIMEDOUT");
-        klog("net", "request", "ETIMEDOUT");
-        fetch[0] = 0;
-        if (fetch_owner == TTY_LOCAL && !mute_local_ping)
-            output("net: timeout");
-        mute_local_ping = 0;
-    }
-}
-
 struct task tasks[] = {
     {"bt", radio, 0, 0, 0, 0},        {"tty1", keyboard, 5, 0, 0, 0},
-    {"lcd", refresh, 40, 0, 0, 0},    {"net", network, 100, 0, 0, 0},
+    {"lcd", refresh, 40, 0, 0, 0},    {"net", net_tick, 100, 0, 0, 0},
     {"remoted", remoted, 0, 0, 0, 0}, {"copy", copy_tick, 1, 0, 0, 0},
 };
 
@@ -45,6 +25,12 @@ __attribute__((noinline, used)) void schedule(unsigned now)
         started = 1;
     }
     if (online != link) {
+        if (!online) {
+            net_offline();
+#ifdef __arm__
+            tty_sessions_reset();
+#endif
+        }
         link = online;
         klog(platform == VITA_BOARD ? "bt" : "bridge", "link", link ? "up" : "down");
     }
@@ -60,4 +46,8 @@ __attribute__((noinline, used)) void schedule(unsigned now)
         }
     }
     disk_scan_tick();
+#ifdef __arm__
+    if (!shutdown_pending)
+        proc_run();
+#endif
 }

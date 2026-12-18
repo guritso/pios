@@ -1,47 +1,334 @@
 #!/usr/bin/env python3
-"""PiOS terminal client. Each query runs in the remote shell."""
+"""PiOS terminal client. A private shell and tty for each live link."""
 
+import errno
+import os
+import re
+import select
+import shutil
+import signal
 import socket
 import sys
+import termios
+from contextlib import ExitStack, contextmanager, nullcontext
 import time
 from pathlib import Path
 
 import views
-from emu_socket import ADDRESS, same_user
+from emu_socket import ADDRESS
+from term_sessions import CLOSE, OPEN, OPENED, same_user
+from tty_wire import foreground_id, foreground_output, pending_status
+
+
+def exchange(sock, data):
+    sock.sendall(data)
+    packet = sock.recv(256)
+    if not packet:
+        raise ConnectionError("terminal disconnected")
+    result = packet.decode().removesuffix("\n")
+    if result.startswith("ENOTCONN:"):
+        raise ConnectionError(result)
+    return result
+
+
+@contextmanager
+def session_at(address, require_private=False):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as sock:
+        sock.settimeout(12)
+        sock.connect(str(address))
+        if not same_user(sock):
+            raise OSError("unexpected bridge user")
+        opened = exchange(sock, OPEN)
+        if not OPENED.fullmatch(opened):
+            if opened == "EINVAL":
+                if require_private:
+                    raise OSError("per-tab terminals require an updated bridge and PiOS image")
+                # The reserved, printable probe is rejected locally by older
+                # bridges. Old images remain usable during this upgrade.
+                sock.close()
+                print("PiOS: old bridge or image; using the shared terminal until both "
+                      "are updated (tabs are not isolated).", file=sys.stderr)
+                yield address
+                return
+            raise OSError("cannot allocate an ARM terminal: " + opened)
+        disconnected = False
+        try:
+            yield sock
+        except OSError as exc:
+            disconnected = connection_lost(exc)
+            raise
+        finally:
+            if not disconnected:
+                try:
+                    exchange(sock, CLOSE)
+                except OSError:
+                    pass  # EOF or loss of the authenticated link also releases this tty.
 
 
 def query(control, line):
     if not line.isascii() or not line.isprintable() or len(line) > 111:
         raise ValueError("Use up to 111 printable ASCII characters")
-    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as s:
-        s.settimeout(12)
-        s.connect(str(control))
-        if not same_user(s):
-            raise OSError("Unexpected user")
-        s.sendall(line.encode())
-        result = s.recv(256)
-        if not result:
-            raise OSError("No response")
-        if result.startswith(b"ENOTCONN: Bluetooth offline"):
-            raise ConnectionError("Bluetooth offline")
-        return result.decode().removesuffix("\n")
+    if isinstance(control, socket.socket):
+        # Complete this single request/reply before delivering Ctrl+C. Otherwise
+        # a canceled recv could be mistaken for the reply to the next command.
+        oldmask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT})
+        result = None
+        try:
+            result = exchange(control, line.encode())
+        finally:
+            try:
+                signal.pthread_sigmask(signal.SIG_SETMASK, oldmask)
+            except KeyboardInterrupt:
+                ticket = foreground_id(result) if result else None
+                if ticket:
+                    exchange(control, ("@intr " + ticket).encode())
+                raise
+        return result
+    # Explicit legacy client: the old shared terminal is still wire-compatible.
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as sock:
+        sock.settimeout(12)
+        sock.connect(str(control))
+        if not same_user(sock):
+            raise OSError("unexpected bridge user")
+        return exchange(sock, line.encode())
+
+BUSY = "EBUSY: foreground"
+
+
+class MonitorBusy(Exception):
+    """The shared remote tty is serving a foreground job."""
+
+
+def monitor_query(control, line):
+    reply = query(control, line)
+    ticket = foreground_id(reply)
+    if ticket:
+        try:
+            deadline = time.monotonic() + 12
+            while True:
+                reply = query(control, "@wait " + ticket)
+                if pending_status(reply) is None:
+                    reply = foreground_output(reply)
+                    ticket = None
+                    break
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("monitor sample timed out")
+                time.sleep(0.02)
+        finally:
+            if ticket:
+                query(control, "@intr " + ticket)
+    if reply == BUSY:
+        raise MonitorBusy
+    return reply
+
+
+_ARROWS = {
+    b"\x1b[A": -1, b"\x1bOA": -1,
+    b"\x1b[B": 1, b"\x1bOB": 1,
+}
+_SGR = re.compile(r"(\x1b\[[0-9;]*m)")
+
+
+def _fit(line, width):
+    """PiOS monitor text is ASCII; host-generated SGR occupies no columns."""
+    if "\x1b" not in line:
+        return line[:width]
+    parts = _SGR.split(line)
+    for i in range(0, len(parts), 2):
+        parts[i] = parts[i][:width]
+        width -= len(parts[i])
+    return "".join(parts)
+
+
+class Fullscreen:
+    """One scroll position and input decoder per foreground view, never per TTY."""
+
+    def __init__(self, input_fd=None):
+        self.input_fd = input_fd
+        self.lines = []
+        self.target = 0
+        self.pending = b""
+
+    def layout(self):
+        cols, height = shutil.get_terminal_size()
+        height = max(1, height)
+        hint = self.input_fd is not None and len(self.lines) > height and height > 1
+        rows = height - int(hint)
+        last = max(0, len(self.lines) - rows)
+        return max(1, cols), rows, min(self.target, last), last, hint
+
+    def draw(self):
+        width, rows, first, _, hint = self.layout()
+        lines = [_fit(line, width) for line in self.lines[first:first + rows]]
+        if hint:
+            lines.append(f"{first + 1}-{first + rows}/{len(self.lines)}  Up/Down  q: back"[:width])
+        # No final newline: writing the bottom row must not scroll the page.
+        print("\033[H\033[2J" + "\r\n".join(lines), end="", flush=True)
+
+    def keys(self, data):
+        data = self.pending + data
+        before = self.target
+        while data:
+            key = next((k for k in _ARROWS if data.startswith(k)), None)
+            if key:
+                _, _, first, last, _ = self.layout()
+                self.target = max(0, min(last, first + _ARROWS[key]))
+                data = data[len(key):]
+            elif any(k.startswith(data) for k in _ARROWS):
+                break  # ESC, '[' and 'B' can arrive in separate reads.
+            elif data[0] in (ord("q"), 4):
+                return False
+            else:
+                data = data[1:]
+        self.pending = data
+        if before != self.target:
+            self.draw()
+        return True
+
+    def wait(self, until):
+        while True:
+            # A slow Bluetooth sample can already exceed one second. Even then
+            # drain available keys before requesting the next sample.
+            delay = max(0, until - time.monotonic())
+            if self.input_fd is None:
+                time.sleep(delay)
+                break
+            if not select.select([self.input_fd], [], [], delay)[0]:
+                break
+            data = os.read(self.input_fd, 128)
+            if not data or not self.keys(data):
+                return False
+            if time.monotonic() >= until:
+                break
+        return True
+
+
+@contextmanager
+def fullscreen():
+    fd = sys.stdin.fileno() if sys.stdin.isatty() else None
+    with ExitStack() as restore:
+        if fd is not None:
+            old = termios.tcgetattr(fd)
+            raw = old.copy()
+            raw[6] = old[6].copy()
+            raw[3] &= ~(termios.ICANON | termios.ECHO)
+            raw[6][termios.VMIN], raw[6][termios.VTIME] = 1, 0
+            # Keep signals enabled: the shell already handles Ctrl+C.
+            restore.callback(termios.tcsetattr, fd, termios.TCSANOW, old)
+            termios.tcsetattr(fd, termios.TCSANOW, raw)
+        restore.callback(print, "\033[?25h\033[?1049l", end="", flush=True)
+        print("\033[?1049h\033[?25l", end="", flush=True)
+        yield Fullscreen(fd)
+
+
+def run_top(control, once):
+    """Observe the shared tty. Only a complete set of samples replaces a frame."""
+    last_frame = ""
+    has_cpu = None
+    paused = False
+    screen = None
+    with ExitStack() as restore:
+        while True:
+            start = time.monotonic()
+            try:
+                if has_cpu is None:
+                    has_cpu = "cpu" in command_names(control, read=monitor_query)
+                raw = monitor_query(control, "top")
+                if not raw.startswith("top "):
+                    print(raw)
+                    return
+                cpu = monitor_query(control, "cpu") if has_cpu else ""
+                procs, partial = views.process_table(lambda cmd: monitor_query(control, cmd))
+                tasks = monitor_query(control, "ps")
+                frame = views.top(raw, procs, tasks, cpu, partial=partial)
+                last_frame = frame
+                paused = False
+            except MonitorBusy:
+                if once:
+                    print(BUSY)
+                    return
+                if paused:
+                    frame = None
+                else:
+                    frame = "top paused: remote terminal busy"
+                    if last_frame and sys.stdout.isatty():
+                        frame += " (last sample below)\n" + last_frame
+                paused = True
+
+            if not once and sys.stdout.isatty():
+                if screen is None:
+                    screen = restore.enter_context(fullscreen())
+                if frame is not None:
+                    screen.lines = frame.splitlines()
+                screen.draw()
+                if not screen.wait(start + 1):
+                    return
+                continue
+            if frame is not None:
+                print(frame, flush=True)
+            if once:
+                return
+            time.sleep(max(0, start + 1 - time.monotonic()))
 
 
 def run(control, line, once):
-    screen = False
-    has_cpu = line == "top" and "cpu" in query(control, "help").split()
+    if line == "top":
+        return run_top(control, once)
+    ping = line == "ping" or line.startswith("ping ")
     sent = received = 0
+    ticket = None
+    progress_seen = None
+    progress_bucket = -2
     try:
         while True:
             start = time.monotonic()
             result = query(control, line)
+            ticket = foreground_id(result)
+            if ticket:
+                # The guest runs the owning app while the bridge pumps data.
+                deadline = start + 910
+                while True:
+                    result = query(control, "@wait " + ticket)
+                    status = pending_status(result)
+                    if status is None:
+                        result = foreground_output(result)
+                        ticket = None
+                        break
+                    if status and status != progress_seen:
+                        summary = " | ".join(status.splitlines())
+                        measured = re.search(r"(\d+)/(\d+) B", summary)
+                        if measured and line.split()[:1] == ["speedtest"]:
+                            elapsed = time.monotonic() - start
+                            if elapsed > 0:
+                                rate = int(int(measured[1]) / elapsed)
+                                summary += f" | {rate} B/s | {elapsed:.1f}s"
+                        if sys.stderr.isatty():
+                            print("\r\033[K" + summary, end="", file=sys.stderr, flush=True)
+                        else:
+                            match = re.search(r"\(([0-9]+)%\)\Z", status)
+                            bucket = int(match[1]) // 10 if match else -1
+                            if bucket != progress_bucket:
+                                print(summary, file=sys.stderr, flush=True)
+                                progress_bucket = bucket
+                        progress_seen = status
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("foreground command timed out")
+                    time.sleep(0.2)
+                if progress_seen is not None:
+                    if sys.stderr.isatty():
+                        print("\r\033[K", end="", file=sys.stderr, flush=True)
+                    progress_seen = None
+                    progress_bucket = -2
+                if ping and not once:
+                    sent += 1
+                    received += result.startswith(("gateway pong", "Linux ICMP: OK "))
+                    print(f"[{sent}] {result}", flush=True)
+                    if result.startswith(("ENETDOWN", "ENOENT", "EINVAL")):
+                        return
+                    time.sleep(max(0, start + 1 - time.monotonic()))
+                    continue
             if line == "lsblk" and result.startswith("NAME SIZE MOUNT"):
-                result = views.lsblk(result, query(control, "mount"))
-            if line == "top" and result.startswith("top "):
-                cpu = query(control, "cpu") if has_cpu else ""
-                result = views.top(
-                    result, query(control, "procs"), query(control, "ps"), cpu
-                )
+                result = views.lsblk(result, monitor_query(control, "mount"))
             if once:
                 print(result)
                 return
@@ -52,37 +339,32 @@ def run(control, line, once):
                 continue
             if line in ("df", "df -h") and sys.stderr.isatty():
                 print("\r\033[K", end="", file=sys.stderr, flush=True)
-            if line == "top" and result.startswith("top "):
-                if sys.stdout.isatty():
-                    if not screen:
-                        print("\033[?1049h\033[?25l", end="")
-                        screen = True
-                    print("\033[H\033[2J", end="")
-                print(result, flush=True)
-            elif (
-                line == "ping" or line.startswith("ping ")
-            ) and result == "queued: ping status":
-                sent += 1
-                while True:
-                    time.sleep(0.2)
-                    status = query(control, "ping status")
-                    if status != "pending":
-                        break
-                    if time.monotonic() - start > 32:
-                        raise TimeoutError("ping timed out")
-                received += status.startswith(("gateway pong", "Linux ICMP: OK "))
-                print(f"[{sent}] {status}", flush=True)
-            elif result == "EBUSY" and sent:
-                pass
-            else:
-                print(result)
-                return
-            time.sleep(max(0, start + 1 - time.monotonic()))
+            print(result)
+            return
     finally:
-        if screen:
-            print("\033[?25h\033[?1049l", end="", flush=True)
+        if progress_seen is not None and sys.stderr.isatty():
+            print("\r\033[K", end="", file=sys.stderr, flush=True)
+        if ticket:
+            try:
+                query(control, "@intr " + ticket)
+            except OSError:
+                pass
         if sent:
             print(f"\n{sent} requests sent, {received} replies received")
+
+
+def command_names(control, *, read=None):
+    read = monitor_query if read is None else read
+    names, offset = [], 0
+    result = read(control, "help")
+    while result:
+        page, _, cursor = result.partition("\n[offset ")
+        names.extend(page.split())
+        if not cursor.endswith("]") or not cursor[:-1].isdecimal() or int(cursor[:-1]) <= offset:
+            break
+        offset = int(cursor[:-1])
+        result = read(control, "help " + str(offset))
+    return names
 
 
 def terminal(control):
@@ -94,18 +376,11 @@ def terminal(control):
         if state == 0:
             choices.clear()
             if readline.get_begidx() == 0:
-                names = (
-                    query(control, "help").replace("stop/start", "stop start").split()
-                )
-                choices.extend(
-                    n + " "
-                    for n in names + ["help", "exit", "logs"]
-                    if n.isalpha() and n.islower() and n.startswith(text)
-                )
+                choices.extend(n + " " for n in command_names(control) if n.startswith(text))
             else:
                 folder, _, prefix = text.rpartition("/")
                 path = folder + "/" if "/" in text else ""
-                for name in query(control, "ls " + (path or ".")).splitlines():
+                for name in monitor_query(control, "ls " + (path or ".")).splitlines():
                     if name.startswith(prefix) and not name.startswith(("[", "(")):
                         choices.append(path + name)
         return choices[state] if state < len(choices) else None
@@ -115,10 +390,67 @@ def terminal(control):
     readline.parse_and_bind("tab: complete")
 
 
+def command_line(args):
+    # Keep the existing one-string interface while preserving separate CLI arguments.
+    if len(args) == 1:
+        return args[0]
+    words = []
+    for arg in args:
+        if not arg or arg[0] in "\"'" or any(c.isspace() for c in arg):
+            quote = '"' if '"' not in arg else "'"
+            if quote in arg:
+                raise ValueError("Arguments with spaces cannot contain both quote styles")
+            arg = quote + arg + quote
+        words.append(arg)
+    return " ".join(words)
+
+
+def connection_lost(exc):
+    return isinstance(exc, (ConnectionError, TimeoutError)) or exc.errno in {
+        errno.ENOENT, errno.ECONNREFUSED, errno.ENOTCONN,
+    }
+
+
 def main(args):
     control = Path.home() / ".local/state/pios/console.sock"
     if args[:1] == ["--emu"]:
         control, args = ADDRESS, args[1:]
+    shared = args[:1] == ["--shared"]
+    required = args[:1] == ["--require-private"]
+    if shared or required:
+        args = args[1:]
+    interactive = not args and sys.stdin.isatty()
+    waiting = False
+    had_session = False
+    try:
+        while True:
+            try:
+                with (nullcontext(control) if shared else session_at(control, required)) as connection:
+                    # Request/reply recovery uses a fresh guest shell. Never
+                    # replay a command whose result may have been lost.
+                    def on_prompt():
+                        nonlocal waiting, had_session
+                        if waiting:
+                            print("PiOS: connected.", file=sys.stderr, flush=True)
+                        waiting, had_session = False, True
+                    return shell_loop(connection, args, on_prompt=on_prompt)
+            except OSError as exc:
+                if not interactive or not connection_lost(exc):
+                    raise SystemExit(f"PiOS: {exc}") from exc
+                if not waiting:
+                    if had_session:
+                        print("PiOS: connection lost. Waiting to reconnect (Ctrl+C to quit).",
+                              file=sys.stderr, flush=True)
+                    else:
+                        print("PiOS: waiting for a connection (Ctrl+C to quit).",
+                              file=sys.stderr, flush=True)
+                    waiting = True
+                time.sleep(1)
+    except KeyboardInterrupt:
+        return 130
+
+
+def shell_loop(control, args, *, on_prompt=None):
     once = args[:1] == ["--once"]
     if once:
         args = args[1:]
@@ -127,13 +459,16 @@ def main(args):
         terminal(control)
     while True:
         try:
-            line = (
-                " ".join(args)
-                if args
-                else input(
-                    "vita:" + query(control, "pwd") + "$ " if interactive else ""
-                )
-            )
+            prefix = ""
+            if interactive:
+                try:
+                    cwd = monitor_query(control, "/bin/pwd" if isinstance(control, socket.socket) else "pwd")
+                except MonitorBusy:  # Only expected when explicitly sharing the legacy tty.
+                    cwd = "[busy]"
+                prefix = "vita:" + cwd + "$ "
+                if on_prompt is not None:
+                    on_prompt()
+            line = command_line(args) if args else input(prefix)
             if line == "exit":
                 return
             if line.strip():
@@ -144,14 +479,15 @@ def main(args):
             if args:
                 return 130
             print()
+        except MonitorBusy:
+            if args: return 1
+            print(BUSY, file=sys.stderr)
         except EOFError:
             return
         except ValueError as exc:
             if not interactive:
                 raise SystemExit(str(exc)) from exc
             print(exc, file=sys.stderr)
-        except OSError as exc:
-            raise SystemExit(f"PiOS: {exc}") from exc
 
 
 if __name__ == "__main__":

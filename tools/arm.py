@@ -34,7 +34,7 @@ USER_BASE = 0x00400000
 
 
 class Vita:
-    def __init__(self, sd_path=None):
+    def __init__(self, sd_path=None, *, auto_tmp=False):
         self.card = Card(sd_path)
         self.flash = 0
         table = subprocess.check_output(
@@ -58,7 +58,8 @@ class Vita:
         self.frames = 0
         self.lines = []
         self.pending_lines = []
-        self.irq_every = 4000
+        # Instruction-count clock models a complete hardware timeslice, not a syscall.
+        self.irq_every = 120000
         self.user_steps = 0
         cpu.hook_add(UC_HOOK_INTR, self.on_intr)
         cpu.hook_add(UC_HOOK_CODE, self.on_user, None, USER_BASE, USER_BASE + 0x100000)
@@ -90,6 +91,8 @@ class Vita:
         self.call("_malloc_init", begin, size)
         self.buffer = self.call("malloc", 512)
         self.call("proc_init")
+        if auto_tmp:
+            self.call("tmp_mount_sd")
         self.session = Session(os.urandom(32))
         cpu.mem_write(self.buffer, self.session.key)
         self.call("remote_init", self.buffer)

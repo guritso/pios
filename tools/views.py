@@ -43,13 +43,92 @@ def lsblk(raw, mount):
         rm, ro, kind = devices.get(name, ("-", "-", "-"))
         if size == "-":
             ro = "-"
-        rows.append((name, rm, size, ro, kind, filesystems.get(path, "-"), path))
+        rows.append((name, rm, size, ro, kind, filesystems.get(path.split(",")[0], "-"), path))
     return table(
         ("NAME", "RM", "SIZE", "RO", "TYPE", "FSTYPE", "MOUNTPOINTS"), rows, (1, 2, 3)
     )
 
 
-def top(raw, procs, tasks, cpu):
+def process_table(read):
+    """Collect complete kernel rows, once per PID, across the small wire replies."""
+    page = read("procs 0")
+    if not page.startswith("PID "):
+        old = read("procs")  # Compatibility with builds that reject the argument.
+        return old, len(old) >= 207
+    lines, seen, offset = [], set(), 0
+    while True:
+        records = page.splitlines()
+        if not records or not records[0].startswith("PID "):
+            return "\n".join(lines), True
+        if not lines:
+            lines.append(records[0])
+        cursor = re.fullmatch(r"\[offset (\d+)\]", records[-1])
+        for record in records[1:-1] if cursor else records[1:]:
+            pid, _, _ = record.partition(" ")
+            if pid.isdecimal() and pid not in seen:
+                seen.add(pid)
+                lines.append(record)
+        if not cursor:
+            # Some old applets ignore an argument and return a truncated MSG.
+            # A new applet can also fill page 0 exactly: its next page is empty.
+            ambiguous = not offset and len(page) >= 207
+            partial = ambiguous and read(f"procs {len(seen)}").strip() != records[0]
+            return "\n".join(lines), partial
+        following = int(cursor[1])
+        if following <= offset:
+            return "\n".join(lines), True
+        offset = following
+        page = read(f"procs {offset}")
+
+
+def _kib(size):
+    if size < 1024:
+        return f"{size} KiB"
+    value = f"{size / 1024:.2f}".rstrip("0").rstrip(".")
+    return f"{value} MiB"
+
+
+def _memory_rows(lines):
+    """Show swap only when the firmware reports an enabled tier."""
+    rows = []
+    wire = next((line.split() for line in lines if line.startswith("ram ")), None)
+    sample = None
+    if wire and len(wire) == 4 and all(value.isdecimal() for value in wire[1:]):
+        total, used, avail = map(int, wire[1:])
+        if total and used + avail == total:
+            sample = total, used, avail
+    if not wire:
+        mem = next((line[4:] for line in lines if line.startswith("mem ")), "")
+        match = re.fullmatch(r"\w+ heap (\d+) B free (\d+) B pages (\d+)/(\d+)", mem)
+        if match:
+            heap, free, avail, pages = map(int, match.groups())
+            if free <= heap and avail <= pages:
+                total = heap // 1024 + pages * 4
+                avail = free // 1024 + avail * 4
+                sample = total, total - avail, avail
+    if sample:
+        total, used, avail = sample
+        rows.append(f"RAM     {_kib(total)} managed, {_kib(used)} used, {_kib(avail)} avail")
+    else:
+        rows.append("RAM     unavailable")
+    # KiB: logical data in compressed RAM, its physical cost and budget,
+    # then occupied and provisioned microSD space. Never add RAM to swap.
+    for line in lines:
+        fields = line.split()
+        if len(fields) != 6 or fields[0] != "swap" or not all(s.isdecimal() for s in fields[1:]):
+            continue
+        logical, occupied, budget, sd_used, sd_total = map(int, fields[1:])
+        if occupied > budget or sd_used > sd_total or (logical and not budget):
+            continue
+        if budget:
+            rows.append(f"VRAM    {_kib(occupied)} / {_kib(budget)} used")
+        if sd_total:
+            rows.append(f"Swap SD {_kib(sd_used)} / {_kib(sd_total)} used")
+        break
+    return rows
+
+
+def top(raw, procs, tasks, cpu, *, partial=None):
     lines = raw.splitlines()
     ms = int(lines[0].split()[1])
     days, seconds = divmod(ms // 1000, 86400)
@@ -66,12 +145,9 @@ def top(raw, procs, tasks, cpu):
     summary = stats[0] if stats else "CPU unavailable on this build"
     if summary.startswith("CPU proc "):
         _, _, proc, _, kernel = summary.split()
-        summary = f"CPU   {proc:>6} processes   {kernel:>6} kernel loop"
-    memory = next((line[4:] for line in lines if line.startswith("mem ")), "")
-    match = re.fullmatch(r"(\w+) heap (\d+) B free (\d+) B pages (\d+)/(\d+)", memory)
-    if match:
-        _source, total, free, avail, pages = match.groups()
-        memory = f"Heap  {total} B total   {free} B free   {avail}/{pages} pages free"
+        summary = f"CPU     {proc} processes   {kernel:>6} kernel loop"
+    elif summary == "CPU sampling":
+        summary = "CPU     sampling"
     rows = []
     for line in procs.splitlines()[1:]:
         cols = line.split(maxsplit=5)
@@ -80,7 +156,9 @@ def top(raw, procs, tasks, cpu):
         pid, ppid, state, tty, ticks, name = cols
         pct, time_ms, res = usage.get(pid, ("-", "-", "-"))
         rows.append((pid, ppid, tty, state, res, pct, time_ms, ticks, name))
-    desc = "Processes" if len(procs) < 207 else "Processes (partial list)"
+    if partial is None:
+        partial = len(procs) >= 207
+    desc = "Processes (partial list)" if partial else "Processes"
     proc_table = table(
         ("PID", "PPID", "TTY", "STATE", "KiB", "%CPU", "CPU(ms)", "TICKS", "COMMAND"),
         rows,
@@ -89,4 +167,5 @@ def top(raw, procs, tasks, cpu):
     )
     workers = [r.split() for r in tasks.splitlines()[1:] if len(r.split()) == 4]
     worker_table = table(("TID", "TASK", "STATE", "RUNS"), workers, (0, 3), True)
-    return f"{title}\n{summary}\n{memory}\n\n{desc}\n{proc_table}\n\nKernel tasks\n{worker_table}"
+    return "\n".join([title, summary, *_memory_rows(lines), "", desc, proc_table,
+                      "", "Kernel tasks", worker_table])

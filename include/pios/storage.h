@@ -8,10 +8,15 @@ int media_close(void);
 unsigned nv_open(void);
 int nv_read(unsigned, unsigned char *);
 void fs_init(void);
+unsigned ramdisk_bytes(void);
+const char *tmp_sd_path(void);
+int tmp_mount_sd(void);
+int tmp_umount(void);
 void mount_status(char *);
 void disk_scan_tick(void);
 void disk_report(char *, unsigned);
 int eject_sd(void);
+int sd_swap_health(void);
 void copy_tick(void);
 int copy_busy(void);
 #define PATH_CAP 160

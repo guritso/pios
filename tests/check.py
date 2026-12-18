@@ -2,20 +2,64 @@ import os
 import subprocess
 import sys
 import unittest
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from arm import Vita
+from proc import compile_user_elf
+from tty_wire import foreground_id
 from boot import packet
-from bridge import Session, fetch, local_request
+from bridge import Session, fetch, local_request, wire_reply
+from packages import BinaryPump, PackagePump, catalog, digest, listing, packet_stream, publish
 
 
 class Tests(unittest.TestCase):
     def setUp(self):
         self.v = Vita()
         self.cmd = self.v.command
+
+    def submit(self, command):
+        reply = self.cmd(command)
+        ticket = foreground_id(reply)
+        self.assertIsNotNone(ticket, reply)
+        return ticket
+
+    def result(self, ticket):
+        reply = self.cmd("@wait " + ticket)
+        self.assertTrue(reply.startswith("done\n"), reply)
+        return reply[5:]
+
+    def local(self, line):
+        self.v.cpu.mem_write(self.v.buffer, line.encode() + bytes(1))
+        self.v.call("shell_service", 0, self.v.buffer, self.v.buffer + 256)
+        return bytes(self.v.cpu.mem_read(self.v.buffer + 256, 208)).split(bytes(1))[0].decode()
+
+    def processes(self):
+        self.v.call("proc_list_text", self.v.buffer, 208)
+        text = bytes(self.v.cpu.mem_read(self.v.buffer, 208)).split(bytes(1))[0].decode()
+        return [line.split() for line in text.splitlines()[1:]]
+
+    def list_bin(self):
+        reply, names = self.cmd("ls /bin"), []
+        while True:
+            rows = reply.splitlines()
+            for name in rows:
+                if not name.startswith("[offset "): names.append(name)
+            if not rows or not rows[-1].startswith("[offset "): return names
+            reply = self.cmd("ls /bin " + rows[-1][8:-1])
+
+    def poll(self, name):
+        ticket, got = self.cmd("@poll").split()
+        self.assertEqual(got, name)
+        return ticket
+
+    def finish(self, name, data):
+        ticket = self.poll(name)
+        self.assertEqual(self.cmd(wire_reply(ticket, data)), "OK")
+        return ticket
 
     def test_bridge_local_disconnect(self):
         from unittest.mock import Mock
@@ -74,7 +118,7 @@ class Tests(unittest.TestCase):
         )
         self.assertIn("CPU unavailable (emu)", top)
         self.assertIn("TICKS", top)
-        for label in ("STATE", "COMMAND", "Kernel tasks", "RUNS", "pages free"):
+        for label in ("STATE", "COMMAND", "Kernel tasks", "RUNS", "RAM     "):
             self.assertIn(label, top)
         self.assertIn("remoted", top)
         self.assertNotIn("100.0%", top)
@@ -105,16 +149,38 @@ class Tests(unittest.TestCase):
         pid, pct, ms, kib = result.splitlines()[2].split()
         self.assertEqual(pid, "1")
         self.assertGreater(float(pct), 0)
-        self.assertEqual(float(pct), float(first[2][:-1]))
+        # CPU is sampled by a new transient child each time. The total
+        # includes both the persistent shell and the short-lived applets.
+        self.assertGreater(float(first[2][:-1]), float(pct))
+        self.assertGreaterEqual(len(result.splitlines()), 4)
         self.assertGreater(int(ms), 0)
         self.assertGreater(int(kib), 0)
+
+    def test_ram_swap_does_not_need_microsd(self):
+        self.assertEqual(self.cmd("swapon ram 64kb"), "Swap RAM enabled")
+        self.assertEqual(self.cmd("swapon ram 64K"), "Swap RAM enabled")
+        self.assertEqual(self.cmd("swapon ram 32K"), "EBUSY")
+        self.assertEqual(self.cmd("swapon --show"), "RAM 0/64 KiB")
+        self.assertNotEqual(self.cmd("swapon /sd/TEST.SWP 8M"), "Swap SD enabled")
+        self.assertEqual(self.cmd("swapon status"), "swap 0 0 64 0 0")
+        self.assertEqual(self.cmd("swapoff -a"), "Swap disabled")
+        self.assertEqual(self.cmd("swapon --show"), "No active swap")
 
     def test_top(self):
         lines = self.cmd("top").splitlines()
         self.assertTrue(lines[0].startswith("top "))
         self.assertTrue(lines[0].endswith(" ms"))
-        self.assertTrue(any(l.startswith("mem ") and "pages" in l for l in lines))
-        self.assertTrue(any(l.startswith("p 1 0 run remote") for l in lines))
+        ram = next(l for l in lines if l.startswith("ram "))
+        total, used, avail = map(int, ram.split()[1:])
+        self.assertEqual(total, used + avail)
+        # Sparse /tmp pages are already in the pool; not a separate arena.
+        info = self.cmd("free").splitlines()
+        heap = int(info[0].split()[2])
+        pages = int(info[2].split("/")[-1])
+        self.assertEqual(total, heap // 1024 + pages * 4)
+        self.assertGreater(used, 0)
+        self.assertTrue(any(l.startswith(("p 1 0 ready remote", "p 1 0 block remote")) for l in lines))
+        self.assertTrue(any(l.startswith("p 2 1 run remote") and l.endswith(" top") for l in lines))
         self.assertTrue(any(l.startswith("t 2 tty1 run") for l in lines))
         self.assertTrue(any(" lcd " in l for l in lines))
 
@@ -140,8 +206,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.cmd("mount /sd"), "ENODEV")
         self.assertEqual(self.cmd("mount /tmp"), "OK")
         self.assertIn("/tmp FAT12", self.cmd("mount"))
-        self.assertEqual(self.cmd("gsm"), "queued -> /tmp/http")
-        self.assertEqual(self.cmd("@poll"), "gsmstatus")
+        self.assertEqual(self.submit("gsm"), self.poll("gsm:status"))
 
     def test_lcd(self):
         self.v.cpu.mem_write(self.v.buffer, b"a" * 27 + b"\0")
@@ -195,15 +260,60 @@ class Tests(unittest.TestCase):
         self.key(*"tty", 13)
         self.assertIn("tty1", [t for _, _, t, _ in self.v.lines])
 
+    def test_top_lcd_scrolls_all_processes(self):
+        sids = []
+        for _ in range(16):
+            reply = self.cmd("@open")
+            self.assertTrue(reply.startswith("tty "), reply)
+            sids.append(reply.split()[1])
+        pid = int(sids[-1], 16)
+        self.key(*"top", 13)
+        def lines():
+            return [t for _, _, t, _ in self.v.lines]
+        def last_shell():
+            return any(t.strip().startswith(f"{pid} sh ") for t in lines())
+        self.assertTrue(any(t.startswith("top ") for t in lines()))
+        self.assertFalse(last_shell())
+        for _ in range(16):
+            self.key(5)
+        self.assertTrue(last_shell(), lines())
+        self.step(1100)
+        self.assertTrue(last_shell(), lines())
+        for _ in range(16):
+            self.key(4)
+        self.assertTrue(any(t.startswith("top ") for t in lines()))
+        self.key(0x103)
+        self.assertIn("$", lines())
+
+    def test_bluetooth_commands_and_local_control(self):
+        self.assertIn("bt", self.list_bin())
+        self.assertEqual(self.cmd("bt"), "BT unavailable")
+        self.assertEqual(self.local("bt status"), "BT unavailable")
+        for verb in ("pause", "resume", "reconnect"):
+            self.assertEqual(self.cmd("bt " + verb), "EPERM: use Vita keypad")
+            self.assertEqual(self.local("bt " + verb), "ENODEV")
+        self.assertIn("bt status", self.local("bt nonsense"))
+
+    def test_bridge_timeout_records_phase_and_kind_not_arguments(self):
+        from unittest.mock import Mock
+        from diagnostics import LOGGER
+        sock = Mock()
+        sock.send.side_effect = len
+        sock.recv.side_effect = TimeoutError()
+        with self.assertLogs(LOGGER, level="WARNING") as log:
+            with self.assertRaises(TimeoutError):
+                Session(bytes(32)).request(sock, "@sdeadbeef:@wait 12345678")
+        self.assertIn("phase=receive kind=private-foreground-wait", log.output[0])
+        self.assertNotIn("deadbeef", log.output[0])
+        self.assertNotIn("12345678", log.output[0])
+
     def test_live_ping(self):
         self.key(*"ping", 13)
-        self.assertEqual(self.cmd("@poll"), "ping:gateway")
-        self.cmd("@data pong")
+        self.finish("ping:gateway", "pong")
         self.step(500)
         self.assertEqual(self.cmd("@poll"), "")
         self.step(550)
-        self.assertEqual(self.cmd("@poll"), "ping:gateway")
-        self.cmd("@data pong")
+        self.finish("ping:gateway", "pong")
         self.hold(1)
         self.key(ord("2"))
         self.step(2000)
@@ -221,7 +331,7 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.v.frames, frames)
         self.step(80)
         self.assertEqual(bar(14), [0] * 10)
-        self.key("t", "o", 1)
+        self.key("t", "o", "u", 1)
         self.assertEqual(self.prompt(), "touch ")
         self.assertEqual(bar(50), [0x4FC0] * 10)
         self.step(520)
@@ -438,7 +548,7 @@ class Tests(unittest.TestCase):
         frames = self.v.frames
         self.assertEqual(self.cmd("echo private"), "private")
         self.cmd("get example")
-        self.cmd("@data private")
+        self.finish("get:example", "private")
         self.v.call("schedule", 120)
         self.cmd("get example")
         # Compare the same blink phase, 31 seconds after the last key.
@@ -457,10 +567,76 @@ class Tests(unittest.TestCase):
             self.v.call("schedule", i * 10)
         self.v.events.append(ord("#"))
         self.v.call("schedule", 120)
-        self.assertEqual(self.cmd("@poll"), "example")
-        self.cmd("@data local-result")
+        self.finish("get:example", "local-result")
         self.v.call("schedule", 200)
         self.assertIn("local-result", [r[2] for r in self.v.lines])
+
+    def arm_link(self):
+        vita = self.v
+        self.assertEqual(self.cmd("@window"), "4")
+
+        class Link:
+            def send(self, packet):
+                vita.cpu.mem_write(vita.buffer, packet)
+                vita.call("remote_enqueue", vita.buffer, len(packet))
+                return len(packet)
+
+            def recv(self, size):
+                for _ in range(4):
+                    vita.reply = b""
+                    vita.call("remoted")
+                    if vita.reply:
+                        return vita.reply
+                raise TimeoutError("missing cumulative ACK")
+
+        return Link()
+
+    def test_sliding_window(self):
+        vita = self.v
+        link = self.arm_link()
+        routes = vita.session.batch(link, ["@open"] * 4)
+        self.assertEqual(len(set(routes)), 4)
+        prefix = ["@s" + route.split()[1] + ":" for route in routes]
+        names = vita.session.batch(link, [p + "tty" for p in prefix])
+        self.assertEqual(len(set(names)), 4)
+        self.assertTrue(all(n.startswith("pts") for n in names))
+        self.assertEqual(vita.session.batch(link, [p + "tty" for p in reversed(prefix)]),
+                         names[::-1])
+        self.assertEqual(vita.session.batch(link, [p + "tty" for p in prefix] * 3), names * 3)
+        self.assertEqual(vita.session.batch(link, [p + "@close" for p in prefix]),
+                         ["OK"] * 4)
+
+    def test_binary_package_window(self):
+        link = self.arm_link()
+        self.assertEqual(self.cmd("@features"), "pipeline-v1")
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"PIOS_APP_CATALOG": temp}):
+            publish(Path(temp), ["hello=build/hello.elf"])
+            pump = BinaryPump()
+            ticket = self.submit("pkg install hello")
+            for tick in range(80):
+                work = pump.plan(tick, 4)
+                if not work:
+                    break
+                frames = [cmd for cmd, _ in work]
+                replies = self.v.session.batch(link, frames + ["@next"])
+                self.assertEqual(replies[-1], "")
+                if isinstance(frames[0], bytes):
+                    self.assertEqual(replies[:-2], [None] * (len(frames) - 1))
+                    self.assertTrue(replies[-2].startswith("ack "))
+                for (_, callback), reply in zip(work, replies):
+                    if callback:
+                        callback(reply)
+                if pump.ticket is None:
+                    break
+            self.assertEqual(self.result(ticket), "installed /bin/hello")
+            ticket = self.submit("pkg update hello")
+            self.cmd("@pkgpoll")
+            image = Path("build/hello.elf").read_bytes()
+            self.assertEqual(self.cmd(next(packet_stream(ticket, image))), "OK")
+            bad = bytes([1]) + int(ticket, 16).to_bytes(4, "little") + b"\x01\x00x"
+            self.assertEqual(self.v.session.batch(link, [bad]), ["EINVAL"])
+            self.assertEqual(self.result(ticket), "EINVAL")
+            self.assertEqual(self.cmd("hello"), "Hello from /bin/hello!\n")
 
     def test_replay(self):
         pkt = self.v.session.pack("write secret one")
@@ -515,19 +691,19 @@ class Tests(unittest.TestCase):
         )
 
     def test_ping(self):
-        self.assertEqual(self.cmd("ping"), "queued: ping status")
-        self.assertEqual(self.cmd("ping status"), "pending")
+        ticket = self.submit("ping")
+        self.assertEqual(self.cmd("@wait " + ticket), "pending")
         self.v.call("schedule", 30)
-        self.assertEqual(self.cmd("@data " + fetch(self.cmd("@poll"))), "OK")
-        self.assertIn("pong 30 ms", self.cmd("ping status"))
+        self.assertEqual(self.finish("ping:gateway", fetch("ping:gateway")), ticket)
+        self.assertIn("pong 30 ms", self.result(ticket))
         self.assertEqual(self.cmd("ping -f"), "EINVAL")
-        self.assertEqual(self.cmd("ping 127.0.0.1"), "queued: ping status")
+        ticket = self.submit("ping 127.0.0.1")
         with patch(
             "bridge.subprocess.run",
             return_value=SimpleNamespace(returncode=0, stdout="icmp_seq=1 time=1 ms"),
         ):
-            self.cmd("@data " + fetch(self.cmd("@poll")))
-        self.assertIn("Linux ICMP: OK", self.cmd("ping status"))
+            self.finish("ping:127.0.0.1", fetch("ping:127.0.0.1"))
+        self.assertIn("Linux ICMP: OK", self.result(ticket))
 
     def test_log_privacy_and_wrap(self):
         self.cmd("write private secret")
@@ -544,20 +720,405 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.cmd("dmesg 64"), "(empty)")
 
     def test_gateway(self):
-        self.cmd("get example")
-        self.assertEqual(self.cmd("@poll"), "example")
-        self.assertEqual(self.cmd("get ip"), "EBUSY")
-        self.cmd("@data hello")
-        self.assertEqual(self.cmd("cat /tmp/http"), "hello")
-        self.assertEqual(fetch("file:///etc/passwd"), "EACCES")
-        self.cmd("gsm example")
-        self.assertEqual(self.cmd("@poll"), "gsm-example")
+        a = self.submit("get example")
+        self.assertEqual(self.poll("get:example"), a)
+        self.assertEqual(self.cmd("get ip"), "EBUSY: foreground")
+        self.assertEqual(self.cmd("@intr " + a), "done\nECANCELED")
+        self.assertEqual(self.cmd(wire_reply(a, "late")), "ENOENT")
+        b = self.submit("get ip")
+        self.assertEqual(self.cmd(wire_reply(b, "early")), "ENOENT")
+        self.assertEqual(self.finish("get:ip", "pending"), b)
+        self.assertEqual(self.result(b), "pending")  # Payload is not a control reply.
+        self.assertEqual(self.cmd(wire_reply(b, "duplicate")), "ENOENT")
+        self.assertEqual(self.cmd("@data untagged"), "EINVAL")
+        c = self.submit("gsm example")
+        self.assertEqual(self.poll("gsm:example"), c)
         with patch("bridge.gsm_device", return_value=None):
-            self.assertEqual(fetch("gsm-example"), "GSM: ENETDOWN")
+            self.assertEqual(fetch("gsm:example"), "GSM: ENETDOWN")
+        self.assertEqual(fetch("file:///etc/passwd"), "EACCES")
+        self.assertEqual(fetch("get:gsmstatus"), "EACCES")
         self.v.call("schedule", 31000)
+        self.assertEqual(self.result(c), "ETIMEDOUT")
+        self.assertEqual(self.cmd(wire_reply(c, "late")), "ENOENT")
         self.assertEqual(self.cmd("@poll"), "")
         self.cmd("stop net")
         self.assertEqual(self.cmd("get example"), "ENETDOWN")
+
+    def test_queue_three_processes(self):
+        local = foreground_id(self.local("get example"))
+        remote = self.submit("ping remote")
+        self.assertIsNotNone(local)
+        rows = self.processes()
+        sh = {tty: int(pid) for pid, ppid, state, tty, ticks, name in rows if name == "sh"}
+        self.assertEqual(
+            {(int(ppid), state, tty, name) for pid, ppid, state, tty, ticks, name in rows if name != "sh"},
+            {(sh["remote"], "block", "remote", "ping"), (sh["tty1"], "block", "tty1", "get")},
+        )
+        self.assertEqual(self.cmd("@wait " + local), "ENOENT")
+        self.assertEqual(self.cmd("@intr " + local), "ENOENT")
+
+        # A third real ARM PID submits GSM alongside both tty children. It
+        # cannot retrieve or cancel their tickets even with exact IDs.
+        elf = compile_user_elf(r"""
+            static inline int net(unsigned op, const char *arg, char *out) {
+                register uint32_t r0 __asm__("r0") = op;
+                register uint32_t r1 __asm__("r1") = (uint32_t)(uintptr_t)arg;
+                register uint32_t r2 __asm__("r2") = (uint32_t)(uintptr_t)out;
+                register uint32_t r3 __asm__("r3") = 128;
+                register uint32_t r7 __asm__("r7") = 30;
+                __asm__ volatile("svc #0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r3), "r"(r7) : "memory");
+                return (int)r0;
+            }
+            void _start(void) {
+                char msg[128], id[9];
+                if (net(5, "LOCAL", msg) != -2 || net(6, "REMOTE", msg) != -2 ||
+                    net(10, "LOCAL", msg) != -2) sys_exit(1);
+                if (net(4, "status", msg)) sys_exit(2);
+                for (unsigned i = 0; i < sizeof id; i++) id[i] = msg[i + 7];
+                if (net(10, id, msg)) sys_exit(3);
+                sys_write(1, msg, 10);
+                sys_exit(0);
+            }
+        """.replace("LOCAL", local).replace("REMOTE", remote))
+        name = b"gsm-fixture\0"
+        image = self.v.call("malloc", len(elf) + len(name))
+        self.assertNotEqual(image, 0)
+        self.v.cpu.mem_write(image, elf + name)
+        pid = self.v.call("proc_create_elf_mem", image, len(elf), 2, 0xFFFFFFFF, image + len(elf))
+        self.v.call("free", image)
+        self.assertGreater(pid, 0)
+        self.v.call("proc_run")
+        self.assertEqual(self.finish("get:example", "local only"), local)
+        self.assertEqual(self.finish("ping:remote", "remote only"), remote)
+        gsm = self.finish("gsm:status", "radio down")
+        self.assertNotIn(gsm, (local, remote))
+        self.assertEqual(self.result(remote), "remote only")
+        self.assertEqual(self.cmd("@wait " + local), "ENOENT")
+        self.assertEqual(self.v.call("proc_wait", pid, self.v.buffer), pid)
+        self.assertEqual(int.from_bytes(self.v.cpu.mem_read(self.v.buffer, 4), "little"), 0)
+        self.assertEqual(bytes(self.v.cpu.mem_read(self.v.addr["proc_stdout"], 10)), b"radio down")
+        self.assertEqual(self.local("tty"), "tty1")
+        self.assertEqual(self.cmd("tty"), "remote")
+
+    def test_queue_process_exit(self):
+        old = self.submit("get example")
+        self.assertEqual(self.poll("get:example"), old)
+        pid = int(next(row[0] for row in self.processes() if row[-1] == "sh"))
+        self.assertEqual(self.v.call("proc_kill", pid, 9), 0)
+        self.v.call("proc_run")
+        self.assertEqual(self.cmd(wire_reply(old, "old owner")), "ENOENT")
+        self.assertEqual(self.result(old), "ECANCELED")
+        self.assertFalse(any(row[-1] == "get" for row in self.processes()))
+        new = self.submit("get ip")
+        self.assertNotEqual(new, old)
+        self.assertEqual(self.finish("get:ip", "new owner"), new)
+        self.assertEqual(self.cmd("@wait " + old), "ENOENT")
+
+    def test_bin_namespace(self):
+        self.assertIn("/bin", self.cmd("ls /").split())
+        self.assertEqual(self.cmd("cd /bin"), "OK")
+        self.assertEqual(self.list_bin()[0], "sh")
+        self.assertTrue({"ls", "ping", "pkg", "top", "jobs", "write", "uname"}.issubset(self.list_bin()))
+        self.assertTrue(self.cmd("cat sh").startswith(".ELF"))
+        self.assertTrue(self.cmd("cat /bin/ping").startswith(".ELF"))
+        for name in ("ls", "echo"):
+            self.v.cpu.mem_write(self.v.buffer, f"/bin/{name}".encode() + b"\0")
+            ptr = self.v.call("bin_lookup", self.v.buffer)
+            if name == "ls": applet = ptr
+            else: self.assertEqual(applet, ptr)
+        self.assertEqual(self.cmd("rm /bin/ping"), "EROFS")
+        self.assertEqual(self.cmd('echo "a  b" c'), "a  b c")
+        self.assertEqual(self.cmd('echo "" x'), " x")
+        self.assertEqual(self.cmd('echo "missing'), "EINVAL")
+        self.assertEqual(self.cmd("echo " + "x " * 12), "E2BIG")
+        self.assertEqual(self.cmd("write sh wrong"), "EROFS")
+        self.assertEqual(self.cmd("rm sh"), "EROFS")
+        self.assertEqual(self.cmd("mkdir /bin/bad"), "EROFS")
+        self.assertEqual(self.cmd("run /bin/missing"), "ENOENT")
+        # Start an actual second ARM user shell, return to its parent on exit.
+        parent = self.cmd("procs")
+        self.assertEqual(self.cmd("run /bin/sh"), "")
+        self.assertGreater(self.cmd("procs").count(" sh"), parent.count(" sh"))
+        self.assertIn("exit 0", self.cmd("exit"))
+
+    def test_full_catalog_over_bridge(self):
+        source = Path("build/hello.elf")
+        names = ["a" * 12, "b" * 12, "c" * 12, "d" * 12, "pkg"]
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"PIOS_APP_CATALOG": temp}):
+            publish(Path(temp), [f"{name}={source}" for name in names])
+            ticket = self.submit("pkg list")
+            self.assertEqual(self.finish("pkg:list", fetch("pkg:list")), ticket)
+            prefix = digest(source.read_bytes())[:7]
+            self.assertEqual(self.result(ticket), " ".join(f"{n}@{prefix}" for n in names))
+
+    def test_local_package_update(self):
+        image = Path("build/hello.elf").read_bytes()
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"PIOS_APP_CATALOG": temp}):
+            root = Path(temp)
+            source = root / "input.elf"
+            source.write_bytes(image)
+            publish(root, [f"hello={source}"])
+            p = self.submit("pkg list")
+            self.assertEqual(self.finish("pkg:list", fetch("pkg:list")), p)
+            self.assertEqual(self.result(p), "hello@" + digest(image)[:8])
+            def pull(action):
+                ticket = self.submit(f"pkg {action} hello")
+                pump = PackagePump()
+                def command(line):
+                    self.assertLessEqual(len(line), 111)
+                    return self.cmd(line)
+                pump.tick(command)
+                # Downloads do not block ordinary requests on the authenticated link.
+                ping = foreground_id(self.local("ping"))
+                self.assertEqual(self.finish("ping:gateway", "pong"), ping)
+                for i in range(len(image)//40+4):
+                    pump.tick(command)
+                    if pump.stream is None: break
+                return self.result(ticket)
+            self.assertEqual(pull("install"), "installed /bin/hello")
+            self.assertEqual(self.cmd("run hello"), "Hello from /bin/hello!\nexit 0")
+            self.assertEqual(self.cmd("pkg install hello"), "EEXIST")
+            self.assertEqual(self.cmd("pkg update sh"), "EROFS")
+            self.assertEqual(self.cmd("pkg install ls"), "EROFS")
+            self.assertEqual(self.cmd("pkg install ../evil"), "EINVAL")
+            self.assertEqual(self.cmd("pkg update missing"), "ENOENT")
+            # Incomplete or corrupted updates must never replace the live image.
+            t = self.submit("pkg update hello")
+            self.assertEqual(self.cmd("@pkgpoll"), t + " pkg:update:hello")
+            self.assertEqual(self.cmd(f"@pkg {t} begin 52 " + "0"*64), "OK")
+            self.assertEqual(self.cmd(f"@pkg {t} part 1 00"), "EINVAL")
+            self.assertEqual(self.result(t), "EINVAL")
+            t = self.submit("pkg update hello")
+            self.cmd("@pkgpoll")
+            self.assertEqual(self.cmd(f"@pkg {t} begin 52 " + "0"*64), "OK")
+            self.cmd(f"@pkg {t} part 0 " + "00"*40)
+            self.cmd(f"@pkg {t} part 40 " + "00"*12)
+            self.assertEqual(self.cmd(f"@pkg {t} end"), "EIO")
+            self.assertEqual(self.result(t), "EIO")
+            self.assertEqual(self.cmd("run /bin/hello"), "Hello from /bin/hello!\nexit 0")
+            t = self.submit("pkg update hello")
+            self.cmd("@pkgpoll")
+            for frame in packet_stream(t, b"X"*80):
+                response = self.cmd(frame)
+            self.assertEqual(response, "EINVAL")  # valid digest, not a PiOS ELF
+            self.assertIn("Hello from", self.cmd("run /bin/hello"))
+            updated = image.replace(b"Hello from", b"Ready from")
+            self.assertNotEqual(digest(updated), digest(image))
+            source.write_bytes(updated)
+            publish(root, [f"hello={source}"])
+            self.assertEqual(pull("update"), "updated /bin/hello")
+            self.assertEqual(self.cmd("run /bin/hello"), "Ready from /bin/hello!\nexit 0")
+            self.assertIn("hello", self.list_bin())
+            from console import command_names
+            with patch("console.query", side_effect=lambda _, line: self.cmd(line)):
+                self.assertIn("hello", command_names(None))
+            self.assertEqual(self.cmd("hello"), "Ready from /bin/hello!\n")
+
+    def test_install_and_run_cpu_benchmark(self):
+        image = Path("build/bench.elf").read_bytes()
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"PIOS_APP_CATALOG": temp}):
+            publish(Path(temp), ["bench=build/bench.elf"])
+            ticket = self.submit("pkg install bench")
+            pump = PackagePump()
+            for _ in range(len(image) // 40 + 5):
+                pump.tick(self.cmd)
+                if pump.stream is None:
+                    break
+            self.assertEqual(self.result(ticket), "installed /bin/bench")
+            self.assertIn("bench", self.list_bin())
+            result = self.cmd("run bench 4")
+            self.assertIn("CPU bench: 4096 iterations", result)
+            self.assertIn("checksum: 3497634869", result)
+            self.assertIn("CPU timing unavailable", result)
+            self.assertIn("exit 0", result)
+            self.assertIn("exit 2", self.cmd("run bench 0"))
+            self.assertIn("exit 2", self.cmd("run bench 16385"))
+            self.assertIn("exit 2", self.cmd("run bench stress 6"))
+            self.assertNotIn(" bench", self.cmd("procs"))
+
+            # Drive the board accounting path with a simulated timer. This
+            # verifies the timing/reporting logic, not real handset speed.
+            from unicorn import UC_HOOK_CODE
+            self.v.cpu.mem_map(0x81003000, 4096)
+            self.v.irq_every = 0
+            self.v.put(self.v.addr["platform"], 0)
+            clock = 0
+
+            def advance(cpu, pc, size, data):
+                nonlocal clock
+                self.v.put(0x8100300C, clock)
+                clock += 1200
+
+            addr = self.v.addr["sys_timer_ms"]
+            self.v.cpu.hook_add(UC_HOOK_CODE, advance, None, addr, addr)
+            result = self.cmd("run bench stress 1")
+            self.assertIn("CPU stress:", result)
+            self.assertIn("Peak bench CPU: 100.0%", result)
+            self.assertIn("exit 0", result)
+
+    def test_pkg_self_update_and_progress(self):
+        image = Path("build/pkg.elf").read_bytes()
+        self.assertEqual(self.cmd("pkg version"), "pkg 1 (built-in)")
+        self.assertEqual(self.cmd("pkg install pkg"), "EEXIST")
+        self.assertEqual(self.cmd("pkg update ls"), "EROFS")
+        self.assertEqual(self.cmd("pkg update sh"), "EROFS")
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"PIOS_APP_CATALOG": temp}):
+            root = Path(temp)
+            source = root / "pkg.elf"
+            source.write_bytes(image)
+            publish(root, [f"pkg={source}"])
+            self.assertIn("pkg@", listing())
+
+            def begin(data):
+                ticket = self.submit("pkg update pkg")
+                self.assertEqual(self.cmd("@wait " + ticket), "pending\nWaiting for pkg")
+                self.assertEqual(self.cmd("@pkgpoll"), ticket + " pkg:update:pkg")
+                frames = iter(packet_stream(ticket, data))
+                self.assertEqual(self.cmd(next(frames)), "OK")
+                self.assertEqual(self.cmd("@wait " + ticket),
+                                 f"pending\nDownload pkg\n0/{len(data)} B (0%)")
+                for _ in range(50):
+                    self.assertEqual(self.cmd(next(frames)), "OK")
+                self.assertEqual(self.cmd("@wait " + ticket),
+                                 f"pending\nDownload pkg\n2000/{len(data)} B ({200000 // len(data)}%)")
+                return ticket, frames
+
+            ticket, frames = begin(catalog("pkg"))
+            self.assertEqual(self.local("pkg version"), "pkg 1 (built-in)")
+            for frame in frames:
+                self.assertEqual(self.cmd(frame), "OK")
+            self.assertEqual(self.result(ticket), "updated /bin/pkg")
+            self.assertEqual(self.cmd("pkg version"), "pkg 2 (package)")
+            self.assertEqual(self.list_bin().count("pkg"), 1)
+
+            changed = image.replace(b"pkg 2 (package)", b"pkg 3 (package)")
+            self.assertNotEqual(changed, image)
+            ticket, frames = begin(changed)
+            self.assertEqual(self.cmd("@intr " + ticket), "done\nECANCELED")
+            self.assertEqual(self.cmd(next(frames)), "ENOENT")
+            self.assertEqual(self.cmd("pkg version"), "pkg 2 (package)")
+            ticket, frames = begin(changed)
+            for frame in frames:
+                self.assertEqual(self.cmd(frame), "OK")
+            self.assertEqual(self.result(ticket), "updated /bin/pkg")
+            self.assertEqual(self.cmd("pkg version"), "pkg 3 (package)")
+            self.assertEqual(Vita().command("pkg version"), "pkg 1 (built-in)")
+
+    def test_pkg_keypad_progress(self):
+        self.key(*"pkg update pkg", 13)
+        ticket, name = self.cmd("@pkgpoll").split()
+        self.assertEqual(name, "pkg:update:pkg")
+        image = Path("build/pkg.elf").read_bytes()
+        frames = packet_stream(ticket, image)
+        self.assertEqual(self.cmd(next(frames)), "OK")
+        self.assertEqual(self.cmd(next(frames)), "OK")
+        self.step(100)
+        rows = [text for _, _, text, _ in self.v.lines]
+        self.assertIn("Download pkg", rows)
+        self.assertIn(f"40/{len(image)} B (0%)", rows)
+        self.key(0x103)
+        self.step(100)
+        self.assertEqual(self.cmd(next(frames)), "ENOENT")
+        self.assertEqual(self.cmd("pkg version"), "pkg 1 (built-in)")
+
+    def test_pkg_cancellation(self):
+        image = Path("build/hello.elf").read_bytes()
+        t = self.submit("pkg install hello")
+        self.cmd("@pkgpoll")
+        frames = packet_stream(t, image)
+        self.assertEqual(self.cmd(next(frames)), "OK")
+        self.assertEqual(self.cmd(next(frames)), "OK")
+        self.assertEqual(self.cmd("@intr " + t), "done\nECANCELED")
+        self.assertEqual(self.cmd(next(frames)), "ENOENT")
+        self.assertNotIn("hello", self.list_bin())
+        self.assertEqual(self.result(t), "ECANCELED")
+        u = self.submit("pkg install hello")
+        self.assertEqual(self.cmd("@pkgpoll"), u + " pkg:install:hello")
+        self.assertEqual(self.cmd(next(packet_stream(u, image))), "OK")
+        self.v.call("schedule", 31001)
+        self.assertEqual(self.result(u), "ETIMEDOUT")
+        self.assertNotIn("hello", self.list_bin())
+        oversized = self.submit("pkg install hello")
+        self.cmd("@pkgpoll")
+        self.assertEqual(self.cmd(f"@pkg {oversized} begin 32769 " + "0"*64), "EINVAL")
+        self.assertEqual(self.result(oversized), "EINVAL")
+        stopped = self.submit("pkg install hello")
+        self.cmd("@pkgpoll")
+        self.assertEqual(self.cmd(next(packet_stream(stopped, image))), "OK")
+        self.assertEqual(self.local("stop net"), "OK")
+        self.assertEqual(self.result(stopped), "ENETDOWN")
+        self.assertEqual(self.cmd("@pkg " + stopped + " end"), "ENOENT")
+        self.assertNotIn("hello", self.list_bin())
+
+    def test_catalog_boundary(self):
+        source = Path("build/hello.elf")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            publish(root, [f"hello={source}"])
+            data = source.read_bytes()
+            path = root / f"hello-{digest(data)}.elf"
+            path.write_bytes(bytes(len(data)))
+            with self.assertRaises(ValueError): catalog("hello", root)
+            path.unlink()
+            path.symlink_to(source.resolve())
+            with self.assertRaises(OSError): catalog("hello", root)
+            with self.assertRaises(FileNotFoundError): catalog("../hello", root)
+            for name in ("sh", "run", "ls", "write"):
+                with self.assertRaises(ValueError): publish(root, [f"{name}={source}"])
+            with patch.dict(os.environ, {"PIOS_APP_CATALOG": str(root / "missing")}):
+                self.assertEqual(listing(), "ENOENT")
+
+    def test_host_foreground_console(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from io import StringIO
+        from console import command_line, run
+        from tty_wire import command_allowed
+
+        for name in ("@wait", "@intr"):
+            self.assertTrue(command_allowed(name + " 12345678"))
+            self.assertFalse(command_allowed(name + " 12345678 x"))
+        for name in ("@poll", "@pkgpoll", "@time 1", "@data 00000001 alien"):
+            self.assertFalse(command_allowed(name))
+        self.assertEqual(command_line(["echo", "blue  sky", ""]), 'echo "blue  sky" ""')
+
+        queries = []
+        def query(_, line):
+            queries.append(line)
+            if line.startswith("@wait "):
+                self.finish("get:example", "only from gateway")
+            return self.cmd(line)
+        with patch("console.query", side_effect=query), redirect_stdout(StringIO()) as out:
+            run(None, "get example", once=True)
+        self.assertEqual(out.getvalue(), "only from gateway\n")
+        self.assertEqual(len(queries), 2)
+
+        replies = ["\x1equeued 00000002", "pending\nWaiting for bench",
+                   "pending\nDownload bench\n40/100 B (40%)",
+                   "pending\nDownload bench\n100/100 B (100%)",
+                   "done\ninstalled /bin/bench"]
+        with patch("console.query", side_effect=replies), patch("console.time.sleep"), \
+             redirect_stderr(StringIO()) as err, redirect_stdout(StringIO()) as out:
+            run(None, "pkg install bench", once=True)
+        self.assertEqual(out.getvalue(), "installed /bin/bench\n")
+        self.assertIn("40/100 B (40%)", err.getvalue())
+        self.assertIn("100/100 B (100%)", err.getvalue())
+
+        def interrupt(_, line):
+            if line.startswith("@wait "): raise KeyboardInterrupt
+            return self.cmd(line)
+        with patch("console.query", side_effect=interrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                run(None, "gsm", once=True)
+        self.assertEqual(self.cmd("@poll"), "")
+        self.assertEqual(self.cmd("tty"), "remote")
+
+    def test_nested_shell_foreground_returns_to_parent(self):
+        self.assertEqual(self.cmd("run /bin/sh"), "")
+        ticket = self.submit("get ip")
+        self.assertEqual(self.finish("get:ip", "nested shell"), ticket)
+        self.assertEqual(self.result(ticket), "nested shell")
+        self.assertEqual(self.cmd("exit"), "exit 0")
+        self.assertEqual(self.cmd("echo parent"), "parent")
 
     def test_host(self):
         session = Session(os.urandom(32))

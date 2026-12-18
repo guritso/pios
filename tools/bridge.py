@@ -6,10 +6,14 @@ import select
 import socket
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
 from diagnostics import LOGGER, fault
+from packages import BinaryPump, PackagePump, listing
+from tty_wire import command_allowed
+from term_sessions import ROUTED, Terminals
 from nacl.bindings import crypto_aead_xchacha20poly1305_ietf_decrypt as decrypt
 from nacl.bindings import crypto_aead_xchacha20poly1305_ietf_encrypt as encrypt
 from nacl.exceptions import CryptoError
@@ -24,25 +28,80 @@ class Session:
         self.counter = 0
 
     def pack(self, command):
-        data = command.encode("ascii")
-        if not 0 < len(data) < 112 or not command.isprintable():
-            raise ValueError("Use 1-111 printable ASCII characters")
+        if isinstance(command, bytes):
+            if not 8 <= len(command) <= 87 or command[0] > 1:
+                raise ValueError("invalid package frame")
+            data = command
+        else:
+            data = command.encode("ascii")
+            if not command.isprintable() or not (0 < len(data) < 112 or ROUTED.fullmatch(command)):
+                raise ValueError("Use 1-111 printable ASCII characters")
         self.counter += 1
         seq = self.counter.to_bytes(8, "little")
         return seq + encrypt(data, None, seq + bytes(16), self.key)
 
     def unpack(self, packet):
-        seq = self.counter.to_bytes(8, "little")
+        return self._decode(packet, self.counter.to_bytes(8, "little"))
+
+    def _decode(self, packet, seq):
         if len(packet) < 24 or packet[:8] != seq:
             raise ConnectionError("incorrect sequence number")
         data = decrypt(packet[8:], None, seq + b"\x01" + bytes(15), self.key)
         return data.decode("ascii")
 
+    def batch(self, link, commands, window=4):
+        # Count packets, including unacknowledged binary fragments. A
+        # cumulative ACK releases the whole prefix through its sequence.
+        if not 1 <= window <= 4:
+            raise ValueError("invalid receive window")
+        replies = [None] * len(commands)
+        outstanding = []
+        released = 0
+
+        def receive():
+            nonlocal released
+            if not outstanding:
+                raise ValueError("fragment group lacks its cumulative ACK")
+            index, seq = outstanding.pop(0)
+            replies[index] = self._decode(link.recv(240), seq)
+            released = index + 1
+
+        for i, cmd in enumerate(commands):
+            if i - released == window:
+                receive()
+            packet = self.pack(cmd)
+            if link.send(packet) != len(packet):
+                raise ConnectionError("incomplete send")
+            if not isinstance(cmd, bytes) or cmd[0]:
+                outstanding.append((i, packet[:8]))
+        while outstanding:
+            receive()
+        if released != len(commands):
+            raise ValueError("incomplete fragment group")
+        return replies
+
     def request(self, link, cmd):
         packet = self.pack(cmd)
-        if link.send(packet) != len(packet):
-            raise ConnectionError("incomplete send")
-        return self.unpack(link.recv(240))
+        phase = "send"
+        try:
+            if link.send(packet) != len(packet):
+                raise ConnectionError("incomplete send")
+            phase = "receive"
+            return self.unpack(link.recv(240))
+        except TimeoutError:
+            # Do not log command arguments, package names, IDs or payloads.
+            LOGGER.warning("Bluetooth timeout phase=%s kind=%s", phase, request_kind(cmd))
+            raise
+
+
+def request_kind(command):
+    routed = ROUTED.fullmatch(command) is not None
+    name = (command[11:] if routed else command).split(" ", 1)[0]
+    kind = {"@wait": "foreground-wait", "@intr": "interrupt", "@time": "clock",
+            "@poll": "network-poll", "@pkgpoll": "package-poll", "@pkg": "package-transfer",
+            "@data": "network-reply", "@open": "terminal-open", "@close": "terminal-close",
+            "@reset-ttys": "terminal-reset"}.get(name, "command")
+    return ("private-" if routed else "") + kind
 
 
 def gsm_device():
@@ -95,19 +154,27 @@ def ping(host):
 
 
 def fetch(name):
+    if re.fullmatch(r"echo:[a-z]{1,80}", name):
+        return name[5:]
+    if name == "pkg:list":
+        return listing()
     if name.startswith("ping:"):
         return ping(name[5:])
-    if name == "gsmstatus":
+    if name == "gsm:status":
         device = gsm_device()
         return "Linux GSM: " + (
             "unavailable" if device == "" else device or "no active interface"
         )
     iface = os.getenv("PIOS_IFACE")
-    if name.startswith("gsm-"):
+    if name.startswith("gsm:"):
         iface = gsm_device()
         if not iface:
             return "GSM: ENETDOWN"
         name = name[4:]
+    elif name.startswith("get:"):
+        name = name[4:]
+    else:
+        return "EACCES"
     if name not in ENDPOINTS:
         return "EACCES"
     args = [
@@ -138,6 +205,104 @@ def fetch(name):
     )
 
 
+def wire_reply(ticket, body):
+    if not re.fullmatch(r"[0-9a-f]{8}", ticket):
+        raise ValueError("invalid network ticket")
+    # The encrypted envelope carries 111 printable command bytes, including the ID.
+    body = "".join(c if " " <= c <= "~" else " " for c in body)[:96]
+    return f"@data {ticket} {body or 'empty'}"
+
+
+class NetPump:
+    """Only the main loop uses the authenticated transport. Host I/O runs off-thread."""
+    def __init__(self, pool):
+        self.pool, self.ticket, self.job, self.due = pool, "", None, 0
+        self.packages = PackagePump()
+
+    def tick(self, command):
+        self.packages.tick(command)
+        now = time.monotonic()
+        if self.job:
+            if not self.job.done():
+                return
+            try:
+                body = self.job.result()
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                fault("gateway worker", error)
+                body = "EHOSTUNREACH"
+            reply = command(wire_reply(self.ticket, body))
+            # ENOENT is a late completion after cancellation, timeout or process exit.
+            if reply not in ("OK", "ENOENT"):
+                LOGGER.warning("network completion: %s", reply)
+            self.job = None
+            self.due = 0
+        if now >= self.due:
+            poll = command("@poll")
+            self.due = now + 0.5
+            if poll:
+                match = re.fullmatch(r"([0-9a-f]{8}) ([a-zA-Z0-9:.-]+)", poll)
+                if not match:
+                    LOGGER.warning("incompatible network poll; update both ends")
+                    return
+                self.ticket, name = match.groups()
+                self.job = self.pool.submit(fetch, name)
+
+
+class LinkPump:
+    """Plan independent work for the shared authenticated connection."""
+    def __init__(self, pool):
+        self.pool = pool
+        self.jobs = {}
+        self.packages = BinaryPump()
+        self.clock_due = self.poll_due = 0
+        self.busy = False
+
+    def _dispatch(self, reply):
+        if not reply:
+            return
+        match = re.fullmatch(r"([0-9a-f]{8}) ([a-zA-Z0-9:.-]+)", reply)
+        if not match:
+            raise ConnectionError("invalid gateway poll")
+        ticket, name = match.groups()
+        if ticket in self.jobs:
+            raise ConnectionError("duplicate gateway ticket")
+        self.jobs[ticket] = self.pool.submit(fetch, name)
+        self.busy = True
+        self.poll_due = 0
+
+    @staticmethod
+    def _completed(reply):
+        if reply not in ("OK", "ENOENT"):
+            LOGGER.warning("gateway completion rejected")
+
+    def plan(self, window):
+        now = time.monotonic()
+        # Put contiguous binary groups first so their cumulative ACK always
+        # falls inside the window. Console and network progress every pass.
+        work = self.packages.plan(now, window)
+        if now >= self.clock_due:
+            work.append((clock_request(), lambda reply: None))
+            self.clock_due = now + 60
+        for ticket, job in list(self.jobs.items()):
+            if not job.done():
+                continue
+            del self.jobs[ticket]
+            try:
+                body = job.result()
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                fault("gateway worker", error)
+                body = "EHOSTUNREACH"
+            work.append((wire_reply(ticket, body), self._completed))
+            self.poll_due = 0
+        if now >= self.poll_due and len(self.jobs) < window:
+            # Probe once when idle. Fill the remaining worker slots under load.
+            count = window - len(self.jobs) if self.busy else 1
+            work.extend([("@next", self._dispatch)] * count)
+            self.busy = False
+            self.poll_due = now + 0.25
+        return work
+
+
 def clock_request():
     now = datetime.now().astimezone()
     return f"@time {int(now.timestamp() + now.utcoffset().total_seconds())}"
@@ -155,7 +320,7 @@ def local_request(client, session, link):
         return
     try:
         cmd = data.decode("ascii")
-        if cmd.startswith("@"):
+        if not command_allowed(cmd):
             raise ValueError("reserved command")
         reply = session.request(link, cmd)
     except ValueError:
@@ -169,11 +334,12 @@ def local_request(client, session, link):
 def serve(listener, key):
     session = Session(key)
     CONTROL.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as control:
+    with ThreadPoolExecutor(4) as pool, socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as control:
         CONTROL.unlink(missing_ok=True)
         control.bind(str(CONTROL))
         CONTROL.chmod(0o600)
-        control.listen(4)
+        control.listen(128)
+        terminals = Terminals(control)
         print("PiOS is ready for a connection. Run make console.", flush=True)
         while True:
             # Fail fast on local queries while waiting for the handset.
@@ -192,25 +358,36 @@ def serve(listener, key):
             with link:
                 link.settimeout(9)
                 try:
+                    # An authenticated new link never inherits a dead bridge's tabs.
+                    session.request(link, "@reset-ttys")
                     print(session.request(link, "uname"), flush=True)
                     LOGGER.info("Bluetooth authenticated")
-                    due = sync_at = 0
+                    advertised = session.request(link, "@window")
+                    window = 4 if advertised == "4" else 1
+                    LOGGER.info("Bluetooth request window=%d", window)
+                    fast = window == 4 and session.request(link, "@features") == "pipeline-v1"
+                    LOGGER.info("Bluetooth pipeline=%s", fast)
+                    pipeline = LinkPump(pool) if fast else None
+                    sync_at = 0
+                    pump = NetPump(pool)
                     while True:
+                        if pipeline:
+                            work = pipeline.plan(window)
+                            pause = 0 if work else (0.01 if pipeline.jobs else 0.05)
+                            terminals.poll(lambda cmd: session.request(link, cmd), pause,
+                                           batch=lambda cmds: session.batch(link, cmds, window),
+                                           batch_limit=window * 3, work=work)
+                            continue
                         if time.monotonic() >= sync_at:
                             session.request(link, clock_request())
                             sync_at = time.monotonic() + 60
-                        if time.monotonic() >= due:
-                            name = session.request(link, "@poll")
-                            if name:
-                                session.request(link, "@data " + fetch(name))
-                            due = time.monotonic() + 1
-                        if not select.select(
-                            [control], [], [], max(0, due - time.monotonic())
-                        )[0]:
-                            continue
-                        client, _ = control.accept()
-                        with client:
-                            local_request(client, session, link)
+                        pump.tick(lambda cmd: session.request(link, cmd))
+                        terminals.poll(lambda cmd: session.request(link, cmd),
+                                       0.01 if pump.packages.stream else 0.1,
+                                       batch=lambda cmds: session.batch(link, cmds, window),
+                                       batch_limit=window)
                 except (OSError, CryptoError) as error:
                     fault("bluetooth", error)
                     print("Bluetooth disconnected", error, flush=True)
+                finally:
+                    terminals.clear()

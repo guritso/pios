@@ -2,7 +2,6 @@
 #include <stdint.h>
 
 enum {
-    MAX_PROCS = 8,
     MAX_USER_PAGES = 64,
     MAX_FDS = 16,
     MAX_OPEN_FILES = 16,
@@ -11,6 +10,9 @@ enum {
     NSIG = 32,
     PROC_PATH = 160,
     PROC_NAME = 16,
+    PROC_ARGC = 12,
+    PROC_ARG_BYTES = 512,
+    NET_TICKET = 8,
 };
 
 enum {
@@ -67,7 +69,15 @@ enum {
     SYS_FSLOG = 35,
     SYS_DISKS = 36,
     SYS_CPU = 37,
+    SYS_BT = 38,
+    SYS_SWAP = 39,
+    SYS_RAM = 40,
+    SYS_TMP_SD = 41,
 };
+
+enum { SWAP_OP_STATUS = 0, SWAP_OP_OFF = 2, SWAP_OP_RAM, SWAP_OP_SD, SWAP_OP_SHOW };
+
+enum { BT_OP_STATUS, BT_OP_RECONNECT, BT_OP_PAUSE, BT_OP_RESUME };
 
 enum {
     SEEK_SET_ = 0,
@@ -95,6 +105,13 @@ enum {
     NET_OP_PING_STATUS,
     NET_OP_GET,
     NET_OP_GSM,
+    NET_OP_RESULT,
+    NET_OP_CANCEL,
+    NET_OP_PKG_LIST,
+    NET_OP_PKG_INSTALL,
+    NET_OP_PKG_UPDATE,
+    NET_OP_WAIT, /* Owner-only blocking wait for a submitted ID. */
+    NET_OP_ECHO, /* Authenticated gateway payload echo. */
 };
 
 enum {
@@ -140,6 +157,7 @@ enum {
     ENOENT_ = 2,
     EINTR_ = 4,
     EIO_ = 5,
+    E2BIG_ = 7,
     EBADF_ = 9,
     ECHILD_ = 10,
     EAGAIN_ = 11,
@@ -196,6 +214,7 @@ struct sigframe {
 };
 
 struct proc {
+    struct proc *next;
     int pid;
     int ppid;
     enum proc_state state;
@@ -210,8 +229,11 @@ struct proc {
     uint32_t sig_pending;
     uintptr_t sig_handler[NSIG];
     uintptr_t sig_restorer[NSIG];
-    uint32_t cpu_ticks, cpu_ms;
-    int tty;
+    uint32_t cpu_ticks, cpu_ms, top_ms;
+    unsigned top_sample;
+    int top_pct;
+    int tty, waiting_pid;
+    char waiting_ticket[NET_TICKET + 1];
     uint8_t blocked;
     uint8_t is_shell;
     char name[PROC_NAME];
@@ -227,18 +249,22 @@ unsigned page_total_count(void);
 
 /* ARM926 architecture hooks (arch/arm/trap.s, arch/arm/mmu.c). */
 void arch_trap_init(void);
-void arch_timer_init(unsigned ticks);
+void arch_timer_init(void);
 int arch_timer_ack(void);
 void mmu_init(void);
 uintptr_t mmu_l2_alloc(void);
 void mmu_l2_free(uintptr_t l2);
 int mmu_map_user(uintptr_t l2, uint32_t va, uintptr_t pa, int writeable);
 void mmu_switch_user(uintptr_t l2);
+void mmu_unmap_user(uintptr_t l2, uint32_t va);
+void arch_mmu_flush(void);
 struct trapframe *trap_dispatch(struct trapframe *tf);
 void trap_enter_user(struct trapframe *tf) __attribute__((noreturn));
 
 /* Process and signal API (kernel/proc.c). */
 void proc_init(void);
+struct bin_image;
+int proc_validate_app(struct bin_image *image);
 int proc_create_user(const void *code, unsigned code_size, unsigned stack_pages,
                      uint32_t entry_offset);
 int proc_create_elf_mem(const void *elf, unsigned elf_size, unsigned stack_pages,
@@ -249,7 +275,15 @@ int proc_kill(int pid, int sig);
 int proc_wait(int pid, int *status);
 struct proc *proc_by_pid(int pid);
 void proc_wake_blocked(void);
+void proc_net_wake(int pid);
+int tty_session_open(void);
+int tty_session_lookup(unsigned id);
+void tty_session_close(int tty);
+void tty_sessions_reset(void);
+void tty_foreground(int tty, const char *ticket, int interrupt, char *reply);
 void proc_list_text(char *out, unsigned cap);
+void proc_top_sample(int reset);
+unsigned proc_top_page(unsigned *offset, char *out, unsigned rows, unsigned stride);
 int proc_info_text(int kind, char *out, unsigned cap);
 void proc_shell_cwd(int tty, char *out, unsigned cap);
 void shell_service(int tty, const char *input, char *reply);

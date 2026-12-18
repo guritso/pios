@@ -1,0 +1,689 @@
+/* The resident applet ELF. Every name runs in its own USR-mode process. */
+#include "pkg_cli.h"
+
+static char cbuf[OUT_CAP], pbuf[PROC_PATH], abuf[PROC_PATH];
+static char top_out[OUT_CAP], top_tmp[OUT_CAP];
+static int success = 1;
+
+static void fail(int rc)
+{
+    success = 0;
+    put_err(rc);
+}
+
+static int shell_canon(const char *base, const char *in, char *out)
+{
+    copy_str(out, *in == '/' ? "/" : base);
+    while (*in) {
+        if (*in == '/') {
+            ++in;
+            continue;
+        }
+        const char *start = in;
+        while (*in && *in != '/') {
+            unsigned char c = (unsigned char)*in;
+            if (c < 32 || c > 126 || c == '\\' || c == ':' || c == '*' || c == '?' ||
+                c == '"' || c == '<' || c == '>' || c == '|')
+                return 0;
+            ++in;
+        }
+        unsigned n = (unsigned)(in - start);
+        if (n == 1 && start[0] == '.')
+            continue;
+        if (n == 2 && start[0] == '.' && start[1] == '.') {
+            unsigned len = text_len(out);
+            if (len > 1) {
+                char *slash = 0;
+                for (unsigned i = 0; i < len; ++i)
+                    if (out[i] == '/')
+                        slash = out + i;
+                if (slash) {
+                    if (slash == out)
+                        slash[1] = 0;
+                    else
+                        *slash = 0;
+                }
+            }
+            continue;
+        }
+        if (start[n - 1] == '.' || start[n - 1] == ' ')
+            return 0;
+        unsigned len = text_len(out);
+        if (out[1]) {
+            if (len + 2 > PROC_PATH)
+                return 0;
+            out[len++] = '/';
+            out[len] = 0;
+        }
+        if (len + n >= PROC_PATH)
+            return 0;
+        for (unsigned i = 0; i < n; ++i)
+            out[len + i] = start[i];
+        out[len + n] = 0;
+    }
+    return 1;
+}
+
+static int read_all(const char *path, char *buf, unsigned cap)
+{
+    int fd = sys_open(path, O_RDONLY);
+    if (fd < 0)
+        return fd;
+    unsigned total = 0;
+    while (total + 1 < cap) {
+        int n = sys_read(fd, buf + total, cap - 1 - total);
+        if (n < 0) {
+            sys_close(fd);
+            return n;
+        }
+        if (!n)
+            break;
+        total += (unsigned)n;
+    }
+    buf[total] = 0;
+    int rc = sys_close(fd);
+    return rc < 0 ? rc : (int)total;
+}
+
+static void cmd_light(const char *arg)
+{
+    unsigned n = 0;
+    for (const char *p = arg; *p; ++p) {
+        if (*p < '0' || *p > '9') {
+            fail(-EINVAL_);
+            return;
+        }
+        n = n * 10 + (unsigned)(*p - '0');
+        if (n > 100) {
+            fail(-EINVAL_);
+            return;
+        }
+    }
+    if (!n) {
+        fail(-EINVAL_);
+        return;
+    }
+    int rc = sys_light(n);
+    if (rc < 0)
+        fail(rc);
+    else
+        put("OK");
+}
+
+static void cmd_ls(int argc, char **argv)
+{
+    const char *first = argc > 1 ? argv[1] : "";
+    const char *offset_arg = argc > 2 ? argv[2] : "";
+    if (argc > 3 || sys_getcwd(pbuf, sizeof pbuf) < 0 || !shell_canon(pbuf, first, abuf)) {
+        sys_fslog(FSLOG_LS, -EINVAL_);
+        fail(-EINVAL_);
+        return;
+    }
+    if (str_eq(abuf, "/")) {
+        put("/tmp /sd /internal /stock /proc /bin");
+        return;
+    }
+    if (str_eq(abuf, "/proc")) {
+        put("version uptime meminfo tasks net kmsg");
+        return;
+    }
+    unsigned offset = 0;
+    if (!parse_u32(offset_arg, &offset)) {
+        sys_fslog(FSLOG_LS, -EINVAL_);
+        fail(-EINVAL_);
+        return;
+    }
+    int fd = sys_open(abuf, O_RDONLY | O_DIRECTORY);
+    if (fd < 0) {
+        sys_fslog(FSLOG_LS, fd);
+        fail(fd);
+        return;
+    }
+    unsigned used = 0, seen = 0;
+    cbuf[0] = 0;
+    int rc = 0;
+    for (;;) {
+        int kind = sys_getdents(fd, pbuf, sizeof pbuf);
+        if (kind < 0) {
+            rc = kind;
+            break;
+        }
+        if (!kind)
+            break;
+        if (seen < offset) {
+            ++seen;
+            continue;
+        }
+        unsigned slen = text_len(pbuf);
+        if (used + slen + 24 >= OUT_CAP) {
+            append_text(cbuf, &used, OUT_CAP, "[offset ");
+            append_uint(cbuf, &used, OUT_CAP, seen);
+            append_char(cbuf, &used, OUT_CAP, ']');
+            break;
+        }
+        for (unsigned i = 0; i < slen; ++i)
+            append_char(cbuf, &used, OUT_CAP, pbuf[i]);
+        if (kind == 2)
+            append_char(cbuf, &used, OUT_CAP, '/');
+        append_char(cbuf, &used, OUT_CAP, '\n');
+        ++seen;
+    }
+    sys_close(fd);
+    if (rc < 0) {
+        sys_fslog(FSLOG_LS, rc);
+        fail(rc);
+        return;
+    }
+    if (used && cbuf[used - 1] == '\n') {
+        --used;
+        cbuf[used] = 0;
+    }
+    if (!used)
+        put("(empty)");
+    else
+        put(cbuf);
+}
+
+static void cmd_cat(int argc, char **argv)
+{
+    const char *first = argc > 1 ? argv[1] : "";
+    const char *offset_arg = argc > 2 ? argv[2] : "";
+    if (argc > 3 || !*first) {
+        sys_fslog(FSLOG_CAT, -EINVAL_);
+        fail(-EINVAL_);
+        return;
+    }
+    unsigned offset = 0;
+    if (!parse_u32(offset_arg, &offset)) {
+        sys_fslog(FSLOG_CAT, -EINVAL_);
+        fail(-EINVAL_);
+        return;
+    }
+    int fd = sys_open(first, O_RDONLY);
+    if (fd < 0) {
+        sys_fslog(FSLOG_CAT, fd);
+        fail(fd);
+        return;
+    }
+    long end = sys_lseek(fd, 0, SEEK_END_);
+    if (end < 0) {
+        sys_close(fd);
+        sys_fslog(FSLOG_CAT, (int)end);
+        fail((int)end);
+        return;
+    }
+    unsigned size = (unsigned)end;
+    if (offset > size) {
+        sys_close(fd);
+        sys_fslog(FSLOG_CAT, -EINVAL_);
+        fail(-EINVAL_);
+        return;
+    }
+    long pos = sys_lseek(fd, (int)offset, SEEK_SET_);
+    if (pos < 0) {
+        sys_close(fd);
+        sys_fslog(FSLOG_CAT, (int)pos);
+        fail((int)pos);
+        return;
+    }
+    int n = sys_read(fd, cbuf, OUT_CAP - 24);
+    int close_rc = sys_close(fd);
+    if (n < 0 || close_rc < 0) {
+        int err = n < 0 ? n : close_rc;
+        sys_fslog(FSLOG_CAT, err);
+        fail(err);
+        return;
+    }
+    for (int i = 0; i < n; ++i) {
+        char c = cbuf[i];
+        if (c != '\n' && ((unsigned char)c < 32 || (unsigned char)c > 126))
+            c = '.';
+        cbuf[i] = c;
+    }
+    unsigned used = (unsigned)n;
+    cbuf[used] = 0;
+    if (offset + (unsigned)n < size) {
+        append_text(cbuf, &used, OUT_CAP, "\n[offset ");
+        append_uint(cbuf, &used, OUT_CAP, offset + (unsigned)n);
+        append_char(cbuf, &used, OUT_CAP, ']');
+    }
+    put(cbuf);
+}
+
+static void cmd_write(int argc, char **argv)
+{
+    const char *first = argc > 1 ? argv[1] : "";
+    unsigned len = 0;
+    for (int i = 2; i < argc; i++) len += text_len(argv[i]) + (i > 2);
+    if (!*first || len >= sizeof cbuf) {
+        int rc = !*first ? -EINVAL_ : -E2BIG_;
+        sys_fslog(FSLOG_WRITE, rc);
+        fail(rc);
+        return;
+    }
+    unsigned used = 0;
+    cbuf[0] = 0;
+    for (int i = 2; i < argc; i++) {
+        if (i > 2) append_char(cbuf, &used, sizeof cbuf, ' ');
+        append_text(cbuf, &used, sizeof cbuf, argv[i]);
+    }
+    int fd = sys_open(first, O_WRONLY | O_CREAT | O_TRUNC);
+    if (fd < 0) {
+        sys_fslog(FSLOG_WRITE, fd);
+        fail(fd);
+        return;
+    }
+    int code = 0;
+    if (len) {
+        int w = sys_write(fd, cbuf, len);
+        if (w < 0)
+            code = w;
+        else if ((unsigned)w != len)
+            code = -ENOSPC_;
+    }
+    int c = sys_close(fd);
+    if (!code && c < 0)
+        code = c;
+    sys_fslog(FSLOG_WRITE, code);
+    if (code < 0)
+        fail(code);
+    else
+        put("OK");
+}
+
+static void cmd_simple(unsigned op, int which, int argc, const char *first)
+{
+    if (argc != 2 || !*first) {
+        sys_fslog(op, -EINVAL_);
+        fail(-EINVAL_);
+        return;
+    }
+    int rc;
+    if (which == 0)
+        rc = sys_utime(first);
+    else if (which == 1)
+        rc = sys_mkdir(first);
+    else if (which == 2)
+        rc = sys_unlink(first);
+    else
+        rc = sys_rmdir(first);
+    sys_fslog(op, rc);
+    if (rc < 0)
+        fail(rc);
+    else
+        put("OK");
+}
+
+static void cmd_mount(int argc, const char *first, const char *second)
+{
+    if (argc == 1) {
+        int rc = sys_mount("", cbuf, sizeof cbuf);
+        if (rc < 0)
+            fail(rc);
+        else
+            put(cbuf);
+        return;
+    }
+    if (argc == 3 && str_eq(first,"/tmp") && str_eq(second,"sd")) {
+        int rc=(int)svc3(SYS_TMP_SD,0,0,0);
+        sys_fslog(FSLOG_MOUNT,rc);
+        if (rc < 0) fail(rc);
+        else put("OK");
+        return;
+    }
+    if (argc != 2 || !*first) {
+        sys_fslog(FSLOG_MOUNT, -EINVAL_);
+        fail(-EINVAL_);
+        return;
+    }
+    int rc = sys_mount(first, cbuf, sizeof cbuf);
+    sys_fslog(FSLOG_MOUNT, rc);
+    if (rc < 0)
+        fail(rc);
+    else
+        put("OK");
+}
+
+static void cmd_umount(const char *arg)
+{
+    int rc=sys_umount(arg);
+    sys_fslog(FSLOG_UMOUNT, rc);
+    if (rc < 0)
+        fail(rc);
+    else
+        put("OK");
+}
+
+static void cmd_copy(int argc, char **argv, int move)
+{
+    if (argc != 3 || !*argv[1] || !*argv[2]) {
+        sys_fslog(move ? FSLOG_MV : FSLOG_CP, -EINVAL_);
+        fail(-EINVAL_);
+        return;
+    }
+    const char *first = argv[1], *second = argv[2];
+    int rc = sys_move(first, second, move);
+    sys_fslog(move ? FSLOG_MV : FSLOG_CP, rc);
+    if (rc == 0)
+        put("OK");
+    else if (rc == 1)
+        put("queued: jobs");
+    else if (rc == 2)
+        put("copied, source retained");
+    else
+        fail(rc);
+}
+
+static const char *after_header(const char *s)
+{
+    while (*s && *s != '\n')
+        ++s;
+    return *s ? s + 1 : "";
+}
+
+static void append_lines(char *dst, unsigned *used, unsigned cap, const char *prefix,
+                         const char *src)
+{
+    while (*src) {
+        const char *end = src;
+        while (*end && *end != '\n')
+            ++end;
+        if (end > src) {
+            // Leave room for the two-byte prefix, newline and terminator.
+            if (*used + (unsigned)(end - src) + 4 > cap)
+                return;
+            append_text(dst, used, cap, prefix);
+            for (; src < end; ++src)
+                append_char(dst, used, cap, *src);
+            append_char(dst, used, cap, '\n');
+        }
+        if (*end == '\n')
+            ++end;
+        src = end;
+    }
+}
+
+static int sys_cpu(void)
+{
+    return (int)svc3(SYS_CPU, (uint32_t)(uintptr_t)cbuf, sizeof cbuf, 0);
+}
+
+static void do_top(void)
+{
+    unsigned used = 0;
+    top_out[0] = 0;
+    int rc = read_all("/proc/uptime", top_tmp, sizeof top_tmp);
+    if (rc < 0) {
+        fail(rc);
+        return;
+    }
+    append_text(top_out, &used, OUT_CAP, "top ");
+    append_text(top_out, &used, OUT_CAP, top_tmp);
+    append_char(top_out, &used, OUT_CAP, '\n');
+    if (sys_tty() == 0 && sys_cpu() >= 0) {
+        for (char *p = cbuf; *p && *p != '\n'; ++p)
+            append_char(top_out, &used, OUT_CAP, *p);
+        append_char(top_out, &used, OUT_CAP, '\n');
+    }
+    rc = (int)svc3(SYS_RAM, (uint32_t)(uintptr_t)cbuf, sizeof cbuf, 0);
+    if (rc >= 0) {
+        append_text(top_out, &used, OUT_CAP, cbuf);
+        append_char(top_out, &used, OUT_CAP, '\n');
+    } else if (rc == -ENOSYS_ && read_all("/proc/meminfo", top_tmp, sizeof top_tmp) >= 0) {
+        append_text(top_out, &used, OUT_CAP, "mem ");
+        for (char *q = top_tmp; *q; ++q)
+            append_char(top_out, &used, OUT_CAP, *q == '\n' ? ' ' : *q);
+        append_char(top_out, &used, OUT_CAP, '\n');
+    }
+    if (svc3(SYS_SWAP, SWAP_OP_STATUS, (uint32_t)(uintptr_t)cbuf, sizeof cbuf) >= 0) {
+        append_text(top_out, &used, OUT_CAP, cbuf);
+        append_char(top_out, &used, OUT_CAP, '\n');
+    }
+    if (!sys_procs(top_tmp, sizeof top_tmp)) {
+        append_lines(top_out, &used, OUT_CAP, "p ", after_header(top_tmp));
+    }
+    if (read_all("/proc/tasks", top_tmp, sizeof top_tmp) >= 0) {
+        append_lines(top_out, &used, OUT_CAP, "t ", after_header(top_tmp));
+    }
+    while (used && top_out[used - 1] == '\n')
+        top_out[--used] = 0;
+    put(top_out);
+}
+
+
+enum applet {
+#define APP(name) APP_##name,
+#include "pios/applets.def"
+#undef APP
+    APP_COUNT
+};
+static const char *const names[] = {
+#define APP(name) #name,
+#include "pios/applets.def"
+#undef APP
+};
+
+static const char *basename(const char *s)
+{
+    const char *name = s;
+    for (; *s; s++) if (*s == '/') name = s + 1;
+    return name;
+}
+
+static void display(int rc)
+{
+    if (rc < 0) fail(rc); else put(cbuf);
+}
+
+static void cmd_network(enum applet app, int argc, char **argv)
+{
+    const char *arg = argc > 1 ? argv[1] : "";
+    unsigned op;
+    if (app == APP_net) {
+        if (argc == 1) op = NET_OP_INFO;
+        else { put("net (status); Ctrl+C cancels a foreground request"); success = 0; return; }
+    } else {
+        if (argc > 2) { fail(-EINVAL_); return; }
+        if (app == APP_ping && str_eq(arg, "status")) {
+            put("ping [host] (waits for the result)");
+            success = 0;
+            return;
+        }
+        op = app == APP_ping ? NET_OP_PING : app == APP_get ? NET_OP_GET : NET_OP_GSM;
+    }
+    int rc = sys_net(op, arg, cbuf, sizeof cbuf);
+    if (rc >= 0 && op != NET_OP_INFO) {
+        /* The child owns its ticket and waits in the kernel. SIGINT closes
+         * the child and releases its request; the shell never owns the ID. */
+        char id[9];
+        if (text_len(cbuf) != sizeof "queued 00000000" - 1) {
+            fail(-EIO_);
+            return;
+        }
+        copy_str(id, cbuf + sizeof "queued " - 1);
+        rc = sys_net(NET_OP_WAIT, id, cbuf, sizeof cbuf);
+    }
+    display(rc);
+}
+
+static void cmd_bt(int argc, const char *verb)
+{
+    unsigned op;
+    if (argc == 1 || (argc == 2 && str_eq(verb, "status"))) op = BT_OP_STATUS;
+    else if (argc == 2 && str_eq(verb, "reconnect")) op = BT_OP_RECONNECT;
+    else if (argc == 2 && str_eq(verb, "pause")) op = BT_OP_PAUSE;
+    else if (argc == 2 && str_eq(verb, "resume")) op = BT_OP_RESUME;
+    else {
+        put("bt status | reconnect | pause | resume");
+        success = 0;
+        return;
+    }
+    int rc = (int)svc3(SYS_BT, op, (uint32_t)(uintptr_t)cbuf, sizeof cbuf);
+    if (rc == -EPERM_) {
+        put("EPERM: use Vita keypad");
+        success = 0;
+    } else if (rc == -EBUSY_) {
+        put("EBUSY: check bt status");
+        success = 0;
+    } else if (rc < 0 || op == BT_OP_STATUS) {
+        display(rc);
+    } else {
+        put(op == BT_OP_PAUSE ? "Pause requested" : "Reconnect requested");
+    }
+}
+
+static int suffix_eq(const char *a, const char *lower)
+{
+    while (*a && *lower) {
+        unsigned char c = (unsigned char)*a++;
+        if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        if (c != (unsigned char)*lower++) return 0;
+    }
+    return !*a && !*lower;
+}
+
+/* Bare numbers and K/KB/KiB mean KiB; M/MB/MiB mean MiB. */
+static int swap_size(const char *arg, unsigned *kib)
+{
+    unsigned n = 0;
+    if (*arg < '0' || *arg > '9') return 0;
+    do {
+        if (n > 819u || (n == 819u && *arg > '2')) return 0;
+        n = n * 10u + (unsigned)(*arg++ - '0');
+    } while (*arg >= '0' && *arg <= '9');
+    if (suffix_eq(arg, "m") || suffix_eq(arg, "mb") || suffix_eq(arg, "mib"))
+        n *= 1024u;
+    else if (*arg && !suffix_eq(arg, "k") && !suffix_eq(arg, "kb") && !suffix_eq(arg, "kib"))
+        return 0;
+    if (n < 4 || n > 8192 || n % 4) return 0;
+    *kib = n;
+    return 1;
+}
+
+static void cmd_swap(enum applet app, int argc, char **argv)
+{
+    const char *arg = argc > 1 ? argv[1] : "";
+    int rc;
+    if (app == APP_swapoff) {
+        if (argc != 1 && (argc != 2 || !str_eq(arg, "-a"))) { fail(-EINVAL_); return; }
+        rc = (int)svc3(SYS_SWAP, SWAP_OP_OFF, 0, 0);
+        if (rc < 0) fail(rc); else put("Swap disabled");
+        return;
+    }
+    if (argc == 2 && (str_eq(arg, "status") || str_eq(arg, "--show"))) {
+        unsigned op = str_eq(arg, "--show") ? SWAP_OP_SHOW : SWAP_OP_STATUS;
+        display((int)svc3(SYS_SWAP, op, (uint32_t)(uintptr_t)cbuf, sizeof cbuf));
+        return;
+    }
+    if (argc == 1 || (argc == 2 && str_eq(arg, "--help"))) {
+        put("swapon ram SIZE | swapon /sd/FILE SIZE | swapon --show");
+        return;
+    }
+    unsigned kib;
+    if (argc != 3 || !swap_size(argv[2], &kib)) { fail(-EINVAL_); return; }
+    if (str_eq(arg, "ram")) {
+        rc = kib > 256 ? -EINVAL_ : (int)svc3(SYS_SWAP, SWAP_OP_RAM, 0, kib);
+        if (rc < 0) fail(rc); else put("Swap RAM enabled");
+        return;
+    }
+    if (arg[0] != '/' || !shell_canon("/", arg, pbuf) || pbuf[1] != 's' || pbuf[2] != 'd' || pbuf[3] != '/') {
+        fail(-EINVAL_);
+        return;
+    }
+    rc = (int)svc3(SYS_SWAP, SWAP_OP_SD, (uint32_t)(uintptr_t)pbuf, kib);
+    if (rc == -EIO_) { put("EIO: microSD; see dmesg"); success = 0; }
+    else if (rc < 0) fail(rc);
+    else put("Swap SD enabled");
+}
+
+static void dispatch(enum applet app, int argc, char **argv)
+{
+    const char *arg = argc > 1 ? argv[1] : "";
+    switch (app) {
+    case APP_bt: cmd_bt(argc, arg); break;
+    case APP_swapon: case APP_swapoff: cmd_swap(app, argc, argv); break;
+    case APP_cat:
+        if (argc == 2 && str_eq(arg, "/proc/kmsg")) {
+            display(sys_klog("", cbuf, sizeof cbuf));
+            break;
+        }
+        cmd_cat(argc, argv); break;
+    case APP_clear: put("\033[2J\033[H"); break;
+    case APP_cp: case APP_mv: cmd_copy(argc, argv, app == APP_mv); break;
+    case APP_cpu: display(sys_cpu()); break;
+    case APP_df: case APP_lsblk:
+        if (argc > 2 || (argc == 2 && (app == APP_lsblk || !str_eq(arg, "-h"))))
+            fail(-EINVAL_);
+        else display((int)svc3(SYS_DISKS, (uint32_t)(uintptr_t)cbuf, sizeof cbuf,
+                              app == APP_lsblk ? 2 : argc == 2));
+        break;
+    case APP_dmesg: case APP_logs:
+        if (argc <= 2) display(sys_klog(arg, cbuf, sizeof cbuf));
+        else fail(-EINVAL_);
+        break;
+    case APP_echo:
+        for (int i = 1; i < argc; i++) { if (i > 1) put(" "); put(argv[i]); }
+        break;
+    case APP_free: display(read_all("/proc/meminfo", cbuf, sizeof cbuf)); break;
+    case APP_pkg: success = !pkg_cli(argc, argv, "pkg 1 (built-in)"); break;
+    case APP_get: case APP_gsm: case APP_net: case APP_ping:
+        cmd_network(app, argc, argv); break;
+    case APP_jobs: display(sys_job(cbuf, sizeof cbuf)); break;
+    case APP_light: if (argc == 2) cmd_light(arg); else fail(-EINVAL_); break;
+    case APP_ls: cmd_ls(argc, argv); break;
+    case APP_mkdir: cmd_simple(FSLOG_MKDIR, 1, argc, arg); break;
+    case APP_mount: cmd_mount(argc, arg, argc > 2 ? argv[2] : ""); break;
+    case APP_procs:
+        if (argc == 1) display(sys_procs(cbuf, sizeof cbuf));
+        else {
+            unsigned page;
+            if (argc != 2 || !parse_u32(arg, &page) || page == 0xffffffffu)
+                fail(-EINVAL_);
+            else display((int)svc3(SYS_PROCS, (uint32_t)(uintptr_t)cbuf, sizeof cbuf, page + 1));
+        }
+        break;
+    case APP_ps: display(read_all("/proc/tasks", cbuf, sizeof cbuf)); break;
+    case APP_pwd: display(sys_getcwd(cbuf, sizeof cbuf)); break;
+    case APP_rm: cmd_simple(FSLOG_RM, 2, argc, arg); break;
+    case APP_rmdir: cmd_simple(FSLOG_RMDIR, 3, argc, arg); break;
+    case APP_shutdown: {
+        int rc = sys_shutdown();
+        if (rc < 0) fail(rc); else put("power off");
+        break;
+    }
+    case APP_start: case APP_stop: {
+        int rc = argc == 2 ? sys_task(app == APP_start ? TASK_OP_START : TASK_OP_STOP, arg) : -EINVAL_;
+        if (rc < 0) fail(rc); else put("OK");
+        break;
+    }
+    case APP_top: do_top(); break;
+    case APP_touch: cmd_simple(FSLOG_TOUCH, 0, argc, arg); break;
+    case APP_tty: {
+        int tty = sys_tty();
+        if (tty >= 2) { put("pts"); put_uint((unsigned)tty - 1); }
+        else put(tty == 0 ? "tty1" : "remote");
+        break;
+    }
+    case APP_umount:
+        if (argc == 2) cmd_umount(arg); else fail(-EINVAL_);
+        break;
+    case APP_uname: display(read_all("/proc/version", cbuf, sizeof cbuf)); break;
+    case APP_uptime: display(read_all("/proc/uptime", cbuf, sizeof cbuf)); break;
+    case APP_write: cmd_write(argc, argv); break;
+    default: fail(-ENOENT_);
+    }
+}
+
+__attribute__((noreturn)) void _start(int argc, char **argv)
+{
+    if (argc > 0 && argv && argv[0]) {
+        const char *name = basename(argv[0]);
+        for (unsigned i = 0; i < APP_COUNT; ++i)
+            if (str_eq(name, names[i])) {
+                dispatch((enum applet)i, argc, argv);
+                sys_exit(!success);
+            }
+    }
+    put_err(-ENOENT_);
+    sys_exit(127);
+}

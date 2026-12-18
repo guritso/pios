@@ -1,31 +1,48 @@
+#include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "pios.h"
+#include "pios/bin.h"
+#include "pios/net.h"
 #include "pios/fd.h"
 #include "pios/layout.h"
 #include "pios/proc.h"
 #include "pios/storage.h"
+#include "pios/swap.h"
+#include "net/bluetooth/channel.h"
 
 void arch_sched_enter(struct trapframe *tf);
 void arch_sched_leave(void) __attribute__((noreturn));
 
-extern const unsigned char sh_elf[];
 extern const unsigned sh_elf_len;
 
 int vfs_lookup(const char *base, const char *in, char *rooted, char *native);
 
-static struct proc procs[MAX_PROCS];
+static struct proc *procs, *proc_tail;
+static unsigned proc_count;
 static struct proc *current;
+static unsigned slice_started;
+static int dispatch_after;
+static int dispatch_tty = -1;
+/* Real network tickets occupy the low half; deferred CPU jobs use the high half. */
+static uint32_t deferred_sequence;
 static int next_pid = 1;
 
 /* Single CPU, no idle thread. Time charged to a dispatched process includes
  * synchronous system calls. The rest includes polling and kernel work. */
 extern uint32_t sys_timer_ms(void);
 static unsigned dispatch_ms, process_ms;
-static struct {
-    unsigned when, total, ms[MAX_PROCS];
-    int pid[MAX_PROCS], valid;
-} samples[2];
+/* Only rows that fit in the previous wire reply need a baseline. */
+enum { CPU_ROWS = MSG / 8 };
+struct cpu_row { int pid; unsigned ms; };
+struct cpu_sample {
+    unsigned when, total, count;
+    int valid;
+    struct cpu_row rows[CPU_ROWS];
+};
+static struct cpu_sample *tty_sample(int tty);
+static unsigned resident_pages(const struct proc *p);
 
 static unsigned cpu_now(void) { return platform == VITA_BOARD ? sys_timer_ms() : uptime_ms; }
 
@@ -43,6 +60,8 @@ static void switch_current(struct proc *next)
 {
     charge_cpu(cpu_now());
     current = next;
+    if (next)
+        dispatch_after = next->pid;
 }
 
 /* Per-terminal windows prevent one top from resetting the other. */
@@ -50,9 +69,10 @@ static void cpu_report(int tty, char *out)
 {
     unsigned now = cpu_now();
     charge_cpu(now);
-    unsigned dt = now - samples[tty].when;
-    unsigned busy = process_ms - samples[tty].total;
-    int valid = samples[tty].valid && dt >= 100 && dt <= 3600000 && busy <= dt;
+    struct cpu_sample *sample = tty_sample(tty);
+    unsigned dt = now - sample->when;
+    unsigned busy = process_ms - sample->total;
+    int valid = sample->valid && dt >= 100 && dt <= 3600000 && busy <= dt;
     if (platform != VITA_BOARD)
         strcpy(out, "CPU unavailable (emu)");
     else if (!valid)
@@ -63,35 +83,128 @@ static void cpu_report(int tty, char *out)
                 (1000 - p) % 10);
     }
     strcat(out, "\nPID CPU% MS KiB");
-    int full = 0;
-    for (unsigned i = 0; i < MAX_PROCS; ++i) {
-        struct proc *p = &procs[i];
-        if (p->state == PROC_UNUSED) {
-            samples[tty].pid[i] = 0;
-            continue;
-        }
+    unsigned seen = 0;
+    struct cpu_row rows[CPU_ROWS];
+    for (struct proc *p = procs; p; p = p->next) {
         char row[56], percent[12] = "-", ms[12] = "-";
-        unsigned delta = p->cpu_ms - samples[tty].ms[i];
         if (platform == VITA_BOARD) {
             sprintf(ms, "%u", p->cpu_ms);
-            if (valid && samples[tty].pid[i] == p->pid && delta <= dt) {
-                unsigned v = (delta * 1000u + dt / 2) / dt;
-                sprintf(percent, "%u.%u", v / 10, v % 10);
+            for (unsigned i = 0; valid && i < sample->count; ++i) {
+                if (sample->rows[i].pid != p->pid) continue;
+                unsigned delta = p->cpu_ms - sample->rows[i].ms;
+                if (delta <= dt) {
+                    unsigned v = (delta * 1000u + dt / 2) / dt;
+                    sprintf(percent, "%u.%u", v / 10, v % 10);
+                }
+                break;
             }
         }
-        samples[tty].pid[i] = p->pid;
-        samples[tty].ms[i] = p->cpu_ms;
-        sprintf(row, "\n%d %s %s %u", p->pid, percent, ms, p->n_pages * (PAGE_SIZE / 1024));
-        if (!full && strlen(out) + strlen(row) + 5 < MSG)
-            strcat(out, row);
-        else
-            full = 1;
+        sprintf(row, "\n%d %s %s %u", p->pid, percent, ms, resident_pages(p) * (PAGE_SIZE / 1024));
+        if (seen == CPU_ROWS || strlen(out) + strlen(row) + 5 >= MSG) {
+            strcat(out, "\n...");
+            break;
+        }
+        strcat(out, row);
+        rows[seen++] = (struct cpu_row){p->pid, p->cpu_ms};
     }
-    if (full)
-        strcat(out, "\n...");
-    samples[tty].when = now;
-    samples[tty].total = process_ms;
-    samples[tty].valid = 1;
+    memcpy(sample->rows, rows, seen * sizeof *rows);
+    sample->count = seen;
+    sample->when = now;
+    sample->total = process_ms;
+    sample->valid = 1;
+}
+
+/* The keypad's monitor reads the process list directly instead of parsing a
+ * 208-byte command reply. A single sampling window covers every live PID. */
+static void proc_list_page(char *out, unsigned cap, unsigned offset);
+static unsigned top_when, top_total, top_sample_id;
+static int top_cpu = -1;
+
+void proc_top_sample(int reset)
+{
+    unsigned now = cpu_now();
+    charge_cpu(now);
+    unsigned dt = now - top_when, busy = process_ms - top_total;
+    int valid = !reset && top_sample_id && platform == VITA_BOARD &&
+                dt >= 100u && dt <= 10000u && busy <= dt;
+    top_cpu = valid ? (int)((busy * 1000u + dt / 2) / dt) : -1;
+    for (struct proc *p = procs; p; p = p->next) {
+        unsigned delta = p->cpu_ms - p->top_ms;
+        p->top_pct = valid && p->top_sample == top_sample_id && delta <= dt
+                         ? (int)((delta * 100u + dt / 2) / dt) : -1;
+        p->top_ms = p->cpu_ms;
+        p->top_sample = top_sample_id + 1;
+    }
+    ++top_sample_id;
+    top_when = now;
+    top_total = process_ms;
+}
+
+__attribute__((noinline, used)) unsigned proc_top_page(unsigned *offset, char *out, unsigned rows, unsigned stride)
+{
+    unsigned sw[5];
+    swap_stats(sw);
+    unsigned ram_used, ram_total;
+    const int has_ram = ram_usage_bytes(&ram_used, &ram_total);
+    const unsigned header = 4 + !!sw[2] + !!sw[4], total = header + proc_count + 1 + TASK_COUNT;
+    unsigned last = total > rows ? total - rows : 0;
+    if (*offset > last) *offset = last;
+    unsigned start = *offset;
+    memset(out, 0, rows * stride);
+    for (unsigned i = 0; i < rows && start + i < header; ++i) {
+        char *line = out + i * stride;
+        switch (start + i) {
+        case 0: snprintf(line, stride, "top %u ms", uptime_ms); break;
+        case 1:
+            if (top_cpu >= 0) snprintf(line, stride, "CPU %u.%u%%", top_cpu / 10, top_cpu % 10);
+            else snprintf(line, stride, "%s", platform == VITA_BOARD ? "CPU sampling" : "CPU unavailable (emu)");
+            break;
+        case 2:
+            if (has_ram) {
+                unsigned avail = (ram_total - ram_used) / 1024;
+                unsigned total_kib = ram_total / 1024;
+                snprintf(line, stride, "RAM %uT %uU %uA KiB", total_kib, total_kib - avail, avail);
+            } else
+                snprintf(line, stride, "RAM unavailable");
+            break;
+        default: {
+            unsigned row = start + i - 3;
+            if (sw[2] && row == 0)
+                snprintf(line, stride, "VRAM %u/%u KiB", sw[1], sw[2]);
+            else if (sw[4] && row == (unsigned)!!sw[2])
+                snprintf(line, stride, "Swap SD %u/%u KiB", sw[3], sw[4]);
+            else
+                snprintf(line, stride, "  PID NAME       S CPU");
+            break;
+        }
+        }
+    }
+    unsigned n = header;
+    for (struct proc *p = procs; p && n < start + rows; p = p->next, ++n) {
+        if (n < start) continue;
+        char *line = out + (n - start) * stride;
+        char name[11], percent[6];
+        memset(name, ' ', 10);
+        name[10] = 0;
+        unsigned len = strlen(p->name);
+        memcpy(name, p->name, len < 10 ? len : 10);
+        char state = p->state == PROC_ZOMBIE ? 'Z' : p->state == PROC_BLOCKED ? 'S' : 'R';
+        if (p->top_pct >= 0) snprintf(percent, sizeof percent, "%3u%%", (unsigned)p->top_pct);
+        else strcpy(percent, "   -");
+        snprintf(line, stride, "%5d %s %c %s", p->pid, name, state, percent);
+    }
+    unsigned service = header + proc_count;
+    for (unsigned j = 0; j <= TASK_COUNT; ++j) {
+        unsigned k = service + j;
+        if (k < start || k >= start + rows) continue;
+        char *line = out + (k - start) * stride;
+        if (!j) snprintf(line, stride, "SYSTEM TASKS");
+        else {
+            struct task *t = &tasks[j - 1];
+            snprintf(line, stride, "%s  %s  %u", t->name, t->paused ? "stop" : "run", t->runs);
+        }
+    }
+    return total;
 }
 
 volatile unsigned proc_ticks;
@@ -105,9 +218,71 @@ struct ttybuf {
     unsigned in_head, in_tail, in_count;
     char out[TTY_OUT_CAP];
     unsigned out_len;
+    char job[NET_TICKET + 1];
+    char job_out[MSG - sizeof(TTY_JOB_DONE) + 1];
+    unsigned job_len;
+    int job_pid, job_parent, job_live, job_status;
+    unsigned session; /* Root shell PID/generation, zero means no private tab. */
+    struct cpu_sample sample;
 };
 
-static struct ttybuf ttys[2];
+struct tab {
+    struct tab *next;
+    int tty;
+    struct ttybuf buf;
+};
+static struct ttybuf builtin_ttys[TTY_FIRST_TAB];
+static struct tab *tabs;
+
+static struct ttybuf *find_tty(int tty)
+{
+    if (tty < 0) return NULL;
+    if (tty < TTY_FIRST_TAB) return &builtin_ttys[tty];
+    for (struct tab *tab = tabs; tab && tab->tty <= tty; tab = tab->next)
+        if (tab->tty == tty) return &tab->buf;
+    return NULL;
+}
+
+static struct cpu_sample *tty_sample(int tty)
+{
+    return &find_tty(tty)->sample;
+}
+
+static struct proc *proc_alloc(void)
+{
+    if (next_pid == INT_MAX) return NULL;
+    struct proc *p = malloc(sizeof *p);
+    if (!p) return NULL;
+    memset(p, 0, sizeof *p);
+    p->top_pct = -1;
+    return p;
+}
+
+static void proc_insert(struct proc *p)
+{
+    if (proc_tail) proc_tail->next = p;
+    else procs = p;
+    proc_tail = p;
+    ++proc_count;
+}
+
+static void proc_reap(struct proc *p)
+{
+    struct proc *prev = NULL;
+    struct proc **link = &procs;
+    while (*link && *link != p) {
+        prev = *link;
+        link = &prev->next;
+    }
+    if (!*link) return;
+    *link = p->next;
+    if (proc_tail == p) proc_tail = prev;
+    --proc_count;
+    page_free(p->kstack);
+    free(p);
+}
+
+static void free_user_pages(struct proc *p);
 
 __attribute__((used)) void (*const proc_abi[])(void) = {
     (void (*)(void))proc_init,        (void (*)(void))proc_create_user,
@@ -125,38 +300,128 @@ void proc_init(void)
     for (unsigned i = 0; i < sizeof proc_abi / sizeof *proc_abi; ++i)
         keep ^= (uintptr_t)proc_abi[i];
     (void)keep;
-    for (unsigned i = 0; i < MAX_PROCS; ++i) {
-        if (procs[i].state != PROC_UNUSED)
-            fd_close_all(&procs[i]);
-        if (procs[i].kstack)
-            page_free(procs[i].kstack);
-    }
-    memset(procs, 0, sizeof procs);
-    memset(ttys, 0, sizeof ttys);
     current = NULL;
+    while (procs) {
+        fd_close_all(procs);
+        free_user_pages(procs);
+        proc_reap(procs);
+    }
+    while (tabs) {
+        struct tab *next = tabs->next;
+        free(tabs);
+        tabs = next;
+    }
+    memset(builtin_ttys, 0, sizeof builtin_ttys);
     next_pid = 1;
+    net_drop(0);
+    dispatch_after = 0;
+    dispatch_tty = -1;
     process_ms = 0;
-    memset(samples, 0, sizeof samples);
     proc_ticks = 0;
     proc_stdout_len = 0;
     proc_stdout[0] = 0;
     arch_trap_init();
     mmu_init();
-    arch_timer_init(328u);
+    arch_timer_init();
 }
 
 struct proc *proc_by_pid(int pid)
 {
     if (pid <= 0)
         return NULL;
-    for (unsigned i = 0; i < MAX_PROCS; ++i) {
-        if (procs[i].state != PROC_UNUSED && procs[i].pid == pid)
-            return &procs[i];
-    }
+    for (struct proc *p = procs; p; p = p->next)
+        if (p->pid == pid) return p;
     return NULL;
 }
 
-static int user_range_ok(const struct proc *p, uint32_t va, uint32_t len, int write)
+/* Allocator pages are 4 KiB aligned. Tag evicted entries without growing
+ * every process descriptor. Only inactive userspace frames are reclaimable. */
+enum { SWAPPED = 1, SWAP_RESERVE_PAGES = 8 };
+
+static unsigned resident_pages(const struct proc *p)
+{
+    unsigned n = 0;
+    for (unsigned i = 0; i < p->n_pages; ++i)
+        n += (p->user_pages[i] & SWAPPED) == 0;
+    return n;
+}
+
+static int evict_one(const struct proc *exclude)
+{
+    if (!swap_is_enabled())
+        return 0;
+    for (unsigned pass = 0; pass < 2; ++pass) {
+        for (struct proc *p = procs; p; p = p->next) {
+            if (p == current || p == exclude ||
+                p->state != (pass == 0 ? PROC_BLOCKED : PROC_READY))
+                continue;
+            for (unsigned i = p->n_pages; i > 0; --i) {
+                uintptr_t pa = p->user_pages[i - 1];
+                if (!pa || (pa & SWAPPED))
+                    continue;
+                /* The physical alias must see any dirty userspace lines. */
+                arch_mmu_flush();
+                unsigned h = swap_store((const void *)pa);
+                if (!h)
+                    continue;
+                mmu_unmap_user(p->l2_table, p->user_vas[i - 1]);
+                p->user_pages[i - 1] = ((uintptr_t)h << 1) | SWAPPED;
+                page_free(pa);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static uintptr_t proc_alloc_page(const struct proc *exclude)
+{
+    if (swap_is_enabled() && page_free_count() <= SWAP_RESERVE_PAGES)
+        evict_one(exclude);
+    return page_alloc();
+}
+
+static int page_in(struct proc *p, unsigned i, int reclaim)
+{
+    uintptr_t tag = p->user_pages[i];
+    if (!(tag & SWAPPED))
+        return 0;
+    uintptr_t pa = page_alloc();
+    if (!pa && reclaim && evict_one(p))
+        pa = page_alloc();
+    if (!pa)
+        return -ENOMEM_;
+    unsigned h = (unsigned)(tag >> 1);
+    int rc = swap_load(h, (void *)pa);
+    if (rc < 0 || mmu_map_user(p->l2_table, p->user_vas[i], pa, p->user_prot[i]) < 0) {
+        page_free(pa);
+        return rc < 0 ? rc : -EFAULT_;
+    }
+    p->user_pages[i] = pa;
+    swap_drop(h);
+    arch_mmu_flush();
+    return 0;
+}
+
+static int proc_swapoff(void)
+{
+    unsigned n = 0;
+    for (struct proc *p = procs; p; p = p->next)
+        for (unsigned i = 0; i < p->n_pages; ++i)
+            n += (p->user_pages[i] & SWAPPED) != 0;
+    if (n > page_free_count())
+        return -ENOMEM_;
+    for (struct proc *p = procs; p; p = p->next) {
+        for (unsigned i = 0; i < p->n_pages; ++i) {
+            int rc = page_in(p, i, 0);
+            if (rc < 0)
+                return rc;
+        }
+    }
+    return swap_disable();
+}
+
+static int user_range_ok(struct proc *p, uint32_t va, uint32_t len, int write)
 {
     if (!p)
         return 0;
@@ -170,7 +435,7 @@ static int user_range_ok(const struct proc *p, uint32_t va, uint32_t len, int wr
         int found = 0;
         for (unsigned i = 0; i < p->n_pages; ++i) {
             if (p->user_vas[i] == page) {
-                if (write && !p->user_prot[i])
+                if ((write && !p->user_prot[i]) || page_in(p, i, 1) < 0)
                     return 0;
                 found = 1;
                 break;
@@ -220,24 +485,37 @@ static int copy_string_from_user(struct proc *p, uint32_t va, char *dst, unsigne
 
 static void free_user_pages(struct proc *p)
 {
-    for (unsigned i = 0; i < p->n_pages; ++i)
-        page_free(p->user_pages[i]);
+    for (unsigned i = 0; i < p->n_pages; ++i) {
+        uintptr_t pa = p->user_pages[i];
+        if (pa & SWAPPED) swap_drop((unsigned)(pa >> 1));
+        else page_free(pa);
+    }
     p->n_pages = 0;
     mmu_l2_free(p->l2_table);
     p->l2_table = 0;
 }
 
-static void proc_terminate(struct proc *p, int status)
+static struct proc *terminate_one(struct proc *p, int status)
 {
     if (!p || p->state == PROC_ZOMBIE || p->state == PROC_UNUSED)
-        return;
+        return NULL;
     if (current == p)
         mmu_switch_user(0);
+    net_drop(p->pid);
     fd_close_all(p);
     free_user_pages(p);
     p->exit_status = status;
     p->state = PROC_ZOMBIE;
     p->blocked = 0;
+    p->waiting_ticket[0] = 0;
+    struct proc *child = NULL;
+    struct ttybuf *t = find_tty(p->tty);
+    if (t) {
+        if (t->job_live && t->job_pid == p->pid)
+            t->job_status = status;
+        child = proc_by_pid(p->waiting_pid);
+        if (child && child->ppid != p->pid) child = NULL;
+    }
     if (p->ppid > 0) {
         struct proc *parent = proc_by_pid(p->ppid);
         if (parent && parent->state != PROC_UNUSED && parent->state != PROC_ZOMBIE) {
@@ -246,15 +524,33 @@ static void proc_terminate(struct proc *p, int status)
                 parent->state = PROC_READY;
         }
     }
+    return child;
+}
+
+static void proc_terminate(struct proc *p, int status)
+{
+    /* A nested foreground is not detached. Walk iteratively now that the
+     * number of processes is bounded by memory rather than a tiny table. */
+    struct proc *child = terminate_one(p, status);
+    while (child) {
+        struct proc *next = terminate_one(child, 128 + SIGINT);
+        proc_reap(child);
+        child = next;
+    }
     proc_wake_blocked();
 }
 
 void proc_wake_blocked(void)
 {
-    for (unsigned i = 0; i < MAX_PROCS; ++i) {
-        if (procs[i].state == PROC_BLOCKED)
-            procs[i].state = PROC_READY;
-    }
+    for (struct proc *p = procs; p; p = p->next)
+        if (p->state == PROC_BLOCKED) p->state = PROC_READY;
+}
+
+void proc_net_wake(int pid)
+{
+    struct proc *p = proc_by_pid(pid);
+    if (p && p->waiting_ticket[0] && p->state == PROC_BLOCKED)
+        p->state = PROC_READY;
 }
 
 /* ---------------- ELF32 ARM loader ---------------- */
@@ -277,6 +573,7 @@ struct elf_reader {
     unsigned mem_len;
     FIL *file;
     unsigned file_len;
+    struct bin_image *bin;
 };
 
 struct elf_image {
@@ -292,8 +589,49 @@ static struct elf_image load_tmp;
 static struct elf_phdr load_phdrs[16];
 static FIL elf_file;
 
+/* SVC handling and the ELF loader are serialized. Copy caller data before
+ * changing its address space; the new image receives its own copy. */
+static struct startup_args {
+    unsigned argc, used;
+    uint16_t offset[PROC_ARGC];
+    char text[PROC_ARG_BYTES];
+} startup;
+
+static int prepare_args(const char *name, uint32_t argc, uint32_t va)
+{
+    startup.argc = startup.used = 0;
+    if (!argc && !va) {
+        size_t len = strlen(name) + 1;
+        if (len > PROC_PATH) return -ENAMETOOLONG_;
+        memcpy(startup.text, name, len);
+        startup.offset[0] = 0;
+        startup.argc = 1;
+        startup.used = (unsigned)len;
+        return 0;
+    }
+    if (argc > PROC_ARGC) return -E2BIG_;
+    if (!argc || !va || (va & 3u)) return -EINVAL_;
+    uint32_t v[PROC_ARGC + 1];
+    int rc = copy_from_user(current, va, v, (argc + 1) * sizeof *v);
+    if (rc) return rc;
+    if (v[argc]) return -EINVAL_;
+    for (unsigned i = 0; i < argc; ++i) {
+        unsigned cap = PROC_ARG_BYTES - startup.used;
+        if (!cap) return -E2BIG_;
+        startup.offset[i] = (uint16_t)startup.used;
+        rc = copy_string_from_user(current, v[i], startup.text + startup.used,
+                                   cap < PROC_PATH ? cap : PROC_PATH);
+        if (rc) return rc == -ENAMETOOLONG_ && cap < PROC_PATH ? -E2BIG_ : rc;
+        startup.used += (unsigned)strlen(startup.text + startup.used) + 1;
+    }
+    startup.argc = (unsigned)argc;
+    return 0;
+}
+
 static int elf_read(struct elf_reader *src, unsigned off, void *dst, unsigned len)
 {
+    if (src->bin)
+        return bin_read(src->bin, off, dst, len);
     if (src->mem) {
         if (off > src->mem_len || len > src->mem_len - off)
             return -EINVAL_;
@@ -329,7 +667,7 @@ static int image_page(struct elf_image *img, uint32_t va, int writeable, int is_
     }
     if (img->n_pages >= MAX_USER_PAGES)
         return -ENOMEM_;
-    uintptr_t pa = page_alloc();
+    uintptr_t pa = proc_alloc_page(NULL);
     if (!pa)
         return -ENOMEM_;
     if (mmu_map_user(img->l2, page_va, pa, writeable) < 0) {
@@ -377,17 +715,21 @@ static int elf_load(struct elf_reader *src, unsigned stack_pages, struct elf_ima
     rc = elf_read(src, eh.phoff, load_phdrs, (unsigned)eh.phnum * sizeof(struct elf_phdr));
     if (rc)
         return rc;
-    img->l2 = mmu_l2_alloc();
+    img->l2 = proc_alloc_page(NULL);
     if (!img->l2)
         return -ENOMEM_;
     unsigned max_code = MAX_USER_PAGES - stack_pages;
+    int executable_entry = 0;
     for (unsigned i = 0; i < eh.phnum; ++i) {
         struct elf_phdr *ph = &load_phdrs[i];
+        if (ph->type == 2 || ph->type == 3) goto invalid; /* no dynamic linker */
         if (ph->type != PT_LOAD_ || !ph->memsz)
             continue;
         if (ph->filesz > ph->memsz || ph->memsz > USER_SPAN || ph->vaddr < USER_BASE ||
             ph->vaddr > USER_BASE + USER_SPAN - ph->memsz)
             goto invalid;
+        uint32_t entry = eh.entry & ~1u;
+        if ((ph->flags & 1u) && entry >= ph->vaddr && entry - ph->vaddr < ph->filesz) executable_entry = 1;
         unsigned limit = src->mem ? src->mem_len : src->file_len;
         if (ph->filesz && (ph->offset > limit || ph->filesz > limit - ph->offset))
             goto invalid;
@@ -446,7 +788,7 @@ static int elf_load(struct elf_reader *src, unsigned stack_pages, struct elf_ima
             return rc;
         }
     }
-    if (eh.entry < USER_BASE || eh.entry >= USER_BASE + USER_SPAN ||
+    if (!executable_entry || eh.entry < USER_BASE || eh.entry >= USER_BASE + USER_SPAN ||
         image_find(img, eh.entry & ~1u) < 0) {
         image_free(img);
         return -EINVAL_;
@@ -459,6 +801,30 @@ invalid:
     return -EINVAL_;
 }
 
+/* Top stack page is allocated last by elf_load and must be writable.
+ * The argc/argv convention is AAPCS r0/r1; older images ignore them. */
+static void elf_enter(struct trapframe *tf, const struct elf_image *img,
+                      const struct startup_args *args)
+{
+    uint32_t top = USER_BASE + USER_SPAN;
+    memset(tf, 0, sizeof *tf);
+    tf->sp_usr = top;
+    tf->pc = img->entry & ~1u;
+    tf->cpsr = (img->entry & 1u) ? 0x30u : 0x10u;
+    if (!args) return;
+    uintptr_t page = img->pages[img->n_pages - 1];
+    uint32_t text = top - args->used;
+    uint32_t vector = (text - (args->argc + 1) * 4u) & ~7u;
+    uint32_t *dst = (uint32_t *)(page + vector - (top - PAGE_SIZE));
+    memcpy((void *)(page + PAGE_SIZE - args->used), args->text, args->used);
+    for (unsigned i = 0; i < args->argc; ++i)
+        dst[i] = text + args->offset[i];
+    dst[args->argc] = 0;
+    tf->r[0] = args->argc;
+    tf->r[1] = vector;
+    tf->sp_usr = vector;
+}
+
 static void name_copy(char *dst, const char *src)
 {
     unsigned i = 0;
@@ -468,35 +834,26 @@ static void name_copy(char *dst, const char *src)
     dst[i] = 0;
 }
 
-static int spawn_image(struct elf_image *img, unsigned stack_pages, int tty, int ppid,
-                       const char *name, int is_shell, struct proc *parent)
+static int spawn_image(struct elf_image *img, int tty, int ppid, const char *name, int is_shell,
+                       struct proc *parent, const struct startup_args *args)
 {
-    (void)stack_pages;
-    struct proc *p = NULL;
-    for (unsigned i = 0; i < MAX_PROCS; ++i) {
-        if (procs[i].state == PROC_UNUSED) {
-            p = &procs[i];
-            break;
-        }
-    }
+    struct proc *p = proc_alloc();
     if (!p) {
         image_free(img);
         return -ENOMEM_;
     }
-    uintptr_t kstack = page_alloc();
+    uintptr_t kstack = proc_alloc_page(NULL);
     if (!kstack) {
         image_free(img);
+        free(p);
         return -ENOMEM_;
     }
-    memset(p, 0, sizeof *p);
     p->kstack = kstack;
     p->l2_table = img->l2;
     p->n_pages = img->n_pages;
     memcpy(p->user_pages, img->pages, p->n_pages * sizeof p->user_pages[0]);
     memcpy(p->user_vas, img->vas, p->n_pages * sizeof p->user_vas[0]);
     memcpy(p->user_prot, img->prot, p->n_pages * sizeof p->user_prot[0]);
-    img->l2 = 0;
-    img->n_pages = 0;
     p->pid = next_pid++;
     p->ppid = ppid;
     p->is_shell = (uint8_t)(is_shell != 0);
@@ -511,11 +868,11 @@ static int spawn_image(struct elf_image *img, unsigned stack_pages, int tty, int
         strcpy(p->cwd, "/tmp");
     }
     p->tf = (struct trapframe *)(p->kstack + PAGE_SIZE - sizeof *p->tf);
-    memset(p->tf, 0, sizeof *p->tf);
-    p->tf->sp_usr = USER_BASE + USER_SPAN;
-    p->tf->pc = img->entry & ~1u;
-    p->tf->cpsr = (img->entry & 1u) ? 0x30u : 0x10u;
+    elf_enter(p->tf, img, args);
+    img->l2 = 0;
+    img->n_pages = 0;
     p->state = PROC_READY;
+    proc_insert(p);
     return p->pid;
 }
 
@@ -529,8 +886,8 @@ __attribute__((noinline, used)) int proc_create_elf_mem(const void *elf, unsigne
     int rc = elf_load(&src, stack_pages, &load_tmp);
     if (rc)
         return rc;
-    return spawn_image(&load_tmp, stack_pages, tty, current ? current->pid : 0,
-                       name, tty >= 0 ? 1 : 0, NULL);
+    return spawn_image(&load_tmp, tty, current ? current->pid : 0,
+                       name, tty >= 0 ? 1 : 0, NULL, NULL);
 }
 
 static const char *base_name(const char *path)
@@ -542,69 +899,56 @@ static const char *base_name(const char *path)
     return *base ? base : "elf";
 }
 
-static int spawn_elf_path(const char *cwd, const char *path, unsigned stack_pages, int tty,
-                          int ppid, struct proc *parent)
+static int load_elf_path(const char *cwd, const char *path, unsigned stack_pages)
 {
-    if (!path || !*path)
-        return -EINVAL_;
     char rooted[PATH_CAP], native[PATH_CAP];
+    if (!path || !*path || !vfs_canon(cwd, path, rooted)) return -EINVAL_;
+    if (bin_path(rooted)) {
+        struct bin_image *file = bin_lookup(rooted);
+        if (!file) return !strcmp(rooted, "/bin") ? -EISDIR_ : -ENOENT_;
+        struct elf_reader reader = {.bin = file, .file_len = file->size};
+        return elf_load(&reader, stack_pages, &load_tmp);
+    }
     int rc = vfs_lookup(cwd, path, rooted, native);
-    if (rc)
-        return rc;
+    if (rc) return rc;
     fs_init();
     memset(&elf_file, 0, sizeof elf_file);
     FRESULT fr = f_open(&elf_file, native, FA_READ);
-    if (fr)
-        return fr == FR_NO_FILE || fr == FR_NO_PATH ? -ENOENT_
-             : fr == FR_DENIED ? -EACCES_
-             : fr == FR_INVALID_NAME ? -EINVAL_
-             : -EIO_;
-    unsigned size = (unsigned)f_size(&elf_file);
-    if (!size) {
-        f_close(&elf_file);
-        return -EINVAL_;
-    }
-    struct elf_reader src = {.file = &elf_file, .file_len = size};
-    rc = elf_load(&src, stack_pages, &load_tmp);
+    if (fr) return fs_errno(fr);
+    struct elf_reader reader = {.file = &elf_file, .file_len = (unsigned)f_size(&elf_file)};
+    rc = elf_load(&reader, stack_pages, &load_tmp);
     f_close(&elf_file);
-    if (rc)
-        return rc;
-    return spawn_image(&load_tmp, stack_pages, tty, ppid, base_name(path),
-                       tty >= 0 ? 1 : 0, parent);
+    return rc;
+}
+
+int proc_validate_app(struct bin_image *image)
+{
+    struct elf_reader reader = {.bin = image, .file_len = image->size};
+    int rc = elf_load(&reader, 2, &load_tmp);
+    if (!rc) image_free(&load_tmp);
+    return rc;
+}
+
+static int spawn_elf_path(const char *cwd, const char *path, unsigned stack_pages, int tty,
+                          int ppid, struct proc *parent, const struct startup_args *args)
+{
+    int rc = load_elf_path(cwd, path, stack_pages);
+    if (rc) return rc;
+    return spawn_image(&load_tmp, tty, ppid, base_name(path), 0, parent, args);
 }
 
 __attribute__((noinline, used)) int proc_spawn_path(const char *path, unsigned stack_pages,
                                                     int tty, int ppid)
 {
-    return spawn_elf_path("/tmp", path, stack_pages, tty, ppid, NULL);
+    if (!path) return -EINVAL_;
+    int rc = prepare_args(base_name(path), 0, 0);
+    return rc ? rc : spawn_elf_path("/tmp", path, stack_pages, tty, ppid, NULL, &startup);
 }
 
 static int exec_elf_path(struct proc *p, const char *path)
 {
-    if (!path || !*path)
-        return -EINVAL_;
-    char rooted[PATH_CAP], native[PATH_CAP];
-    int rc = vfs_lookup(p->cwd, path, rooted, native);
-    if (rc)
-        return rc;
-    fs_init();
-    memset(&elf_file, 0, sizeof elf_file);
-    FRESULT fr = f_open(&elf_file, native, FA_READ);
-    if (fr)
-        return fr == FR_NO_FILE || fr == FR_NO_PATH ? -ENOENT_
-             : fr == FR_DENIED ? -EACCES_
-             : fr == FR_INVALID_NAME ? -EINVAL_
-             : -EIO_;
-    unsigned size = (unsigned)f_size(&elf_file);
-    if (!size) {
-        f_close(&elf_file);
-        return -EINVAL_;
-    }
-    struct elf_reader src = {.file = &elf_file, .file_len = size};
-    rc = elf_load(&src, 2, &load_tmp);
-    f_close(&elf_file);
-    if (rc)
-        return rc;
+    int rc = load_elf_path(p->cwd, path, 2);
+    if (rc) return rc;
     mmu_switch_user(0);
     free_user_pages(p);
     p->l2_table = load_tmp.l2;
@@ -612,15 +956,13 @@ static int exec_elf_path(struct proc *p, const char *path)
     memcpy(p->user_pages, load_tmp.pages, p->n_pages * sizeof p->user_pages[0]);
     memcpy(p->user_vas, load_tmp.vas, p->n_pages * sizeof p->user_vas[0]);
     memcpy(p->user_prot, load_tmp.prot, p->n_pages * sizeof p->user_prot[0]);
+    name_copy(p->name, base_name(path));
+    elf_enter(p->tf, &load_tmp, &startup);
     load_tmp.l2 = 0;
     load_tmp.n_pages = 0;
-    name_copy(p->name, base_name(path));
-    memset(p->tf, 0, sizeof *p->tf);
-    p->tf->sp_usr = USER_BASE + USER_SPAN;
-    p->tf->pc = load_tmp.entry & ~1u;
-    p->tf->cpsr = (load_tmp.entry & 1u) ? 0x30u : 0x10u;
     p->sig_pending = 0;
-    p->blocked = 0;
+    p->blocked = p->waiting_ticket[0] = 0;
+    p->waiting_pid = 0;
     memset(p->sig_handler, 0, sizeof p->sig_handler);
     memset(p->sig_restorer, 0, sizeof p->sig_restorer);
     mmu_switch_user(p->l2_table);
@@ -637,28 +979,21 @@ __attribute__((noinline, used)) int proc_create_user(const void *code, unsigned 
     unsigned code_pages = (code_size + PAGE_SIZE - 1u) / PAGE_SIZE;
     if (code_pages + stack_pages > MAX_USER_PAGES)
         return -1;
-    struct proc *p = NULL;
-    for (unsigned i = 0; i < MAX_PROCS; ++i) {
-        if (procs[i].state == PROC_UNUSED) {
-            p = &procs[i];
-            break;
-        }
-    }
+    struct proc *p = proc_alloc();
     if (!p)
         return -1;
-    memset(p, 0, sizeof *p);
-    p->kstack = page_alloc();
-    p->l2_table = mmu_l2_alloc();
+    p->kstack = proc_alloc_page(NULL);
+    p->l2_table = proc_alloc_page(NULL);
     if (!p->kstack || !p->l2_table) {
         if (p->kstack)
             page_free(p->kstack);
         mmu_l2_free(p->l2_table);
-        p->state = PROC_UNUSED;
+        free(p);
         return -1;
     }
     const uint8_t *src = (const uint8_t *)code;
     for (unsigned i = 0; i < code_pages; ++i) {
-        uintptr_t pa = page_alloc();
+        uintptr_t pa = proc_alloc_page(NULL);
         uint32_t va = USER_BASE + i * PAGE_SIZE;
         if (!pa || mmu_map_user(p->l2_table, va, pa, 0) < 0) {
             if (pa)
@@ -676,7 +1011,7 @@ __attribute__((noinline, used)) int proc_create_user(const void *code, unsigned 
     }
     uint32_t stack_base = USER_BASE + USER_SPAN - stack_pages * PAGE_SIZE;
     for (unsigned i = 0; i < stack_pages; ++i) {
-        uintptr_t pa = page_alloc();
+        uintptr_t pa = proc_alloc_page(NULL);
         uint32_t va = stack_base + i * PAGE_SIZE;
         if (!pa || mmu_map_user(p->l2_table, va, pa, 1) < 0) {
             if (pa)
@@ -699,12 +1034,13 @@ __attribute__((noinline, used)) int proc_create_user(const void *code, unsigned 
     p->tf->sp_usr = USER_BASE + USER_SPAN;
     p->tf->pc = USER_BASE + (entry_offset & ~1u);
     p->tf->cpsr = (entry_offset & 1u) ? 0x30u : 0x10u;
+    proc_insert(p);
     return p->pid;
 
 fail:
     free_user_pages(p);
     page_free(p->kstack);
-    memset(p, 0, sizeof *p);
+    free(p);
     return -1;
 }
 
@@ -728,20 +1064,20 @@ __attribute__((noinline, used)) int proc_wait(int pid, int *status)
         return -1;
     if (status)
         *status = p->exit_status;
-    page_free(p->kstack);
-    memset(p, 0, sizeof *p);
+    proc_reap(p);
     return pid;
 }
 
 static struct proc *pick_next(void)
 {
-    unsigned start = current ? (unsigned)(current - procs + 1) : 0;
-    for (unsigned off = 0; off < MAX_PROCS; ++off) {
-        struct proc *cand = &procs[(start + off) % MAX_PROCS];
-        if (cand->state == PROC_READY)
-            return cand;
+    struct proc *first = NULL;
+    for (struct proc *p = procs; p; p = p->next) {
+        if (p->state != PROC_READY || (dispatch_tty >= 0 && p->tty != dispatch_tty))
+            continue;
+        if (p->pid > dispatch_after) return p;
+        if (!first) first = p;
     }
-    return NULL;
+    return first;
 }
 
 static void deliver_signals(struct proc *p)
@@ -829,9 +1165,14 @@ static const char *fs_command(unsigned op)
 
 static void fs_log(unsigned op, int code)
 {
-    const char *suffix = current->tty == 0 ? "tty1" : "pts0";
+    char pts[15] = "pts0";
+    if (current->tty >= TTY_FIRST_TAB)
+        snprintf(pts, sizeof pts, "pts%u", (unsigned)current->tty - TTY_REMOTE);
+    const char *suffix = current->tty == TTY_LOCAL ? "tty1" : pts;
     if (op == FSLOG_UNKNOWN) {
-        klog(current->tty == 0 ? "sh.tty1" : "sh.pts0", "unknown command", "ENOENT");
+        char source[20];
+        snprintf(source, sizeof source, "sh.%s", suffix);
+        klog(source, "unknown command", "ENOENT");
         return;
     }
     const char *cmd = fs_command(op);
@@ -846,78 +1187,95 @@ static void fs_log(unsigned op, int code)
     const char *status = code == 0   ? "OK"
                          : code == 1 ? "queued: jobs"
                                      : errno_text(code);
-    char source[8];
+    char source[20];
     snprintf(source, sizeof source, "fs.%s", suffix);
     klog(source, cmd, status);
+}
+
+/* Walking the parent wait chain prevents an unrelated USR process or tty
+ * from claiming another terminal's foreground or collecting its result. */
+static int controls_terminal(const struct proc *p)
+{
+    if (!find_tty(p->tty)) return 0;
+    int tty = p->tty;
+    for (unsigned i = 0; i < proc_count; i++) {
+        if (p->is_shell && !p->ppid) return 1;
+        struct proc *parent = proc_by_pid(p->ppid);
+        if (!parent || parent->tty != tty || !parent->blocked || parent->waiting_pid != p->pid)
+            break;
+        p = parent;
+    }
+    return 0;
+}
+static void capture_foreground(struct proc *p, const char *id)
+{
+    if (!controls_terminal(p)) return;
+    struct ttybuf *t = find_tty(p->tty);
+    if (t->job_live) return;
+    strcpy(t->job, id);
+    t->job_pid = p->pid;
+    t->job_parent = p->ppid;
+    t->job_live = 1;
+    t->job_status = 0;
+    t->job_len = t->out_len < sizeof t->job_out ? t->out_len : sizeof t->job_out - 1;
+    memcpy(t->job_out, t->out, t->job_len);
+    t->job_out[t->job_len] = 0;
+}
+
+static void capture_sliced_child(struct proc *p)
+{
+    if (p->is_shell || !p->ppid || !controls_terminal(p) ||
+        find_tty(p->tty)->job_live || deferred_sequence >= 0x80000000u)
+        return;
+    char id[NET_TICKET + 1];
+    snprintf(id, sizeof id, "%08x", (unsigned)(0x80000000u | deferred_sequence));
+    ++deferred_sequence;
+    capture_foreground(p, id);
+}
+
+/* A timer IRQ can let SPAWN's child block before the parent enters WAIT.
+ * In that ordering the final waiting parent, not the child, claims the tty. */
+static void capture_waiting_child(struct proc *parent)
+{
+    for (unsigned i = 0; parent->waiting_pid && i < proc_count; i++) {
+        struct proc *child = proc_by_pid(parent->waiting_pid);
+        if (!child || child->ppid != parent->pid) return;
+        if (child->state == PROC_READY && child->cpu_ticks) {
+            capture_sliced_child(child);
+            return;
+        }
+        if (!child->blocked) return;
+        if (child->waiting_ticket[0]) {
+            capture_foreground(child, child->waiting_ticket);
+            return;
+        }
+        parent = child;
+    }
 }
 
 static int net_service(struct proc *p, unsigned op, uint32_t in_va, uint32_t out_va,
                        uint32_t cap)
 {
-    char arg[PROC_PATH], out[MSG];
-    int rc;
-    if (op == NET_OP_INFO) {
-        snprintf(out, sizeof out, "%s %s\nauth rx %u tx %u\nrequest %s",
-                 platform == VITA_BOARD    ? "L2CAP"
-                 : platform == UNICORN_ARM ? "Unicorn bridge"
-                                           : "host wire",
-                 online ? "connected" : "offline", auth_rx, auth_tx,
-                 tasks[TASK_NET].paused ? "paused"
-                 : *fetch               ? "pending"
-                                        : "idle");
-        return copy_reply(p, out, out_va, cap);
+    char arg[PROC_PATH] = {0}, out[MSG];
+    if (op != NET_OP_INFO && op != NET_OP_PING_STATUS) {
+        int rc = copy_string_from_user(p, in_va, arg, sizeof arg);
+        if (rc) return rc;
     }
-    if (op == NET_OP_PING_STATUS) {
-        return copy_reply(p, ping_result[p->tty], out_va, cap);
+    if (op == NET_OP_ECHO || op == NET_OP_PING || op == NET_OP_GET || op == NET_OP_GSM || op == NET_OP_CANCEL || op == NET_OP_PKG_INSTALL || op == NET_OP_PKG_UPDATE || op == NET_OP_PKG_LIST) {
+        unsigned n = op == NET_OP_CANCEL ? 3 : sizeof "queued 12345678";
+        if (cap < n) return -ENOSPC_;
+        if (!user_range_ok(p, out_va, n, 1)) return -EFAULT_;
     }
-    rc = copy_string_from_user(p, in_va, arg, sizeof arg);
-    if (rc)
-        return rc;
-    if (op == NET_OP_PING) {
-        if (!online || tasks[TASK_NET].paused)
-            return -ENETDOWN_;
-        if (*fetch)
-            return -EBUSY_;
-        if (!*arg)
-            strcpy(arg, "gateway");
-        if (*arg == '-' || strlen(arg) >= sizeof fetch - 5)
-            return -EINVAL_;
-        for (const char *q = arg; *q; ++q)
-            if (!((*q >= 'a' && *q <= 'z') || (*q >= 'A' && *q <= 'Z') ||
-                  (*q >= '0' && *q <= '9') || *q == '.' || *q == '-'))
-                return -EINVAL_;
-        strcpy(fetch, "ping:");
-        strcpy(fetch + 5, arg);
-        fetch_owner = (enum terminal)p->tty;
-        requested = uptime_ms;
-        strcpy(ping_result[p->tty], "pending");
-        return copy_reply(p, "queued: ping status", out_va, cap);
+    if (op == NET_OP_WAIT) {
+        if (!cap) return -EINVAL_;
+        if (!user_range_ok(p, out_va, cap < MSG ? cap : MSG, 1)) return -EFAULT_;
     }
-    if (op != NET_OP_GET && op != NET_OP_GSM)
-        return -EINVAL_;
-    if (op == NET_OP_GSM && !*arg)
-        strcpy(arg, "status");
-    if (!online || tasks[TASK_NET].paused)
-        return -ENETDOWN_;
-    if (*fetch)
-        return -EBUSY_;
-    if (!*arg || strlen(arg) >= sizeof fetch - 4)
-        return -EINVAL_;
-    for (const char *q = arg; *q; ++q)
-        if ((*q < 'a' || *q > 'z') && (*q < '0' || *q > '9'))
-            return -EINVAL_;
-    if (op == NET_OP_GSM) {
-        strcpy(fetch, "gsm-");
-        if (!strcmp(arg, "status"))
-            strcpy(fetch, "gsmstatus");
-        else
-            strcpy(fetch + 4, arg);
-    } else {
-        strcpy(fetch, arg);
+    int rc = net_call(p->pid, 0, op, arg, out);
+    if (op == NET_OP_WAIT && rc == -EAGAIN_) {
+        strcpy(p->waiting_ticket, arg);
+        capture_foreground(p, arg);
     }
-    fetch_owner = (enum terminal)p->tty;
-    requested = uptime_ms;
-    return copy_reply(p, "queued -> /tmp/http", out_va, cap);
+    return rc ? rc : copy_reply(p, out, out_va, cap);
 }
 
 static int task_service(unsigned op, const char *name)
@@ -927,11 +1285,77 @@ static int task_service(unsigned op, const char *name)
     for (int i = TASK_LCD; i <= TASK_NET; ++i) {
         if (!strcmp(tasks[i].name, name)) {
             tasks[i].paused = op == TASK_OP_STOP;
+            if (i == TASK_NET && tasks[i].paused) net_offline();
             klog("sched", op == TASK_OP_STOP ? "stop" : "start", tasks[i].name);
             return 0;
         }
     }
     return -EINVAL_;
+}
+
+static const char *bt_state(enum bt_arch_state state)
+{
+    switch (state) {
+    case BT_ARCH_UNAVAILABLE: return "unavailable";
+    case BT_ARCH_WAIT: return "waiting";
+    case BT_ARCH_BUSY: return "connecting";
+    case BT_ARCH_CONNECTED: return "connected";
+    case BT_ARCH_STOPPING: return "disconnecting";
+    case BT_ARCH_PAUSED: return "paused";
+    case BT_ARCH_UNKNOWN: return "link state unknown";
+    }
+    return "unavailable";
+}
+
+static int bt_service(struct proc *p, unsigned op, uint32_t out_va, unsigned cap)
+{
+    if (op > BT_OP_RESUME)
+        return -EINVAL_;
+    /* Observation is useful over the bridge, but remote clients must not
+     * pause or reset the very link that carries their replies. */
+    if (op != BT_OP_STATUS && p->tty != TTY_LOCAL)
+        return -EPERM_;
+    struct bt_menu_status s = channel_bt_status();
+    if (op == BT_OP_STATUS) {
+        char out[MSG];
+        if (s.arch == BT_ARCH_UNAVAILABLE)
+            strcpy(out, "BT unavailable");
+        else {
+            char reason[30], rx[28];
+            if (s.last_disconnect)
+                snprintf(reason, sizeof reason, "%u%s", (unsigned)s.last_disconnect,
+                         s.last_disconnect == 8 ? " (timeout)" : "");
+            else
+                strcpy(reason, "-");
+            if (s.arch == BT_ARCH_CONNECTED)
+                snprintf(rx, sizeof rx, "%u ms", (unsigned)s.rx_idle_ms);
+            else
+                strcpy(rx, "-");
+            snprintf(out, sizeof out, "BT %s\nAttempts %u\nDisconnect %s\nRX idle %s\nMax poll gap %u ms",
+                     bt_state(s.arch), (unsigned)s.attempts, reason, rx,
+                     (unsigned)s.max_poll_gap_ms);
+        }
+        return copy_reply(p, out, out_va, cap);
+    }
+    if (s.arch == BT_ARCH_UNAVAILABLE)
+        return -ENODEV_;
+
+    enum bt_menu_action action;
+    const char *event;
+    if (op == BT_OP_RECONNECT) {
+        action = BT_MENU_RECONNECT;
+        event = "reconnect";
+    } else if (op == BT_OP_PAUSE) {
+        action = BT_MENU_PAUSE;
+        event = "pause";
+    } else {
+        action = BT_MENU_CONNECT;
+        event = "resume";
+    }
+    if (!channel_bt_do(action, sys_timer_ms()))
+        return -EBUSY_;
+    klog("bt", event, "requested");
+    return 0;
 }
 
 static void block_current(void)
@@ -945,9 +1369,8 @@ static void block_current(void)
 static int wait_user(struct proc *p, int pid, uint32_t status_va)
 {
     struct proc *child = NULL;
-    for (unsigned i = 0; i < MAX_PROCS; ++i) {
-        struct proc *c = &procs[i];
-        if (c->state == PROC_UNUSED || c->ppid != p->pid)
+    for (struct proc *c = procs; c; c = c->next) {
+        if (c->ppid != p->pid)
             continue;
         if (pid > 0 && c->pid != pid)
             continue;
@@ -956,16 +1379,17 @@ static int wait_user(struct proc *p, int pid, uint32_t status_va)
     }
     if (!child)
         return -ECHILD_;
-    if (child->state != PROC_ZOMBIE)
+    if (child->state != PROC_ZOMBIE) {
+        p->waiting_pid = child->pid;
         return -EAGAIN_;
+    }
     if (status_va) {
         int status = child->exit_status;
         if (copy_to_user(p, status_va, &status, 4))
             return -EFAULT_;
     }
     int cpid = child->pid;
-    page_free(child->kstack);
-    memset(child, 0, sizeof *child);
+    proc_reap(child);
     return cpid;
 }
 
@@ -1046,14 +1470,18 @@ static void handle_syscall(struct trapframe *tf)
         char path[PROC_PATH];
         int rc = copy_string_from_user(current, tf->r[0], path, sizeof path);
         if (!rc)
-            rc = spawn_elf_path(current->cwd, path, 2, current->tty, current->pid, current);
+            rc = prepare_args(base_name(path), tf->r[1], tf->r[2]);
+        if (!rc)
+            rc = spawn_elf_path(current->cwd, path, 2, current->tty, current->pid, current, &startup);
         tf->r[0] = (uint32_t)rc;
         break;
     }
     case SYS_WAIT: {
+        current->waiting_pid = 0;
         int rc = wait_user(current, (int)tf->r[0], tf->r[1]);
         if (rc == -EAGAIN_) {
             block_current();
+            capture_waiting_child(current);
             return;
         }
         tf->r[0] = (uint32_t)rc;
@@ -1062,6 +1490,8 @@ static void handle_syscall(struct trapframe *tf)
     case SYS_EXEC: {
         char path[PROC_PATH];
         int rc = copy_string_from_user(current, tf->r[0], path, sizeof path);
+        if (!rc)
+            rc = prepare_args(base_name(path), tf->r[1], tf->r[2]);
         if (!rc) {
             rc = exec_elf_path(current, path);
             if (!rc)
@@ -1180,6 +1610,9 @@ static void handle_syscall(struct trapframe *tf)
         tf->r[0] = (uint32_t)rc;
         break;
     }
+    case SYS_TMP_SD:
+        tf->r[0]=(uint32_t)tmp_mount_sd();
+        break;
     case SYS_LIGHT: {
         unsigned n = tf->r[0];
         int rc = 0;
@@ -1200,8 +1633,18 @@ static void handle_syscall(struct trapframe *tf)
         tf->r[0] = (uint32_t)rc;
         break;
     }
-    case SYS_NET:
-        tf->r[0] = (uint32_t)net_service(current, tf->r[0], tf->r[1], tf->r[2], tf->r[3]);
+    case SYS_NET: {
+        int rc = net_service(current, tf->r[0], tf->r[1], tf->r[2], tf->r[3]);
+        if (tf->r[0] == NET_OP_WAIT && rc == -EAGAIN_) {
+            block_current();
+            return;
+        }
+        current->waiting_ticket[0] = 0;
+        tf->r[0] = (uint32_t)rc;
+        break;
+    }
+    case SYS_BT:
+        tf->r[0] = (uint32_t)bt_service(current, tf->r[0], tf->r[1], tf->r[2]);
         break;
     case SYS_SHUTDOWN:
         if (copy_busy())
@@ -1223,7 +1666,7 @@ static void handle_syscall(struct trapframe *tf)
     }
     case SYS_CPU: {
         char out[MSG];
-        if ((unsigned)current->tty > 1)
+        if (!find_tty(current->tty))
             tf->r[0] = (uint32_t)-EINVAL_;
         else {
             cpu_report(current->tty, out);
@@ -1243,7 +1686,11 @@ static void handle_syscall(struct trapframe *tf)
     }
     case SYS_PROCS: {
         char out[MSG];
-        proc_list_text(out, sizeof out);
+        if (tf->r[2]) {
+            proc_list_page(out, sizeof out, tf->r[2] - 1);
+        } else {
+            proc_list_text(out, sizeof out);
+        }
         tf->r[0] = (uint32_t)copy_reply(current, out, tf->r[0], tf->r[1]);
         break;
     }
@@ -1251,6 +1698,51 @@ static void handle_syscall(struct trapframe *tf)
         char out[MSG];
         copy_status(out);
         tf->r[0] = (uint32_t)copy_reply(current, out, tf->r[0], tf->r[1]);
+        break;
+    }
+    case SYS_RAM: {
+        unsigned used, total;
+        if (!ram_usage_bytes(&used, &total)) {
+            tf->r[0] = (uint32_t)-ENODATA_;
+        } else {
+            char out[64];
+            unsigned avail = (total - used) / 1024;
+            snprintf(out, sizeof out, "ram %u %u %u", total / 1024, total / 1024 - avail, avail);
+            tf->r[0] = (uint32_t)copy_reply(current, out, tf->r[0], tf->r[1]);
+        }
+        break;
+    }
+    case SYS_SWAP: {
+        unsigned op = tf->r[0];
+        int rc;
+        if (op == SWAP_OP_RAM) rc = swap_enable_ram(tf->r[2]);
+        else if (op == SWAP_OP_SD) {
+            char path[PROC_PATH];
+            rc = copy_string_from_user(current, tf->r[1], path, sizeof path);
+            if (!rc) rc = swap_enable_sd(path, tf->r[2]);
+        } else if (op == SWAP_OP_OFF) rc = proc_swapoff();
+        else if (op == SWAP_OP_STATUS) {
+            unsigned v[5];
+            char out[80];
+            swap_stats(v);
+            snprintf(out, sizeof out, "swap %u %u %u %u %u", v[0], v[1], v[2], v[3], v[4]);
+            rc = copy_reply(current, out, tf->r[1], tf->r[2]);
+        } else if (op == SWAP_OP_SHOW) {
+            unsigned v[5];
+            char out[MSG];
+            swap_stats(v);
+            unsigned n = 0;
+            out[0] = 0;
+            if (v[2])
+                n = (unsigned)snprintf(out, sizeof out, "RAM %u/%u KiB", v[1], v[2]);
+            const char *path = swap_sd_path();
+            if (path)
+                snprintf(out + n, sizeof out - n, "%s%s %u/%u KiB",
+                         n ? "\n" : "", path, v[3], v[4]);
+            if (!out[0]) strcpy(out, "No active swap");
+            rc = copy_reply(current, out, tf->r[1], tf->r[2]);
+        } else rc = -EINVAL_;
+        tf->r[0] = (uint32_t)rc;
         break;
     }
     case SYS_FSLOG:
@@ -1272,6 +1764,7 @@ static int resume_proc(struct proc *p)
     if (p->blocked) {
         p->blocked = 0;
         if (caught) {
+            p->waiting_ticket[0] = 0;
             p->tf->r[0] = (uint32_t)-EINTR_;
             deliver_signals(p);
             return p->state == PROC_RUNNING;
@@ -1301,8 +1794,17 @@ struct trapframe *trap_dispatch(struct trapframe *tf)
         if (arch_timer_ack()) {
             ++proc_ticks;
             ++current->cpu_ticks;
-            if (current->state == PROC_RUNNING && (tf->cpsr & 0x1fu) == 0x10u)
-                current->state = PROC_READY;
+            if (current->state == PROC_RUNNING && (tf->cpsr & 0x1fu) == 0x10u &&
+                (platform != VITA_BOARD || cpu_now() - slice_started >= 3u)) {
+                struct proc *p = current;
+                p->state = PROC_READY;
+                capture_sliced_child(p);
+                /* Give due board tasks a turn even when every slice has
+                 * runnable user work. Never execute these tasks in IRQ mode. */
+                switch_current(NULL);
+                mmu_switch_user(0);
+                arch_sched_leave();
+            }
         }
         break;
     case TRAP_DABT:
@@ -1315,6 +1817,21 @@ struct trapframe *trap_dispatch(struct trapframe *tf)
                                          : "und");
             switch_current(NULL);
             arch_sched_leave();
+        }
+        if (tf->kind != TRAP_UND && swap_is_enabled()) {
+            uint32_t va = (tf->kind == TRAP_PABT ? tf->pc : tf->far) & ~(uint32_t)(PAGE_SIZE - 1u);
+            /* ARM926 small-page translation faults have status 7. A real
+             * permission/alignment/external abort still takes SIGSEGV. */
+            if ((tf->fsr & 15u) == 7u) {
+                for (unsigned i = 0; i < current->n_pages; ++i) {
+                    if (current->user_vas[i] == va && (current->user_pages[i] & SWAPPED)) {
+                        int rc = page_in(current, i, 1);
+                        if (!rc) return tf;
+                        klog("swap", "page-in", errno_text(rc));
+                        break;
+                    }
+                }
+            }
         }
         current->sig_pending |= 1u << (tf->kind == TRAP_UND ? SIGILL : SIGSEGV);
         break;
@@ -1335,7 +1852,7 @@ struct trapframe *trap_dispatch(struct trapframe *tf)
     }
 }
 
-__attribute__((noinline, used)) void proc_run(void)
+static void proc_dispatch(void)
 {
     for (;;) {
         struct proc *next = pick_next();
@@ -1350,16 +1867,28 @@ __attribute__((noinline, used)) void proc_run(void)
         if (resume_proc(current))
             break;
     }
+    slice_started = cpu_now();
     arch_sched_enter(current->tf);
+}
+
+__attribute__((noinline, used)) void proc_run(void)
+{
+    proc_dispatch();
+}
+
+static void proc_run_tty(int tty)
+{
+    dispatch_tty = tty;
+    proc_dispatch();
+    dispatch_tty = -1;
 }
 
 /* ---------------- Console TTY queues and USR shell ---------------- */
 
 void tty_console_input(int tty, const char *line)
 {
-    if (tty < 0 || tty > 1 || !line)
-        return;
-    struct ttybuf *buf = &ttys[tty];
+    struct ttybuf *buf = find_tty(tty);
+    if (!buf || !line) return;
     for (const char *p = line;; ++p) {
         char c = *p;
         if (!c)
@@ -1377,9 +1906,8 @@ void tty_console_input(int tty, const char *line)
 
 int tty_console_read(int tty, void *buf, uint32_t len)
 {
-    if (tty < 0 || tty > 1)
-        return tty < 0 ? 0 : -EBADF_;
-    struct ttybuf *t = &ttys[tty];
+    struct ttybuf *t = find_tty(tty);
+    if (!t) return tty < 0 ? 0 : -EBADF_;
     if (!t->in_count)
         return -EAGAIN_;
     if (!len)
@@ -1407,20 +1935,57 @@ int tty_console_write(int tty, const void *buf, uint32_t len)
         }
         return (int)len;
     }
-    if (tty > 1)
-        return -EBADF_;
-    struct ttybuf *t = &ttys[tty];
-    for (uint32_t i = 0; i < len && t->out_len + 1 < TTY_OUT_CAP; ++i)
-        t->out[t->out_len++] = src[i];
-    t->out[t->out_len] = 0;
+    struct ttybuf *t = find_tty(tty);
+    if (!t) return -EBADF_;
+    int job = t->job_live && current &&
+              (current->pid == t->job_pid || current->pid == t->job_parent);
+    char *dst = job ? t->job_out : t->out;
+    unsigned *n = job ? &t->job_len : &t->out_len;
+    unsigned cap = job ? sizeof t->job_out : sizeof t->out;
+    for (uint32_t i = 0; i < len && *n + 1 < cap; ++i)
+        dst[(*n)++] = src[i];
+    dst[*n] = 0;
     return (int)len;
+}
+
+static void progress_foreground(struct ttybuf *t)
+{
+    if (!t->job_live) return;
+    struct proc *p = proc_by_pid(t->job_pid);
+    if (p && p->state == PROC_READY) {
+        proc_run_tty(p->tty);
+        p = proc_by_pid(t->job_pid);
+    }
+    if (!p || p->state == PROC_ZOMBIE) {
+        t->job_live = 0;
+        if (!t->job_len && t->job_status >= 128)
+            strcpy(t->job_out, "ECANCELED");
+    }
+}
+
+void tty_foreground(int tty, const char *id, int interrupt, char *reply)
+{
+    strcpy(reply, "ENOENT");
+    struct ttybuf *t = find_tty(tty);
+    if (!t || !id) return;
+    if (!*t->job || strcmp(t->job, id)) return;
+    if (interrupt && t->job_live)
+        proc_kill(t->job_pid, SIGINT);
+    progress_foreground(t);
+    if (t->job_live) {
+        const struct proc *p = proc_by_pid(t->job_pid);
+        net_foreground_status(t->job_pid, p && p->waiting_ticket[0] ? p->waiting_ticket : id, reply);
+    }
+    else {
+        strcpy(reply, TTY_JOB_DONE);
+        strcat(reply, t->job_out);
+    }
 }
 
 static struct proc *find_shell(int tty)
 {
-    for (unsigned i = 0; i < MAX_PROCS; ++i) {
-        struct proc *p = &procs[i];
-        if (p->state != PROC_UNUSED && p->state != PROC_ZOMBIE && p->is_shell &&
+    for (struct proc *p = procs; p; p = p->next) {
+        if (p->state != PROC_ZOMBIE && p->is_shell &&
             p->tty == tty)
             return p;
     }
@@ -1429,12 +1994,10 @@ static struct proc *find_shell(int tty)
 
 static void reap_shell_zombies(void)
 {
-    for (unsigned i = 0; i < MAX_PROCS; ++i) {
-        struct proc *p = &procs[i];
-        if (p->is_shell && p->state == PROC_ZOMBIE) {
-            page_free(p->kstack);
-            memset(p, 0, sizeof *p);
-        }
+    for (struct proc *p = procs; p;) {
+        struct proc *next = p->next;
+        if (p->is_shell && p->state == PROC_ZOMBIE) proc_reap(p);
+        p = next;
     }
 }
 
@@ -1443,21 +2006,97 @@ static int spawn_shell(int tty)
     if (!sh_elf_len)
         return -ENOENT_;
     reap_shell_zombies();
-    struct elf_reader src = {.mem = sh_elf, .mem_len = sh_elf_len};
-    int rc = elf_load(&src, 2, &load_tmp);
+    int rc = load_elf_path("/", "/bin/sh", 2);
     if (rc)
         return rc;
-    return spawn_image(&load_tmp, 2, tty, 0, "sh", 1, NULL);
+    return spawn_image(&load_tmp, tty, 0, "sh", 1, NULL, NULL);
+}
+
+/* Only called in the outer cooperative loop, never from a trap or an IRQ.
+ * No child can escape its terminal: fork/spawn/exec preserve the tty. */
+void tty_session_close(int tty)
+{
+    struct tab **link = &tabs;
+    while (*link && (*link)->tty < tty) link = &(*link)->next;
+    if (!*link || (*link)->tty != tty) return;
+    struct tab *tab = *link;
+    /* Terminating a parent may reap children, so restart the walk. */
+    for (;;) {
+        struct proc *p = procs;
+        while (p && p->tty != tty) p = p->next;
+        if (!p) break;
+        proc_terminate(p, 128 + SIGTERM);
+        proc_reap(p);
+    }
+    *link = tab->next;
+    free(tab);
+}
+
+void tty_sessions_reset(void)
+{
+    while (tabs) tty_session_close(tabs->tty);
+}
+
+int tty_session_open(void)
+{
+    /* Preserve enough user pages to run a normal command after saturation. */
+    enum { COMMAND_RESERVE = 8 };
+    if (page_free_count() <= COMMAND_RESERVE) return -ENOMEM_;
+    struct tab **link = &tabs;
+    int tty = TTY_FIRST_TAB;
+    while (*link && (*link)->tty == tty) {
+        if (tty == INT_MAX) return -ENOSPC_;
+        ++tty;
+        link = &(*link)->next;
+    }
+    struct tab *tab = malloc(sizeof *tab);
+    if (!tab) return -ENOMEM_;
+    memset(tab, 0, sizeof *tab);
+    int pid = spawn_shell(tty);
+    if (pid < 0) {
+        free(tab);
+        return pid;
+    }
+    if (page_free_count() < COMMAND_RESERVE) {
+        struct proc *p = proc_by_pid(pid);
+        proc_terminate(p, 128 + SIGTERM);
+        proc_reap(p);
+        free(tab);
+        return -ENOMEM_;
+    }
+    tab->tty = tty;
+    tab->buf.session = (unsigned)pid;
+    tab->next = *link;
+    *link = tab;
+    return pid;
+}
+
+int tty_session_lookup(unsigned id)
+{
+    for (struct tab *tab = tabs; id && tab; tab = tab->next)
+        if (tab->buf.session == id) return tab->tty;
+    return -1;
 }
 
 __attribute__((noinline, used)) void shell_service(int tty, const char *input, char *reply)
 {
-    if (tty < 0 || tty > 1) {
+    struct ttybuf *t = find_tty(tty);
+    if (!t) {
         strcpy(reply, "EINVAL");
+        return;
+    }
+    progress_foreground(t);
+    if (t->job_live) {
+        strcpy(reply, "EBUSY: foreground");
         return;
     }
     struct proc *sh = find_shell(tty);
     if (!sh) {
+        if (tty >= TTY_FIRST_TAB) {
+            /* An exited private shell is never implicitly resurrected. */
+            strcpy(reply, "ENOTCONN: terminal closed");
+            return;
+        }
         int pid = spawn_shell(tty);
         if (pid < 0) {
             klog("proc", "shell", "failed");
@@ -1465,11 +2104,15 @@ __attribute__((noinline, used)) void shell_service(int tty, const char *input, c
             return;
         }
     }
-    struct ttybuf *t = &ttys[tty];
     t->out_len = 0;
     t->out[0] = 0;
     tty_console_input(tty, input);
-    proc_run();
+    proc_run_tty(tty);
+    if (t->job_live) {
+        strcpy(reply, TTY_JOB_PREFIX);
+        strcat(reply, t->job);
+        return;
+    }
     unsigned n = t->out_len;
     if (n >= MSG)
         n = MSG - 1;
@@ -1537,14 +2180,7 @@ int proc_info_text(int kind, char *out, unsigned cap)
         break;
     }
     case INFO_NET:
-        snprintf(tmp, sizeof tmp, "%s %s\nauth rx %u tx %u\nrequest %s",
-                 platform == VITA_BOARD    ? "L2CAP"
-                 : platform == UNICORN_ARM ? "Unicorn bridge"
-                                           : "host wire",
-                 online ? "connected" : "offline", auth_rx, auth_tx,
-                 tasks[TASK_NET].paused ? "paused"
-                 : *fetch               ? "pending"
-                                        : "idle");
+        net_info(tmp);
         break;
     case INFO_KMSG:
         log_read("", tmp);
@@ -1560,21 +2196,47 @@ int proc_info_text(int kind, char *out, unsigned cap)
     return (int)n;
 }
 
+static int proc_line(char *out, unsigned cap, const struct proc *p)
+{
+    char pts[15];
+    const char *tty = p->tty == TTY_LOCAL ? "tty1" : p->tty == TTY_REMOTE ? "remote" : "-";
+    if (p->tty >= TTY_FIRST_TAB) {
+        snprintf(pts, sizeof pts, "pts%u", (unsigned)p->tty - TTY_REMOTE);
+        tty = pts;
+    }
+    return snprintf(out, cap, "\n%d %d %s %s %u %s", p->pid, p->ppid,
+                    proc_state_name(p->state), tty, p->cpu_ticks, p->name);
+}
+
+#define PROC_HEADER "PID PPID STATE TTY TICKS NAME"
+
 __attribute__((noinline, used)) void proc_list_text(char *out, unsigned cap)
 {
-    if (!out || !cap)
-        return;
-    int n = snprintf(out, cap, "PID PPID STATE TTY TICKS NAME");
-    for (unsigned i = 0; i < MAX_PROCS && n > 0 && (unsigned)n < cap; ++i) {
-        struct proc *p = &procs[i];
-        if (p->state == PROC_UNUSED)
-            continue;
-        const char *tty = p->tty == 0 ? "tty1" : p->tty == 1 ? "remote" : "-";
-        n += snprintf(out + n, cap - (unsigned)n, "\n%d %d %s %s %u %s", p->pid, p->ppid,
-                      proc_state_name(p->state), tty, p->cpu_ticks, p->name);
+    if (!out || !cap) return;
+    int n = snprintf(out, cap, PROC_HEADER);
+    for (struct proc *p = procs; p && n > 0 && (unsigned)n < cap; p = p->next) {
+        n += proc_line(out + n, cap - (unsigned)n, p);
         if (n < 0 || (unsigned)n >= cap) {
             out[cap - 1] = 0;
             return;
         }
+    }
+}
+
+static void proc_list_page(char *out, unsigned cap, unsigned offset)
+{
+    const unsigned trailer = sizeof "\n[offset 4294967295]";
+    unsigned used = (unsigned)snprintf(out, cap, PROC_HEADER);
+    unsigned n = 0;
+    for (struct proc *p = procs; p; p = p->next, ++n) {
+        if (n < offset) continue;
+        char row[72];
+        unsigned size = (unsigned)proc_line(row, sizeof row, p);
+        if (size >= sizeof row || used + size + (p->next ? trailer : 1) > cap) {
+            if (used < cap) snprintf(out + used, cap - used, "\n[offset %u]", n);
+            return;
+        }
+        memcpy(out + used, row, size + 1);
+        used += size;
     }
 }

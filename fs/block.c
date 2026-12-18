@@ -1,19 +1,169 @@
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include "pios.h"
 #ifdef __arm__
 #include "drivers/mmc/sd_ro.h"
 #endif
 #include "pios/storage.h"
+#include "pios/bin.h"
+#include "pios/fd.h"
+#include "pios/layout.h"
+#include "pios/proc.h"
+#include "pios/swap.h"
 #include "vendor/fatfs/diskio.h"
 
-enum { RAM_SECTORS = 256, NV_SECTORS = 154 };
+enum {
+    RAM_SECTORS = 256, NV_SECTORS = 154, SECT_BYTES = 512,
+    RAM_FAT = 1, RAM_ROOT = 2, RAM_ROOT_SECTORS = 8,
+    RAM_DATA = RAM_ROOT + RAM_ROOT_SECTORS, PAGE_SECTORS = PAGE_SIZE / SECT_BYTES,
+    RAM_BLOCKS = RAM_SECTORS / PAGE_SECTORS
+};
 static FATFS volumes[FF_VOLUMES];
 static unsigned capacity[FF_VOLUMES];
-static BYTE tmp[RAM_SECTORS][512], changes[NV_SECTORS][512], dirty[NV_SECTORS];
+static BYTE *ram_blocks[RAM_BLOCKS];
+/* /internal is a volatile, sparse COW view of the read-only stock NV.
+ * Do not reserve a second copy of that volume before any writes. */
+static BYTE *nv_overlay[(NV_SECTORS+PAGE_SECTORS-1)/PAGE_SECTORS];
+static BYTE nv_dirty[(NV_SECTORS+7)/8];
 static int sd_failed, counted_sd;
+static int tmp_sd_guard;
+static DIR tmp_container, tmp_session;
+static char tmp_native[24];
 static unsigned scan_entry, scan_free;
 static BYTE scan_buf[512];
+static BYTE swap_fat[2][512];
+
+static LBA_t verified_fat[2];
+
+enum { FAT_MATCH, FAT_MISMATCH, FAT_READ_ERROR };
+
+static int sd_volume_busy(unsigned drive);
+static int guards_sd(void) { return tmp_sd_guard || swap_sd_pinned(); }
+static const char *guard_owner(void) { return tmp_sd_guard ? "/tmp" : "swap"; }
+
+static void sd_error(const char *operation, unsigned lba);
+
+static DRESULT read_sd_raw(LBA_t sector, BYTE *out)
+{
+    if (sd_failed || sector >= capacity[SD])
+        return RES_NOTRDY;
+    if (media_read(sector,out)) {
+        sd_error("read",sector);
+        sd_failed=1;
+        return RES_ERROR;
+    }
+    return RES_OK;
+}
+
+/* Verify metadata through the driver, not disk_read (which calls us).
+ * A mismatched FAT sector cannot guide allocation or permit data writes.
+ * This is an on-access guard, not a scan or repair of the whole card. */
+static int compare_fat_sector(const FATFS *fs, LBA_t sector, BYTE *primary)
+{
+    if (read_sd_raw(sector,primary) != RES_OK)
+        return FAT_READ_ERROR;
+    if (fs->n_fats == 1)
+        return FAT_MATCH;
+    if (read_sd_raw(sector+fs->fsize,swap_fat[1]) != RES_OK)
+        return FAT_READ_ERROR;
+    return memcmp(primary,swap_fat[1],512) ? FAT_MISMATCH : FAT_MATCH;
+}
+
+static int primary_fat(const FATFS *fs, LBA_t sector)
+{
+    return fs->n_fats == 2 && sector >= fs->fatbase && sector-fs->fatbase < fs->fsize;
+}
+
+static DRESULT read_fat_checked(const FATFS *fs, LBA_t sector, BYTE *primary)
+{
+    int result=compare_fat_sector(fs,sector,primary);
+    if (result == FAT_MATCH) {
+        if (verified_fat[0] != sector) {
+            verified_fat[1]=verified_fat[0];
+            verified_fat[0]=sector;
+        }
+        return RES_OK;
+    }
+    klog(guard_owner(),"SD guard",
+         result == FAT_MISMATCH ? "FAT copies differ; I/O blocked" : "FAT read failed; I/O blocked");
+    sd_failed=1;
+    return RES_ERROR;
+}
+
+/* Card I/O is exclusive to PiOS. Reuse the last verified sectors for
+ * consecutive data writes; explicitly forget their identity when FatFs
+ * updates either copy. No check runs for ordinary I/O with SD swap off. */
+static DRESULT check_data_fat(const FATFS *fs, LBA_t sector)
+{
+    if (fs->n_fats != 2 || sector < fs->database || !fs->csize)
+        return RES_OK;
+    DWORD cluster=(sector-fs->database)/fs->csize+2;
+    if (cluster >= fs->n_fatent)
+        return RES_PARERR;
+    DWORD off=fs->fs_type == FS_FAT32 ? cluster*4
+              : fs->fs_type == FS_FAT16 ? cluster*2 : cluster+cluster/2;
+    LBA_t first=off/512;
+    LBA_t last=first+(fs->fs_type == FS_FAT12 && off%512 == 511);
+    if (last >= fs->fsize) return RES_PARERR;
+    for (LBA_t i=first; i<=last; ++i) {
+        LBA_t fat=fs->fatbase+i;
+        if (fat != verified_fat[0] && fat != verified_fat[1] &&
+            read_fat_checked(fs,fat,swap_fat[0]) != RES_OK)
+            return RES_ERROR;
+    }
+    return RES_OK;
+}
+
+static int sd_health(const char *origin)
+{
+    static DIR root;
+    fs_init();
+    FATFS *fs=&volumes[SD];
+    if (fs->wflag) {
+        klog(origin,"SD guard","pending FAT changes; close open files");
+        return -EBUSY_;
+    }
+    FRESULT rc = f_opendir(&root, "1:/");
+    if (rc) {
+        klog(origin, "SD mount", fs_error(rc));
+        return fs_errno(rc);
+    }
+    rc = f_closedir(&root);
+    if (rc) {
+        klog(origin, "SD mount", fs_error(rc));
+        return fs_errno(rc);
+    }
+    if (fs->pdrv != SD || fs->fs_type < FS_FAT12 || fs->fs_type > FS_FAT32 ||
+        (fs->n_fats != 1 && fs->n_fats != 2) || !fs->fsize ||
+        fs->fatbase >= capacity[SD] || fs->fsize > (capacity[SD]-fs->fatbase)/fs->n_fats ||
+        fs->database < fs->fatbase+fs->fsize*fs->n_fats || fs->database >= capacity[SD] ||
+        !fs->csize || fs->n_fatent < 3 ||
+        fs->n_fatent-2 > (capacity[SD]-fs->database)/fs->csize) {
+        klog(origin, "SD guard", "invalid FAT geometry");
+        return -EIO_;
+    }
+    int compare = compare_fat_sector(fs,fs->fatbase,swap_fat[0]);
+    if (compare != FAT_MATCH) {
+        klog(origin, "SD guard",
+             compare == FAT_MISMATCH ? "FAT copies differ at first sector" : "FAT read failed");
+        return -EIO_;
+    }
+    unsigned flags = fs->fs_type == FS_FAT16 ? swap_fat[0][3] >> 6
+                     : fs->fs_type == FS_FAT32 ? (swap_fat[0][7] >> 2) & 3 : 3;
+    if (flags != 3) {
+        klog(origin, "SD guard",
+             !(flags & 2) ? "FAT dirty; check card offline" : "FAT I/O flag; check card offline");
+        return -EIO_;
+    }
+    /* Do not let FatFs reuse an unchecked FAT window left by ordinary I/O. */
+    fs->winsect=(LBA_t)-1;
+    verified_fat[0]=fs->fatbase;
+    verified_fat[1]=(LBA_t)-1;
+    return 0;
+}
+
+int sd_swap_health(void) { return sd_health("swap"); }
 
 static void sd_error(const char *operation, unsigned lba)
 {
@@ -32,13 +182,16 @@ static void sd_error(const char *operation, unsigned lba)
     klog("sd", operation, detail);
 }
 
-/* This BPB is exclusively for the volatile 128 KiB /tmp disk.
- * There is no formatter for a card or for the phone's flash. */
-void fs_init(void)
+/* Only the virtual RAM drive uses this BPB. Unwritten RAM sectors do not
+ * take up pages. Never format the physical card or NOR. */
+static void ram_default(BYTE *b, LBA_t sector)
 {
-    if (capacity[RAM])
+    memset(b,0,SECT_BYTES);
+    if (sector == RAM_FAT) {
+        b[0]=0xf8; b[1]=b[2]=0xff;
         return;
-    BYTE *b = tmp[0];
+    }
+    if (sector != 0) return;
     memcpy(b,
            "\xeb\x3c\x90"
            "PiOS    ",
@@ -57,8 +210,79 @@ void fs_init(void)
     memcpy(b + 43, "NO NAME    FAT12   ", 19);
     b[510] = 0x55;
     b[511] = 0xaa;
-    tmp[1][0] = 0xf8;
-    tmp[1][1] = tmp[1][2] = 0xff;
+}
+
+static void ram_release(unsigned index)
+{
+    BYTE *block=ram_blocks[index];
+    if (!block) return;
+#ifdef __arm__
+    page_free((uintptr_t)block);
+#else
+    free(block);
+#endif
+    ram_blocks[index]=NULL;
+}
+
+__attribute__((noinline,used)) unsigned ramdisk_bytes(void)
+{
+    unsigned bytes=0;
+    for (unsigned i=0;i<RAM_BLOCKS;++i)
+        if (ram_blocks[i]) bytes+=PAGE_SIZE;
+    return bytes;
+}
+
+static void ram_read(LBA_t sector, BYTE *out)
+{
+    const BYTE *block=ram_blocks[sector/PAGE_SECTORS];
+    if (block) memcpy(out,block+(sector%PAGE_SECTORS)*SECT_BYTES,SECT_BYTES);
+    else ram_default(out,sector);
+}
+
+static void ram_release_free_data(const BYTE *fat)
+{
+    /* Keep the two blocks containing root/volume metadata. For blocks
+     * wholly in the data area, a FAT12 update makes all-zero entries free. */
+    for (unsigned i=(RAM_DATA+PAGE_SECTORS-1)/PAGE_SECTORS;i<RAM_BLOCKS;++i) {
+        if (!ram_blocks[i]) continue;
+        unsigned j;
+        for (j=0;j<PAGE_SECTORS;++j) {
+            unsigned cluster=i*PAGE_SECTORS+j-RAM_DATA+2;
+            unsigned off=cluster+cluster/2;
+            unsigned entry=fat[off]|((unsigned)fat[off+1]<<8);
+            if (cluster&1 ? entry>>4 : entry&0xfffu) break;
+        }
+        if (j == PAGE_SECTORS) ram_release(i);
+    }
+}
+
+static DRESULT ram_write(LBA_t sector, const BYTE *in)
+{
+    unsigned i=sector/PAGE_SECTORS;
+    BYTE *block=ram_blocks[i];
+    if (!block) {
+#ifdef __arm__
+        block=(BYTE *)page_alloc();
+#else
+        block=calloc(1,PAGE_SIZE);
+#endif
+        if (!block) return RES_ERROR;
+        if (!i) {
+            ram_default(block,0);
+            ram_default(block+SECT_BYTES,RAM_FAT);
+        }
+        ram_blocks[i]=block;
+    }
+    BYTE *dst=block+(sector%PAGE_SECTORS)*SECT_BYTES;
+    memcpy(dst,in,SECT_BYTES);
+    if (sector == RAM_FAT) ram_release_free_data(dst);
+    return RES_OK;
+}
+
+void fs_init(void)
+{
+    if (capacity[RAM])
+        return;
     capacity[RAM] = RAM_SECTORS;
     for (unsigned i = 0; i < FF_VOLUMES; i++) {
         char id[] = "0:";
@@ -94,21 +318,46 @@ static int valid(BYTE d, LBA_t sector, UINT count)
            count <= capacity[d] - sector;
 }
 
+static int nv_is_dirty(unsigned sector)
+{
+    return (nv_dirty[sector/8] >> (sector%8)) & 1u;
+}
+
+static BYTE *nv_overlay_sector(unsigned sector)
+{
+    return nv_overlay[sector/PAGE_SECTORS] + (sector%PAGE_SECTORS)*SECT_BYTES;
+}
+
+static DRESULT nv_overlay_write(unsigned sector, const BYTE *buf)
+{
+    unsigned index=sector/PAGE_SECTORS;
+    if (!nv_overlay[index]) {
+#ifdef __arm__
+        nv_overlay[index]=(BYTE *)page_alloc();
+#else
+        nv_overlay[index]=calloc(1,PAGE_SIZE);
+#endif
+        if (!nv_overlay[index]) return RES_ERROR;
+    }
+    memcpy(nv_overlay_sector(sector),buf,SECT_BYTES);
+    nv_dirty[sector/8] |= (BYTE)(1u << (sector%8));
+    return RES_OK;
+}
+
 DRESULT disk_read(BYTE d, BYTE *buf, LBA_t sector, UINT count)
 {
     if (!valid(d, sector, count))
         return RES_PARERR;
     for (; count; count--, sector++, buf += 512) {
         if (d == RAM)
-            memcpy(buf, tmp[sector], 512);
+            ram_read(sector,buf);
         else if (d == SD) {
-            if (media_read(sector, buf)) {
-                sd_error("read", sector);
-                sd_failed = 1;
-                return RES_ERROR;
-            }
-        } else if (d == INTERNAL && dirty[sector])
-            memcpy(buf, changes[sector], 512);
+            FATFS *fs=&volumes[SD];
+            DRESULT rc=guards_sd() && primary_fat(fs,sector)
+                        ? read_fat_checked(fs,sector,buf) : read_sd_raw(sector,buf);
+            if (rc != RES_OK) return rc;
+        } else if (d == INTERNAL && nv_is_dirty(sector))
+            memcpy(buf, nv_overlay_sector(sector), SECT_BYTES);
         else if (nv_read(sector, buf)) {
             char detail[40];
             sprintf(detail, "missing/conflict lba=%u", (unsigned)sector);
@@ -126,19 +375,36 @@ DRESULT disk_write(BYTE d, const BYTE *buf, LBA_t sector, UINT count)
     if (!valid(d, sector, count))
         return RES_PARERR;
     for (; count; count--, sector++, buf += 512) {
-        if (d == RAM)
-            memcpy(tmp[sector], buf, 512);
-        else if (d == SD) {
+        if (d == RAM) {
+            DRESULT rc=ram_write(sector,buf);
+            if (rc != RES_OK) return rc;
+        } else if (d == SD) {
             // A mutation during the initial count invalidates partial results.
             scan_entry = 0;
+            FATFS *fs = &volumes[SD];
+            if (guards_sd() && fs->n_fats == 2) {
+                DRESULT rc=RES_OK;
+                if (primary_fat(fs,sector))
+                    rc=read_fat_checked(fs,sector,swap_fat[0]);
+                else
+                    rc=check_data_fat(fs,sector);
+                if (rc != RES_OK) return rc;
+                LBA_t write_fat=primary_fat(fs,sector) ? sector :
+                                sector >= fs->fsize && primary_fat(fs,sector-fs->fsize)
+                                ? sector-fs->fsize : (LBA_t)-1;
+                if (write_fat != (LBA_t)-1) {
+                    for (unsigned j=0;j<2;++j)
+                        if (verified_fat[j] == write_fat) verified_fat[j]=(LBA_t)-1;
+                }
+            }
             if (media_write(sector, buf)) {
                 sd_error("write", sector);
                 sd_failed = 1;
                 return RES_ERROR;
             }
         } else if (d == INTERNAL) {
-            memcpy(changes[sector], buf, 512);
-            dirty[sector] = 1;
+            DRESULT rc=nv_overlay_write(sector,buf);
+            if (rc != RES_OK) return rc;
         } else
             return RES_WRPRT;
     }
@@ -155,7 +421,7 @@ DRESULT disk_ioctl(BYTE d, BYTE cmd, void *arg)
 
 int eject_sd(void)
 {
-    if (copy_busy())
+    if (copy_busy() || guards_sd() || sd_volume_busy(SD))
         return -1;
     f_mount(NULL, "1:", 0);
     int rc = media_close();
@@ -166,15 +432,164 @@ int eject_sd(void)
     return rc;
 }
 
+static const char tmp_container_path[]="1:/PIOS-TMP";
+static const char tmp_owner_path[]="1:/PIOS-TMP/OWNER.PIO";
+static const char tmp_owner[]="PiOS temporary volume v1\r\n";
+
+const char *tmp_sd_path(void) { return tmp_native[0] ? tmp_native : NULL; }
+
+static int sd_volume_busy(unsigned drive)
+{
+#ifdef __arm__
+    return fd_volume_busy(drive);
+#else
+    (void)drive;
+    return 0;
+#endif
+}
+
+static int ram_has_files(void)
+{
+    if (!ramdisk_bytes()) return 0;
+    DIR dir;
+    FRESULT fr=f_opendir(&dir,"0:/");
+    if (fr) return fs_errno(fr);
+    FILINFO entry;
+    fr=f_readdir(&dir,&entry);
+    FRESULT end=f_closedir(&dir);
+    if (fr || end) return fs_errno(fr ? fr : end);
+    return entry.fname[0] != 0;
+}
+
+static int tmp_check_owner(int creating)
+{
+    static FIL file;
+    FRESULT fr=f_open(&file,tmp_owner_path,creating ? FA_WRITE|FA_CREATE_NEW : FA_READ);
+    if (fr) return !creating && fr == FR_NO_FILE ? -EEXIST_ : fs_errno(fr);
+    UINT n=0;
+    int err=0;
+    if (creating) {
+        fr=f_write(&file,tmp_owner,sizeof tmp_owner-1,&n);
+        if (!fr && n != sizeof tmp_owner-1) err=-ENOSPC_;
+    } else if (f_size(&file) == sizeof tmp_owner-1) {
+        char text[sizeof tmp_owner-1];
+        fr=f_read(&file,text,sizeof text,&n);
+        if (!fr && (n != sizeof text || memcmp(text,tmp_owner,sizeof text))) err=-EEXIST_;
+    } else {
+        err=-EEXIST_;
+    }
+    FRESULT close=f_close(&file);
+    return fr || close ? fs_errno(fr ? fr : close) : err;
+}
+
+static unsigned tmp_index(const char *name)
+{
+    if (strlen(name) != 8 || (name[0] != 'T' && name[0] != 't')) return 0;
+    unsigned n=0;
+    for (unsigned i=1;i<8;++i) {
+        unsigned c=(unsigned char)name[i];
+        if (c >= 'a' && c <= 'f') c-=('a'-'A');
+        if (c >= '0' && c <= '9') c-='0';
+        else if (c >= 'A' && c <= 'F') c-='A'-10;
+        else return 0;
+        n=(n<<4)|c;
+    }
+    return n+1;
+}
+
+/* The automatic call is made before userspace runs. Later mounts are
+ * explicit, and refuse to hide a populated or referenced RAM disk. */
+__attribute__((noinline,used)) int tmp_mount_sd(void)
+{
+    if (tmp_native[0]) return sd_failed ? -EIO_ : 0;
+    if (copy_busy() || sd_volume_busy(RAM)) return -EBUSY_;
+    int err=ram_has_files();
+    if (err) return err > 0 ? -EBUSY_ : err;
+    err=sd_health("/tmp");
+    if (err) return err;
+    tmp_sd_guard=1;
+
+    FILINFO info;
+    FRESULT fr=f_stat(tmp_container_path,&info);
+    int creating=fr == FR_NO_FILE;
+    if (creating) {
+        fr=f_mkdir(tmp_container_path);
+        if (fr == FR_DENIED) { err=-ENOSPC_; goto fail; }
+    } else if (!fr && (!(info.fattrib & AM_DIR) || strcmp(info.fname,"PIOS-TMP") ||
+                       info.altname[0])) {
+        /* Accept our short name only, never a different long name that
+         * happens to have this short-name alias. */
+        err=-EEXIST_;
+        goto fail;
+    }
+    if (fr) { err=fs_errno(fr); goto fail; }
+    err=tmp_check_owner(creating);
+    if (err) goto fail;
+    fr=f_opendir(&tmp_container,tmp_container_path);
+    if (fr) { err=fs_errno(fr); goto fail; }
+
+    unsigned next=0, seen=0;
+    do {
+        fr=f_readdir(&tmp_container,&info);
+        if (fr || !info.fname[0]) break;
+        unsigned a=tmp_index(info.fname), b=tmp_index(info.altname);
+        if (a>next) next=a;
+        if (b>next) next=b;
+        if (++seen >= 1024) { err=-ENOSPC_; goto fail_open; }
+    } while (1);
+    if (fr) { err=fs_errno(fr); goto fail_open; }
+    if (next > 0xfffffffu) { err=-ENOSPC_; goto fail_open; }
+
+    char path[sizeof tmp_native];
+    sprintf(path,"%s/T%07X",tmp_container_path,next);
+    fr=f_mkdir(path);
+    if (fr) { err=fr == FR_DENIED ? -ENOSPC_ : fs_errno(fr); goto fail_open; }
+    fr=f_opendir(&tmp_session,path);
+    if (fr) { err=fs_errno(fr); goto fail_open; }
+    strcpy(tmp_native,path);
+    f_mount(NULL,"0:",0);
+    for (unsigned i=0;i<RAM_BLOCKS;++i) ram_release(i);
+    f_mount(&volumes[RAM],"0:",0);
+    klog("/tmp","SD",path+2);
+    return 0;
+
+fail_open:
+    (void)f_closedir(&tmp_container);
+fail:
+    tmp_sd_guard=0;
+    klog("/tmp","SD mount",err == -EEXIST_ ? "PIOS-TMP is not ours" : errno_text(err));
+    return err;
+}
+
+int tmp_umount(void)
+{
+    if (!tmp_native[0]) return 0;
+    if (copy_busy() || sd_volume_busy(SD)) return -EBUSY_;
+    if (bin_tmp_detach()) return -EBUSY_;
+    (void)f_closedir(&tmp_session);
+    (void)f_closedir(&tmp_container);
+    tmp_native[0]=0;
+    tmp_sd_guard=0;
+    klog("/tmp","mount","RAM fallback");
+    return 0;
+}
+
 void mount_status(char *out)
 {
     static const char *const kinds[] = {"unmounted", "FAT12", "FAT16", "FAT32"};
     static const char *const paths[] = {"/tmp", "/sd", "/internal", "/stock"};
-    const char *source[] = {"RAM", platform == VITA_BOARD ? "card" : "image", "RAM overlay",
+    const char *source[] = {"sparse RAM", platform == VITA_BOARD ? "card" : "image", "RAM overlay",
                             platform == VITA_BOARD ? "NV ro" : "backup ro"};
     *out = 0;
     for (unsigned i = 0; i < FF_VOLUMES; i++) {
         unsigned type = volumes[i].fs_type;
+        if (i == RAM && tmp_native[0]) {
+            unsigned sd_type=volumes[SD].fs_type;
+            sprintf(out+strlen(out),"/tmp %s (/sd%s)",
+                    sd_failed ? "I/O fault" : sd_type < 4 ? kinds[sd_type] : "unsupported",
+                    tmp_native+2);
+            continue;
+        }
         const char *state = i == SD && sd_failed ? "I/O fault"
                             : type < 4           ? kinds[type]
                                                  : "unsupported";
@@ -246,6 +661,7 @@ void disk_report(char *out, unsigned mode)
     strcpy(out, mode == 2 ? "NAME SIZE MOUNT" :
                 mode == 1 ? "FS Size Used Free" : "FS Total Used Free (512B)");
     for (unsigned d = 0; d < FF_VOLUMES; ++d) {
+        if (mode != 2 && d == RAM && tmp_native[0]) continue; /* same capacity as /sd */
         char id[] = "0:";
         id[0] += d;
         char *row = out + strlen(out);
@@ -258,7 +674,8 @@ void disk_report(char *out, unsigned mode)
             else
                 strcpy(size, "-");
             const char *state = d == SD && sd_failed ? "EIO" :
-                !capacity[d] ? "ENODEV" : volumes[d].fs_type ? paths[d] : "-";
+                !capacity[d] ? "ENODEV" : d == SD && tmp_native[0] ? "/sd,/tmp"
+                : volumes[d].fs_type ? paths[d] : "-";
             sprintf(row, "\n%s %s %s", names[d], size, state);
             continue;
         }

@@ -6,7 +6,8 @@
 #include "drivers/bluetooth/mailbox.h"
 #include "net/bluetooth/bt_inquiry.h"
 
-enum { LOCAL_CID = 0x40, PSM = 0x1003, QUEUE = 8 };
+enum { LOCAL_CID = 0x40, PSM = 0x1003, QUEUE = 8,
+       TX_GAP_MS = 15, PAGE_RETRY_MS = 2000, DROP_WAIT_MS = 4000 };
 enum state { OFF, WAIT, PAGING, OPENING, CONFIG, ONLINE, CLOSING,
              PAUSED, BT_DROP_SEND, BT_DROP_WAIT, BT_DROP_UNKNOWN };
 static struct {
@@ -23,7 +24,8 @@ static struct {
     unsigned head, count, sent;
     uint32_t monitor_rx, monitor_tx, monitor_at;
     uint8_t monitor_recent, safe_wait, scan_after_pause, control_blocked;
-    uint32_t menu_revision;
+    uint8_t have_handle, page_now, reconnect_after_drop, rx_seen, last_disconnect;
+    uint32_t menu_revision, attempts, last_poll, max_poll_gap;
 } link;
 static struct inquiry discover;
 static struct {
@@ -54,6 +56,7 @@ static void transition(enum state next)
 {
     if (next == ONLINE)
         link.last_rx = sys_timer_ms();
+    link.rx_seen = 0;
     if (next != CLOSING)
         link.peer_closed = 0;
     link.state = next;
@@ -63,20 +66,47 @@ static void transition(enum state next)
     tagged_tx.handed=0;
 }
 
+static void clear_acl(void)
+{
+    link.count = link.head = link.configured = 0;
+    link.handle = link.remote = 0;
+    link.have_handle = 0;
+}
+
 static void wait_arch(int known_idle)
 {
+    if (known_idle)
+        clear_acl();
     link.safe_wait = known_idle;
+    link.page_now = 0;
     transition(WAIT);
 }
 
 static void manual_paused(uint32_t now)
 {
-    link.count = link.head = link.configured = 0;
-    link.handle = link.remote = 0;
+    clear_acl();
     transition(PAUSED);
     if (link.scan_after_pause && !link.control_blocked)
         discover.since = now; /* Start the deadline only after ACL is gone. */
     link.scan_after_pause = 0;
+}
+
+static void start_drop(int reconnect)
+{
+    link.count = link.head = 0; /* Do not send queued data on a closing link. */
+    link.reconnect_after_drop = reconnect;
+    transition(BT_DROP_SEND);
+}
+
+static void finish_drop(uint32_t now)
+{
+    if (link.reconnect_after_drop) {
+        link.reconnect_after_drop = 0;
+        wait_arch(1);
+        link.page_now = 1;
+    } else {
+        manual_paused(now);
+    }
 }
 
 struct bt_menu_status channel_bt_status(void)
@@ -84,6 +114,9 @@ struct bt_menu_status channel_bt_status(void)
     struct bt_menu_status s = {
         .busca=discover.result, .found=discover.count, .capped=discover.capped,
         .hci_status=discover.error, .revision=link.menu_revision + discover.revision,
+        .last_disconnect=link.last_disconnect, .attempts=link.attempts,
+        .rx_idle_ms=link.state == ONLINE && link.rx_seen ? sys_timer_ms() - link.last_rx : 0,
+        .max_poll_gap_ms=link.max_poll_gap,
     };
     switch (link.state) {
     case OFF:           s.arch = BT_ARCH_UNAVAILABLE; break;
@@ -101,6 +134,9 @@ struct bt_menu_status channel_bt_status(void)
     s.may_scan = s.may_pause || s.may_connect;
     s.may_cancel = link.scan_after_pause || discover.phase == INQ_SEND ||
                    discover.phase == INQ_RUNNING;
+    s.may_reconnect = !link.control_blocked && (link.state == ONLINE ||
+                      link.state == WAIT || s.may_connect ||
+                      (link.state == BT_DROP_UNKNOWN && link.have_handle));
     return s;
 }
 
@@ -123,6 +159,20 @@ int channel_bt_do(enum bt_menu_action action, uint32_t now)
     }
     if (link.control_blocked)
         return 0;
+    if (action == BT_MENU_RECONNECT && s.may_reconnect) {
+        if (link.state == ONLINE || link.state == BT_DROP_UNKNOWN ||
+            (link.state == WAIT && !link.safe_wait && link.have_handle)) {
+            start_drop(1);
+        } else {
+            if (link.state == PAUSED)
+                wait_arch(1);
+            /* If paging timed out without a handle, keep the ordinary retry
+             * delay. There is no confirmed ACL to disconnect. */
+            if (link.safe_wait)
+                link.page_now = 1;
+        }
+        return 1;
+    }
     if (action == BT_MENU_CONNECT && s.may_connect) {
         wait_arch(1); /* Reuses the Arch address copied at boot. */
         return 1;
@@ -138,8 +188,7 @@ int channel_bt_do(enum bt_menu_action action, uint32_t now)
         if (link.state == WAIT) {
             manual_paused(now);
         } else {
-            link.head = link.count = 0; /* No more service packets. */
-            transition(BT_DROP_SEND);
+            start_drop(0);
         }
         return 1;
     }
@@ -153,12 +202,13 @@ void channel_bt_guard(int blocked, uint32_t now)
         (void)channel_bt_do(BT_MENU_CANCEL, now);
 }
 
-static void manual_drop_unknown(void)
+static void drop_unknown(void)
 {
     if (link.scan_after_pause) {
         link.scan_after_pause = 0;
         inquiry_finish(&discover, BT_BUSCA_REJECTED, 0);
     }
+    klog("bt", "disconnect", "unconfirmed");
     transition(BT_DROP_UNKNOWN);
 }
 
@@ -234,11 +284,16 @@ enum channel_tx_state channel_tx_status(const struct channel_tx_ticket *ticket, 
     return CHANNEL_TX_LOST;
 }
 
-static void close_link(void)
+static void send_disconnect(void)
 {
     uint8_t command[] = {1,6,4,3,0,0,0x13};
     put16(command+4, link.handle);
     transmit(command, sizeof command);
+}
+
+static void close_link(void)
+{
+    send_disconnect();
     link.count = 0;
     transition(CLOSING);
 }
@@ -303,6 +358,8 @@ static void acl(const uint8_t *p, unsigned n)
     n -= 9;
     if (cid == LOCAL_CID && channel_ready() && n && n <= LINK_MTU) {
         ++link.monitor_rx;
+        link.last_rx = sys_timer_ms();
+        link.rx_seen = 1;
         channel_request(p,n);
     }
     if (cid != 1)
@@ -323,16 +380,36 @@ static void event(const uint8_t *p)
         inquiry_event(&discover, p);
         return;
     }
-    if (link.state == BT_DROP_SEND || link.state == BT_DROP_WAIT ||
-        link.state == BT_DROP_UNKNOWN) {
-        if (p[1] == 5 && p[2] == 4 && !p[3] && get16(p+4) == link.handle) {
-            manual_paused(sys_timer_ms());
-        } else if (link.state == BT_DROP_WAIT && p[1] == 0x0f && p[2] == 4 &&
-                   p[3] && get16(p+5) == 0x0406) {
-            manual_drop_unknown();
-        }
+    int dropping = link.state == BT_DROP_SEND || link.state == BT_DROP_WAIT ||
+                   link.state == BT_DROP_UNKNOWN;
+    if (link.have_handle && p[1] == 5 && p[2] == 4 && !p[3] &&
+        get16(p+4) == link.handle) {
+        char reason[16];
+        link.last_disconnect = p[6];
+        sprintf(reason, "reason=%u", (unsigned)p[6]);
+        klog("bt", "disconnect", reason);
+        if (dropping)
+            finish_drop(sys_timer_ms());
+        else
+            wait_arch(1);
         return;
     }
+    if (link.have_handle && p[1] == 0x0f && p[2] == 4 &&
+        p[3] && get16(p+5) == 0x0406) {
+        /* Unknown Connection Identifier confirms that the target is gone.
+         * Success in Command Status only means Disconnect was accepted. */
+        if (p[3] == 0x02) {
+            if (link.state == BT_DROP_WAIT || link.state == BT_DROP_UNKNOWN)
+                finish_drop(sys_timer_ms());
+            else if (link.state == CLOSING && !link.peer_closed)
+                wait_arch(1);
+            return;
+        }
+        if (link.state == BT_DROP_WAIT)
+            drop_unknown();
+    }
+    if (dropping)
+        return;
     if ((link.state == PAGING || (link.state == WAIT && !link.safe_wait)) &&
         p[1] == 3 && p[2] == 11 && !memcmp(p+6, link.peer, 6)) {
         if (p[3]) {
@@ -342,18 +419,11 @@ static void event(const uint8_t *p)
             return;
         }
         link.handle = get16(p+4) & 0xfff;
-        link.configured = link.count = 0;
+        link.have_handle = 1;
+        link.configured = link.count = link.head = 0;
         uint8_t open[] = {2,1,4,0,PSM & 255,PSM >> 8,LOCAL_CID,0};
         queue_data(1, open, sizeof open);
         transition(OPENING);
-    } else if ((link.state == OPENING || link.state == CONFIG ||
-                link.state == ONLINE || link.state == CLOSING) &&
-               p[1] == 5 && p[2] == 4 && !p[3] && get16(p+4) == link.handle) {
-        char reason[16];
-        sprintf(reason, "reason=%u", (unsigned)p[6]);
-        klog("bt", "disconnect", reason);
-        link.count = 0;
-        wait_arch(1);
     } else if (link.state == PAGING && p[1] == 15 && p[2] == 4 && p[3] &&
                get16(p+5) == 0x405) {
         wait_arch(0); /* A rejected command alone is not a link-state proof. */
@@ -397,20 +467,24 @@ void channel_poll(void)
 {
     if (link.state == OFF)
         return;
+    uint32_t poll_started = sys_timer_ms();
+    uint32_t gap = poll_started - link.last_poll;
+    if (link_polls && gap > link.max_poll_gap)
+        link.max_poll_gap = gap;
+    link.last_poll = poll_started;
     if (link_polls != UINT32_MAX)
         ++link_polls;
     uint32_t previous_rx = link.monitor_rx;
     receive();
     unsigned now = sys_timer_ms();
     if (link.monitor_rx != previous_rx) {
-        link.last_rx = now;
         link.monitor_at = now;
         link.monitor_recent = 1;
     }
     if (!channel_ready() || now - link.monitor_at >= 1500)
         link.monitor_recent = 0;
     unsigned age = now - link.since;
-    int tx_slot = now - link.sent >= 15;
+    int tx_slot = now - link.sent >= TX_GAP_MS;
     if (link.state == PAUSED) {
         static const uint8_t scan[] = {1,1,4,5,0x33,0x8b,0x9e,6,0};
         static const uint8_t cancel[] = {1,2,4,0};
@@ -422,14 +496,12 @@ void channel_poll(void)
         return;
     }
     if (link.state == BT_DROP_SEND && tx_slot) {
-        uint8_t command[] = {1,6,4,3,0,0,0x13};
-        put16(command + 4, link.handle);
-        transmit(command, sizeof command);
+        send_disconnect();
         transition(BT_DROP_WAIT);
         return;
     }
-    if ((link.state == BT_DROP_SEND || link.state == BT_DROP_WAIT) && age >= 4000) {
-        manual_drop_unknown();
+    if ((link.state == BT_DROP_SEND || link.state == BT_DROP_WAIT) && age >= DROP_WAIT_MS) {
+        drop_unknown();
         return;
     }
     // The authenticated bridge normally polls every second. Let slow GETs
@@ -444,18 +516,23 @@ void channel_poll(void)
         close_link();
         return;
     }
-    if (link.state == WAIT && !link.control_blocked && age >= 2000) {
+    if (link.state == WAIT && !link.control_blocked && tx_slot &&
+        (link.page_now || age >= PAGE_RETRY_MS)) {
         uint8_t create[] = {1,5,4,13,0,0,0,0,0,0,0x18,0xcc,1,0,0,0,1};
         memcpy(create+4, link.peer, 6);
         transmit(create, sizeof create);
+        link.page_now = 0;
+        if (link.attempts != UINT32_MAX)
+            ++link.attempts;
         transition(PAGING);
     } else if (link.state == PAGING && age > 15000) {
         wait_arch(0);
     } else if ((link.state == OPENING || link.state == CONFIG) && age > 10000) {
         close_link();
     } else if (link.state == CLOSING && age > 2000) {
-        wait_arch(0);
-    } else if (link.count && now - link.sent >= 15) {
+        /* Retry once against the known ACL before considering it unknown. */
+        start_drop(1);
+    } else if (link.count && tx_slot) {
         const uint8_t *p = link.out[link.head].bytes;
         transmit(p, link.out[link.head].size);
         if (channel_ready() && get16(p+7) == link.remote) {

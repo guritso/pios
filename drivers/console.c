@@ -1,5 +1,7 @@
+#include <stdio.h>
 #include <string.h>
 #include "pios.h"
+#include "pios/net.h"
 #include "pios/storage.h"
 #include "pios/keys.h"
 #include "drivers/video/lcd.h"
@@ -15,9 +17,13 @@ static unsigned next_cmd, count, depth;
 static char past[SCROLLBACK][COLS + 1];
 static unsigned next_row, saved_rows, offset, filled;
 static int reading, red_pressed;
-static char live[LINE], snapshot[ROWS][COLS + 1];
+static char live_ticket[NET_TICKET + 1], live[LINE], snapshot[ROWS][COLS + 1];
 static unsigned last_refresh;
-static int overlay;
+enum { OVERLAY_NONE, OVERLAY_TEXT, OVERLAY_TOP };
+static int overlay, repeat_ping;
+static unsigned view_offset, view_rows;
+static char overlay_text[MSG], live_progress[64];
+static uint8_t text_start[MSG], text_len[MSG];
 static unsigned used, cursor, draft_cursor, last_key, when, edited_at;
 static int editing, ctrl, held;
 static unsigned pressed_at, repeated_at;
@@ -120,10 +126,26 @@ void refresh(void)
             : online                  ? "PiOS   BT connected"
                                       : "PiOS   BT offline",
             0x67fa);
-    for (int i = 0; i < ROWS; i++)
-        line_at(left, 4 + (i + 1) * CELL_H, overlay ? snapshot[i] : visible_row(i), 0xffff);
+    for (int i = 0; i < ROWS; i++) {
+        const char *row = overlay ? snapshot[i] : visible_row(i);
+        uint16_t color = 0xffff;
+        if (overlay == OVERLAY_TOP) {
+            if (!strncmp(row, "top ", 4) || !strncmp(row, "  PID", 5) ||
+                !strcmp(row, "SYSTEM TASKS"))
+                color = 0x67fa;
+            else if (!strncmp(row, "CPU ", 4) || !strncmp(row, "RAM ", 4) || !strncmp(row, "VRAM ", 5) ||
+                     !strncmp(row, "Swap ", 5))
+                color = 0x4fc0;
+        }
+        line_at(left, 4 + (i + 1) * CELL_H, row, color);
+    }
     if (*live) {
-        line_at(left, prompt, ctrl ? "Ctrl + 2: exit" : "Ctrl+C or red: exit", 0x4fc0);
+        char status[COLS + 1];
+        if (ctrl) strcpy(status, "Ctrl + 2: exit");
+        else if (overlay && view_rows > ROWS)
+            snprintf(status, sizeof status, "^v %u/%u  RED: exit", view_offset + 1, view_rows);
+        else strcpy(status, "Ctrl+C or red: exit");
+        line_at(left, prompt, status, 0x4fc0);
         present();
         return;
     }
@@ -241,47 +263,127 @@ static void clear_line(void)
 static void stop_live(void)
 {
     if (*live) {
-        if (!overlay && fetch_owner == TTY_LOCAL && !strncmp(fetch, "ping:", 5))
-            mute_local_ping = 1;
+        if (*live_ticket) {
+            char reply[MSG];
+            tty_foreground(TTY_LOCAL, live_ticket, 1, reply);
+            live_ticket[0] = 0;
+        }
         live[0] = 0;
-        overlay = 0;
+        overlay = repeat_ping = 0;
+        view_offset = view_rows = 0;
         output("^C");
     }
     clear_line();
 }
 
-static void show_overlay(const char *text)
+static void redraw_overlay(void)
 {
-    memset(snapshot, 0, sizeof snapshot);
-    for (int i = 0; *text && i < ROWS; ++i) {
-        int col = 0;
-        while (*text && *text != '\n' && col < COLS)
-            snapshot[i][col++] = *text++;
-        if (*text == '\n')
-            ++text;
+    if (overlay == OVERLAY_TOP) {
+        view_rows = proc_top_page(&view_offset, &snapshot[0][0], ROWS, sizeof snapshot[0]);
+    } else {
+        if (view_offset > (view_rows > ROWS ? view_rows - ROWS : 0))
+            view_offset = view_rows > ROWS ? view_rows - ROWS : 0;
+        memset(snapshot, 0, sizeof snapshot);
+        for (unsigned i = 0; i < ROWS && view_offset + i < view_rows; ++i) {
+            unsigned idx = view_offset + i;
+            memcpy(snapshot[i], overlay_text + text_start[idx], text_len[idx]);
+        }
     }
     dirty = 1;
 }
 
+static void show_overlay(const char *text)
+{
+    snprintf(overlay_text, sizeof overlay_text, "%s", text);
+    view_rows = 0;
+    for (unsigned i = 0; overlay_text[i];) {
+        unsigned start = i;
+        while (overlay_text[i] && overlay_text[i] != '\n' && i - start < COLS) ++i;
+        text_start[view_rows] = (uint8_t)start;
+        text_len[view_rows++] = (uint8_t)(i - start);
+        if (overlay_text[i] == '\n') ++i;
+    }
+    overlay = OVERLAY_TEXT;
+    redraw_overlay();
+}
+
+static void scroll_overlay(int up)
+{
+    if (up && view_offset) --view_offset;
+    else if (!up && view_offset + ROWS < view_rows) ++view_offset;
+    else return;
+    redraw_overlay();
+}
+
+static void start_top(void)
+{
+    strcpy(live, "top");
+    overlay = OVERLAY_TOP;
+    view_offset = 0;
+    last_refresh = uptime_ms;
+    proc_top_sample(1);
+    redraw_overlay();
+}
+
 static void live_tick(void)
 {
-    if (!*live || uptime_ms - last_refresh < 1000)
+    if (!*live) return;
+    if (overlay == OVERLAY_TOP) {
+        if (uptime_ms - last_refresh >= 1000) {
+            last_refresh = uptime_ms;
+            proc_top_sample(0);
+            redraw_overlay();
+        }
         return;
-    // One shared network request may be in flight. Let it finish before retrying.
-    if (!overlay && *fetch)
-        return;
+    }
     char reply[MSG];
+    if (*live_ticket) {
+        tty_foreground(TTY_LOCAL, live_ticket, 0, reply);
+        if (!strcmp(reply, TTY_JOB_PENDING))
+            return;
+        if (!strncmp(reply, TTY_JOB_PROGRESS, sizeof TTY_JOB_PROGRESS - 1)) {
+            const char *status = reply + sizeof TTY_JOB_PROGRESS - 1;
+            if (!overlay || strcmp(status, live_progress)) {
+                strncpy(live_progress, status, sizeof live_progress - 1);
+                live_progress[sizeof live_progress - 1] = 0;
+                overlay = 1;
+                show_overlay(live_progress);
+            }
+            return;
+        }
+        overlay = 0;
+        live_progress[0] = 0;
+        live_ticket[0] = 0;
+        const unsigned prefix = sizeof TTY_JOB_DONE - 1;
+        const char *result = !strncmp(reply, TTY_JOB_DONE, prefix) ? reply + prefix : reply;
+        if ((!strcmp(live, "top") && !strncmp(result, "top ", 4)) ||
+            ((!strcmp(live, "df") || !strcmp(live, "df -h")) && !strncmp(result, "SD scan ", 8))) {
+            overlay = 1;
+            show_overlay(result);
+            return;
+        }
+        output(result);
+        if (!repeat_ping) {
+            live[0] = 0;
+            dirty = 1;
+            return;
+        }
+    }
+    if (uptime_ms - last_refresh < 1000) return;
     last_refresh = uptime_ms;
     shell_submit(TTY_LOCAL, live, reply);
-    if (overlay && live[0]=='d' && strncmp(reply, "SD scan ", 8)) {
-        live[0] = 0;
-        overlay = 0;
-        output(reply);
-    } else if (overlay && (!strncmp(reply, "top ", 4) || !strncmp(reply, "SD scan ", 8)))
+    if ((!strcmp(live, "top") && !strncmp(reply, "top ", 4)) ||
+        ((!strcmp(live, "df") || !strcmp(live, "df -h")) && !strncmp(reply, "SD scan ", 8))) {
+        overlay = 1;
         show_overlay(reply);
-    else if (strcmp(reply, "queued: ping status")) {
-        stop_live();
+    }
+    else if (!strncmp(reply, TTY_JOB_PREFIX, sizeof TTY_JOB_PREFIX - 1))
+        strcpy(live_ticket, reply + sizeof TTY_JOB_PREFIX - 1);
+    else {
+        live[0] = 0;
+        overlay = repeat_ping = 0;
         output(reply);
+        dirty = 1;
     }
 }
 
@@ -380,9 +482,23 @@ void keyboard(void)
             stop_live();
             return;
         }
-        if (k != VITA_DIAL)
-            event = EVENT_END;
+        if (overlay && !ctrl && (k == VITA_UP || k == VITA_DOWN)) {
+            if (event == EVENT_KEYDOWN) {
+                held = k;
+                pressed_at = repeated_at = uptime_ms;
+                scroll_overlay(k == VITA_UP);
+                return;
+            }
+            if (event == EVENT_KEYUP && held == k) held = 0;
+        }
+        if (overlay && (held == VITA_UP || held == VITA_DOWN) &&
+            uptime_ms - pressed_at >= 400 && uptime_ms - repeated_at >= 90) {
+            repeated_at = uptime_ms;
+            scroll_overlay(held == VITA_UP);
+        }
+        if (k != VITA_DIAL) event = EVENT_END;
         live_tick();
+        if (held == VITA_UP || held == VITA_DOWN) return;
     }
     if ((held == VITA_OK || held == VITA_DIAL) && uptime_ms - pressed_at >= 600) {
         if (held == VITA_OK)
@@ -473,6 +589,14 @@ void keyboard(void)
                 return;
             remember();
             output(input);
+            if (!strcmp(input, "top")) {
+                start_top();
+                editing = 0;
+                cursor = used = 0;
+                input[0] = 0;
+                return;
+            }
+            view_offset = view_rows = 0;
             shell_submit(TTY_LOCAL, input, reply);
             if ((!strcmp(input, "top") && !strncmp(reply, "top ", 4)) ||
                 ((!strcmp(input, "df") || !strcmp(input,"df -h")) && !strncmp(reply,"SD scan ",8))) {
@@ -480,8 +604,9 @@ void keyboard(void)
                 last_refresh = uptime_ms;
                 overlay = 1;
                 show_overlay(reply);
-            } else if ((!strcmp(input, "ping") || !strncmp(input, "ping ", 5)) &&
-                       !strcmp(reply, "queued: ping status")) {
+            } else if (!strncmp(reply, TTY_JOB_PREFIX, sizeof TTY_JOB_PREFIX - 1)) {
+                repeat_ping = !strcmp(input, "ping") || !strncmp(input, "ping ", 5);
+                strcpy(live_ticket, reply + sizeof TTY_JOB_PREFIX - 1);
                 strcpy(live, input);
                 last_refresh = uptime_ms;
             } else if (!strcmp(reply, CLEAR_SCREEN))

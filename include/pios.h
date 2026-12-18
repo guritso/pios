@@ -9,14 +9,13 @@ struct task {
     int paused;
 };
 enum { TASK_BT, TASK_TTY, TASK_LCD, TASK_NET, TASK_REMOTE, TASK_COPY, TASK_COUNT };
-enum terminal { TTY_LOCAL, TTY_REMOTE };
-extern enum terminal fetch_owner;
+/* tty1 and the legacy pane are permanent; pts1..3 are scoped to host sockets. */
+enum terminal { TTY_LOCAL, TTY_REMOTE, TTY_FIRST_TAB };
 extern struct task tasks[TASK_COUNT];
 extern unsigned uptime_ms, light, heap_bytes;
-extern unsigned requested;
-extern int mute_local_ping;
 extern uintptr_t heap_base;
 void meminfo(char *);
+int ram_usage_bytes(unsigned *used, unsigned *total);
 int sync_wall(const char *);
 void klog(const char *, const char *, const char *);
 void log_read(const char *, char *);
@@ -25,8 +24,6 @@ enum platform { VITA_BOARD, UNICORN_ARM, NATIVE_SIM };
 extern volatile unsigned platform;
 extern unsigned auth_rx, auth_tx;
 extern int online, shutdown_pending;
-extern char fetch[64];
-extern char ping_result[2][MSG];
 #define CLEAR_SCREEN "\033[2J\033[H"
 void schedule(unsigned);
 void keyboard(void);

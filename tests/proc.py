@@ -319,7 +319,8 @@ class ProcTests(unittest.TestCase):
         self.irq_every = 40
         p1 = self.spawn(spinner, ent1)
         p2 = self.spawn(killer, ent2)
-        self.call("proc_run")
+        for _ in range(20):
+            self.call("proc_run")
         ticks = int.from_bytes(self.cpu.mem_read(self.addr["proc_ticks"], 4), "little")
         self.assertGreaterEqual(ticks, 1)
         self.assertEqual(self.stdout(), "killed")
@@ -400,7 +401,8 @@ class ProcTests(unittest.TestCase):
         self.call("proc_run")
         self.assertEqual(self.stdout(), "WC")
         self.assertEqual(self.wait(pid), 0)
-        self.assertEqual(self.call("page_free_count"), self.initial_free_pages)
+        self.assertEqual(self.call("page_free_count") + self.call("ramdisk_bytes") // 4096,
+                         self.initial_free_pages)
 
     def test_removed_shell_bridge_and_unknown_syscall(self):
         code, ent = compile_user(
@@ -472,7 +474,8 @@ class ProcTests(unittest.TestCase):
         self.call("proc_run")
         self.assertEqual(self.stdout(), "K")
         self.assertEqual(self.wait(pid), 0)
-        self.assertEqual(self.call("page_free_count"), self.initial_free_pages)
+        self.assertEqual(self.call("page_free_count") + self.call("ramdisk_bytes") // 4096,
+                         self.initial_free_pages)
 
     def test_pipe_blocking_and_inheritance(self):
         child_elf = compile_user_elf(
@@ -539,7 +542,8 @@ class ProcTests(unittest.TestCase):
         self.call("proc_run")
         self.assertEqual(self.stdout(), "PW")
         self.assertEqual(self.wait(pid), 0)
-        self.assertEqual(self.call("page_free_count"), self.initial_free_pages)
+        self.assertEqual(self.call("page_free_count") + self.call("ramdisk_bytes") // 4096,
+                         self.initial_free_pages)
 
     def test_exec_replaces_image(self):
         child_elf = compile_user_elf(
@@ -583,6 +587,51 @@ class ProcTests(unittest.TestCase):
         self.call("proc_run")
         self.assertEqual(self.stdout(), "BX")
         self.assertEqual(self.wait(pid), 44)
+        self.assertEqual(self.call("page_free_count") + self.call("ramdisk_bytes") // 4096,
+                         self.initial_free_pages)
+
+    def test_spawn_exec_argument_bounds(self):
+        code, ent = compile_user(
+            r"""
+            static int launch(unsigned syscall, const char *path, unsigned argc, const char **argv) {
+                return svc3(syscall, (uint32_t)(uintptr_t)path, argc, (uint32_t)(uintptr_t)argv);
+            }
+            void _start(void) {
+                const char *path = "/bin/echo";
+                const char *ok[] = {"echo", "one", "two words", 0};
+                const char *unterminated[] = {"echo", "non-null"};
+                const char *badptr[] = {"echo", (const char *)(uintptr_t)0x14000000, 0};
+                const char *nullarg[] = {0, 0};
+                char longarg[160];
+                for (unsigned i = 0; i < sizeof longarg; i++) longarg[i] = 'a';
+                const char *too_long[] = {"echo", longarg, 0};
+                const char *too_many_bytes[] = {"echo", longarg, longarg, longarg, longarg, 0};
+                for (unsigned op = 12; op <= 14; op += 2) {
+                    if (launch(op, path, 13, ok) != -7 ||
+                        launch(op, path, 1, unterminated) != -22 ||
+                        launch(op, path, 2, badptr) != -14 ||
+                        launch(op, path, 1, nullarg) != -14 ||
+                        launch(op, path, 1, (const char **)(uintptr_t)0x400001u) != -22 ||
+                        launch(op, path, 2, (const char **)(uintptr_t)0x4ffffcu) != -14 ||
+                        launch(op, path, 1, (const char **)(uintptr_t)0x14000000u) != -14 ||
+                        launch(op, path, 2, too_long) != -36) sys_exit(21);
+                }
+                longarg[159] = 0;
+                if (launch(12, path, 5, too_many_bytes) != -7) sys_exit(22);
+                int pid = launch(12, path, 3, ok);
+                int status = -1;
+                if (pid <= sys_getpid() || sys_wait(pid, &status) != pid || status) sys_exit(23);
+                ok[1] = "exec";
+                ok[2] = "same PID";
+                launch(14, path, 3, ok);
+                sys_exit(24);
+            }
+            """
+        )
+        pid = self.spawn(code, ent)
+        self.call("proc_run")
+        self.assertEqual(self.stdout(), "one two wordsexec same PID")
+        self.assertEqual(self.wait(pid), 0)
         self.assertEqual(self.call("page_free_count"), self.initial_free_pages)
 
     def test_blocked_syscall_signal_and_eintr(self):
@@ -639,7 +688,8 @@ class ProcTests(unittest.TestCase):
         self.call("proc_run")
         self.assertEqual(self.stdout(), "RSED")
         self.assertEqual(self.wait(pid), 0)
-        self.assertEqual(self.call("page_free_count"), self.initial_free_pages)
+        self.assertEqual(self.call("page_free_count") + self.call("ramdisk_bytes") // 4096,
+                         self.initial_free_pages)
 
     def test_sigkill_unblockable_preemption(self):
         victim, ent1 = compile_user(
@@ -664,7 +714,8 @@ class ProcTests(unittest.TestCase):
         self.irq_every = 40
         p1 = self.spawn(victim, ent1)
         p2 = self.spawn(killer, ent2)
-        self.call("proc_run")
+        for _ in range(20):
+            self.call("proc_run")
         self.assertEqual(self.stdout(), "rejkill")
         self.assertEqual(self.wait(p1), 128 + 9)
         self.assertEqual(self.wait(p2), 0)

@@ -1,11 +1,11 @@
 #include <stdio.h>
 #include <string.h>
 #include "pios.h"
+#include "pios/net.h"
+#include "pios/bin.h"
 #include "pios/storage.h"
-#ifdef __arm__
-#include "pios/proc.h"
-#endif
-
+#ifndef __arm__
+/* Portable simulator only. All commands on ARM enter /bin/sh in user mode. */
 __attribute__((noinline, used)) void shell(enum terminal tty, const char *input, char *out)
 {
     char cmd[LINE];
@@ -19,10 +19,28 @@ __attribute__((noinline, used)) void shell(enum terminal tty, const char *input,
     if (*arg)
         *arg++ = 0;
 #define IS(x) (!strcmp(cmd, x))
-    if (IS("help"))
-        strcpy(out, "tty clear dmesg ping [host] uname uptime free ps procs stop/start lcd|net "
-                    "ls cd pwd mkdir touch cat write cp mv rm rmdir mount umount jobs echo run "
-                    "light 1..100 net gsm get NAME shutdown df lsblk");
+    if (IS("help")) {
+        unsigned pos = 0;
+        out[0] = 0;
+        if (*arg) {
+            for (; *arg; arg++) {
+                if (*arg < '0' || *arg > '9' || pos > 1000) {
+                    strcpy(out, "EINVAL"); return;
+                }
+                pos = pos * 10 + (unsigned)(*arg - '0');
+            }
+        }
+        if (!pos) strcpy(out, "cd exit help run");
+        const char *name;
+        for (; (name = bin_name(pos)); pos++) {
+            if (strlen(out) + strlen(name) + 20 >= MSG) {
+                sprintf(out + strlen(out), "\n[offset %u]", pos);
+                break;
+            }
+            if (*out) strcat(out, " ");
+            strcat(out, name);
+        }
+    }
     else if (IS("df") || IS("lsblk")) {
         if (!*arg || (IS("df") && !strcmp(arg, "-h")))
             disk_report(out, IS("lsblk") ? 2 : !!*arg);
@@ -32,33 +50,30 @@ __attribute__((noinline, used)) void shell(enum terminal tty, const char *input,
         log_read("", out);
     else if (IS("clear"))
         strcpy(out, CLEAR_SCREEN);
-    else if (IS("ping")) {
-        if (!strcmp(arg, "status")) {
-            strcpy(out, ping_result[tty]);
-            return;
-        }
-        if (!online || tasks[TASK_NET].paused) {
-            strcpy(out, "ENETDOWN");
-            return;
-        }
-        if (*fetch) {
-            strcpy(out, "EBUSY");
-            return;
-        }
-        if (!*arg)
-            arg = "gateway";
-        if (*arg == '-' || strlen(arg) >= sizeof fetch - 5)
-            return;
-        for (const char *p = arg; *p; p++)
-            if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
-                  (*p >= '0' && *p <= '9') || *p == '.' || *p == '-'))
-                return;
-        strcpy(fetch, "ping:");
-        strcpy(fetch + 5, arg);
-        fetch_owner = tty;
-        requested = uptime_ms;
-        strcpy(ping_result[tty], "pending");
-        strcpy(out, "queued: ping status");
+    else if (IS("pkg")) {
+        char *name = strchr(arg, ' ');
+        if (name) *name++ = 0; else name = arg + strlen(arg);
+        unsigned op;
+        if (!strcmp(arg, "list")) op = NET_OP_PKG_LIST;
+        else if (!strcmp(arg, "install")) op = NET_OP_PKG_INSTALL;
+        else if (!strcmp(arg, "update")) op = NET_OP_PKG_UPDATE;
+        else if (!strcmp(arg, "status")) op = NET_OP_RESULT;
+        else if (!strcmp(arg, "cancel")) op = NET_OP_CANCEL;
+        else { strcpy(out, "pkg list|install NAME|update NAME|status ID|cancel ID"); return; }
+        int rc = net_call((int)tty + 1, tty == TTY_LOCAL, op, name, out);
+        if (rc) strcpy(out, errno_text(rc));
+    }
+    else if (IS("ping") || IS("get") || IS("gsm") || IS("net")) {
+        unsigned op;
+        if (IS("ping")) op = !strcmp(arg, "status") ? NET_OP_PING_STATUS : NET_OP_PING;
+        else if (IS("get")) op = NET_OP_GET;
+        else if (IS("gsm")) op = NET_OP_GSM;
+        else if (!*arg) op = NET_OP_INFO;
+        else if (!strncmp(arg, "result ", 7)) { op = NET_OP_RESULT; arg += 7; }
+        else if (!strncmp(arg, "cancel ", 7)) { op = NET_OP_CANCEL; arg += 7; }
+        else return;
+        int rc = net_call((int)tty + 1, tty == TTY_LOCAL, op, arg, out);
+        if (rc) strcpy(out, errno_text(rc));
     } else if (IS("tty"))
         strcpy(out, tty == TTY_LOCAL ? (platform == NATIVE_SIM ? "stdin" : "tty1") : "remote");
     else if (IS("uname") || (IS("cat") && !strcmp(arg, "/proc/version")))
@@ -77,16 +92,13 @@ __attribute__((noinline, used)) void shell(enum terminal tty, const char *input,
             sprintf(out + strlen(out), "\n%d %s %s %u", i + 1, tasks[i].name,
                     tasks[i].paused ? "stop" : "run", tasks[i].runs);
         }
-    } else if (IS("procs")) {
-#ifdef __arm__
-        proc_list_text(out, MSG);
-#else
+    } else if (IS("procs"))
         strcpy(out, "PID PPID STATE TTY TICKS NAME");
-#endif
-    } else if (IS("stop") || IS("start")) {
+    else if (IS("stop") || IS("start")) {
         for (int i = TASK_LCD; i <= TASK_NET; i++)
             if (!strcmp(tasks[i].name, arg)) {
                 tasks[i].paused = IS("stop");
+                if (i == TASK_NET && tasks[i].paused) net_offline();
                 klog("sched", cmd, tasks[i].name);
                 strcpy(out, "OK");
             }
@@ -113,42 +125,8 @@ __attribute__((noinline, used)) void shell(enum terminal tty, const char *input,
             return;
         brightness(light = n);
         strcpy(out, "OK");
-    } else if (IS("net") || (IS("cat") && !strcmp(arg, "/proc/net")))
-        sprintf(out, "%s %s\nauth rx %u tx %u\nrequest %s",
-                platform == VITA_BOARD    ? "L2CAP"
-                : platform == UNICORN_ARM ? "Unicorn bridge"
-                                          : "host wire",
-                online ? "connected" : "offline", auth_rx, auth_tx,
-                tasks[TASK_NET].paused ? "paused"
-                : *fetch               ? "pending"
-                                       : "idle");
-    else if (IS("get") || IS("gsm")) {
-        if (IS("gsm") && !*arg)
-            arg = "status";
-        if (!online || tasks[TASK_NET].paused) {
-            strcpy(out, "ENETDOWN");
-            return;
-        }
-        if (*fetch) {
-            strcpy(out, "EBUSY");
-            return;
-        }
-        if (!*arg || strlen(arg) >= sizeof fetch - 4)
-            return;
-        for (char *p = arg; *p; p++)
-            if ((*p < 'a' || *p > 'z') && (*p < '0' || *p > '9'))
-                return;
-        if (IS("gsm")) {
-            strcpy(fetch, "gsm-");
-            if (!strcmp(arg, "status"))
-                strcpy(fetch, "gsmstatus");
-            else
-                strcpy(fetch + 4, arg);
-        } else
-            strcpy(fetch, arg);
-        fetch_owner = tty;
-        requested = uptime_ms;
-        strcpy(out, "queued -> /tmp/http");
+    } else if (IS("cat") && !strcmp(arg, "/proc/net")) {
+        net_info(out);
     } else if (IS("shutdown")) {
         if (copy_busy()) {
             strcpy(out, "EBUSY");
@@ -162,12 +140,17 @@ __attribute__((noinline, used)) void shell(enum terminal tty, const char *input,
     }
 }
 
+#endif
+
 void shell_tab(char *line, char *choices)
 {
-    static const char *const names[] = {
-        "cpu", "df", "lsblk", "cat",  "cd",     "clear", "cp",     "dmesg", "echo",     "free",  "get",  "gsm",
-        "help", "jobs",   "light", "logs",   "ls",    "mkdir",    "mount", "mv",   "net",
-        "ping", "procs",  "ps",     "pwd",   "rm",     "rmdir", "run", "shutdown", "start", "stop", "touch",
-        "tty",  "umount", "uname", "uptime", "write", NULL};
+    static const char *const builtins[] = {"cd", "exit", "help", "run"};
+    const char *names[64];
+    unsigned n = 0;
+    for (unsigned i = 0; i < sizeof builtins / sizeof *builtins; i++)
+        names[n++] = builtins[i];
+    for (unsigned i = 0; n + 1 < sizeof names / sizeof *names && bin_name(i); i++)
+        names[n++] = bin_name(i);
+    names[n] = NULL;
     complete_local(line, choices, names);
 }

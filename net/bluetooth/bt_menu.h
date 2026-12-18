@@ -8,7 +8,7 @@ enum bt_busca_state { BT_BUSCA_NONE, BT_BUSCA_WAIT_LINK, BT_BUSCA_RUNNING, BT_BU
                       BT_BUSCA_DONE, BT_BUSCA_CANCELLED, BT_BUSCA_TIMEOUT,
                       BT_BUSCA_REJECTED, BT_BUSCA_UNKNOWN };
 enum bt_menu_action { BT_MENU_NONE, BT_MENU_PAUSE, BT_MENU_CONNECT,
-                      BT_MENU_SCAN, BT_MENU_CANCEL };
+                      BT_MENU_SCAN, BT_MENU_CANCEL, BT_MENU_RECONNECT };
 
 enum { BT_VIS_MAX = 8, BT_VIS_NAME = 19 };
 
@@ -18,6 +18,10 @@ struct bt_menu_status {
     uint32_t revision;
     uint8_t found, capped, hci_status;
     uint8_t may_pause, may_connect, may_scan, may_cancel;
+    uint8_t last_disconnect, may_reconnect;
+    /* Paging commands and maximum poll interval since boot. The RX age is
+     * zero while disconnected or before a service packet reaches this link. */
+    uint32_t attempts, rx_idle_ms, max_poll_gap_ms;
 };
 
 /* All control goes through the resident's H4 dispatcher, never the VUI. */

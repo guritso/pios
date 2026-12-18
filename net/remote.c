@@ -1,7 +1,9 @@
 #include <stdio.h>
+#include "pios/proc.h"
 #include <string.h>
 #include "crypto/monocypher.h"
 #include "pios.h"
+#include "pios/net.h"
 #include "pios/fd.h"
 #include "pios/storage.h"
 
@@ -20,11 +22,45 @@ __attribute__((noinline, used)) void remote_init(const uint8_t *secret)
     enabled = 1;
 }
 
+/* "@s" + eight hex digits + ":" routes an unchanged 111-byte shell line. */
+enum { RX_WINDOW = 4, ROUTE = 11, WIRE_LINE = LINE + ROUTE };
+
+#ifdef __arm__
+static void routed(const char *text, char *reply)
+{
+    unsigned id = 0;
+    if (strlen(text) < ROUTE + 1 || text[10] != ':') goto invalid;
+    for (unsigned i = 2; i < 10; i++) {
+        unsigned c = (unsigned char)text[i];
+        if (c >= '0' && c <= '9') c -= '0';
+        else if (c >= 'a' && c <= 'f') c -= 'a' - 10;
+        else goto invalid;
+        id = (id << 4) | c;
+    }
+    int tty = tty_session_lookup(id);
+    if (tty < 0) { strcpy(reply, "ENOTCONN: terminal closed"); return; }
+    text += ROUTE;
+    if (!strcmp(text, "@close")) {
+        tty_session_close(tty);
+        strcpy(reply, "OK");
+    } else if (!strncmp(text, "@wait ", 6) || !strncmp(text, "@intr ", 6)) {
+        tty_foreground(tty, text + 6, text[1] == 'i', reply);
+    } else if (*text == '@') {
+        goto invalid;
+    } else {
+        shell_service(tty, text, reply);
+    }
+    return;
+invalid:
+    strcpy(reply, "EINVAL");
+}
+#endif
+
 static unsigned remote(const uint8_t *in, unsigned n, uint8_t *out)
 {
     uint8_t nonce[24] = {0};
-    char text[LINE], reply[MSG];
-    if (!enabled || n <= 24 || n >= 24 + LINE)
+    char text[WIRE_LINE], reply[MSG];
+    if (!enabled || n <= 24 || n >= 24 + WIRE_LINE)
         return 0;
     uint64_t seq;
     memcpy(&seq, in, 8);
@@ -42,47 +78,60 @@ static unsigned remote(const uint8_t *in, unsigned n, uint8_t *out)
     auth_rx++;
     if (platform != VITA_BOARD)
         online = 1;
+    /* Binary package prefix: ACK flag, LE32 ticket, LE16 offset.
+     * The final fragment in each group acknowledges the contiguous prefix. */
+    if ((text[0] == 0 || text[0] == 1) && n >= 8 && n <= 87) {
+        uint32_t ticket;
+        uint16_t offset;
+        memcpy(&ticket, text + 1, sizeof ticket);
+        memcpy(&offset, text + 5, sizeof offset);
+        net_fragment(ticket, offset, (uint8_t *)text + 7, n - 7, reply);
+        if (!text[0]) return 0;
+        goto respond;
+    }
     for (unsigned i = 0; i < n; i++)
         if (text[i] < 32 || text[i] > 126)
             return 0;
     text[n] = 0;
-    if (!strncmp(text, "@time ", 6)) {
+    if (n >= LINE && strncmp(text, "@s", 2)) {
+        strcpy(reply, "EINVAL");
+#ifdef __arm__
+    } else if (!strcmp(text, "@features")) {
+        strcpy(reply, "pipeline-v1");
+    } else if (!strcmp(text, "@next")) {
+        net_next(reply);
+    } else if (!strcmp(text, "@window")) {
+        snprintf(reply, MSG, "%u", (unsigned)RX_WINDOW);
+    } else if (!strcmp(text, "@open")) {
+        int pid = tty_session_open();
+        if (pid > 0) snprintf(reply, MSG, "tty %08x", (unsigned)pid);
+        else strcpy(reply, errno_text(pid));
+    } else if (!strcmp(text, "@reset-ttys")) {
+        tty_sessions_reset();
+        strcpy(reply, "OK");
+    } else if (!strncmp(text, "@s", 2)) {
+        routed(text, reply);
+#endif
+    } else if (!strncmp(text, "@time ", 6)) {
         strcpy(reply, sync_wall(text + 6) ? "OK" : "EINVAL");
     } else if (!strcmp(text, "@poll")) {
-        strcpy(reply, tasks[TASK_NET].paused ? "" : fetch);
-    } else if (!strncmp(text, "@data ", 6) && *fetch && !tasks[TASK_NET].paused) {
-        if (!strncmp(fetch, "ping:", 5)) {
-            char *status = ping_result[fetch_owner];
-            if (!strcmp(fetch, "ping:gateway") && !strcmp(text + 6, "pong"))
-                sprintf(status, "gateway pong %u ms (incl. poll)", uptime_ms - requested);
-            else
-                strcpy(status, text + 6);
-            if (fetch_owner == TTY_LOCAL && !mute_local_ping)
-                output(status);
-            mute_local_ping = 0;
-            strcpy(reply, "OK");
-        } else {
-            int rc = vfs_write_absolute("/tmp/http", text + 6);
-            if (!rc)
-                strcpy(reply, "OK");
-            else
-                strcpy(reply, errno_text(rc));
-            if (fetch_owner == TTY_LOCAL)
-                output(!strcmp(reply, "OK") ? text + 6 : reply);
-        }
-        if (!strncmp(fetch, "ping:", 5))
-            klog("net", "ping",
-                 !strcmp(text + 6, "pong") || !strncmp(text + 6, "Linux ICMP: OK ", 15) ? "reply"
-                                                                                        : "failed");
-        else
-            klog("net", "fetch",
-                 !strcmp(text + 6, "EHOSTUNREACH") ? "EHOSTUNREACH"
-                 : !strcmp(text + 6, "EACCES")     ? "EACCES"
-                                                   : reply);
-        fetch[0] = 0;
+        net_poll(reply, 0);
+    } else if (!strcmp(text, "@pkgpoll")) {
+        net_poll(reply, 1);
+    } else if (!strncmp(text, "@pkg ", 5)) {
+        net_complete(text + 5, reply, 1);
+    } else if (!strncmp(text, "@data ", 6)) {
+        net_complete(text + 6, reply, 0);
+#ifdef __arm__
+    } else if (!strncmp(text, "@wait ", 6) || !strncmp(text, "@intr ", 6)) {
+        tty_foreground(TTY_REMOTE, text + 6, text[1] == 'i', reply);
+#endif
+    } else if (*text == '@') {
+        strcpy(reply, "EINVAL");
     } else {
         shell_submit(TTY_REMOTE, text, reply);
     }
+respond:
     nonce[8] = 1;
     memcpy(out, in, 8);
     n = strlen(reply);
@@ -90,28 +139,39 @@ static unsigned remote(const uint8_t *in, unsigned n, uint8_t *out)
     return n + 24;
 }
 
-// One outstanding request per peer. The Bluetooth handler only copies bytes.
-// A full transmit queue retries the encrypted reply without rerunning the command.
-static uint8_t packet[LINE + 24], response[MSG + 24];
-static unsigned pending, sending;
+/* L2CAP preserves order. Only copy in the radio handler. Process one
+ * command per scheduler pass and retry a blocked reply without re-execution. */
+static struct {
+    uint8_t data[WIRE_LINE + 24];
+    unsigned len;
+} inbox[RX_WINDOW];
+static uint8_t response[MSG + 24];
+static unsigned head, pending, sending;
 
 __attribute__((noinline, used)) void remote_enqueue(const uint8_t *data, unsigned len)
 {
-    if (!pending && !sending && len > 24 && len < sizeof packet) {
-        memcpy(packet, data, len);
-        pending = len;
+    if (len <= 24 || len >= sizeof inbox[0].data)
+        return;
+    if (pending == RX_WINDOW) {
+        klog("remoted", "inbox", "ENOBUFS");
+        return;
     }
+    unsigned slot = (head + pending) % RX_WINDOW;
+    memcpy(inbox[slot].data, data, len);
+    inbox[slot].len = len;
+    pending++;
 }
 
 void remoted(void)
 {
     if (!online && platform == VITA_BOARD) {
-        pending = sending = 0;
+        head = pending = sending = 0;
         return;
     }
-    if (pending) {
-        sending = remote(packet, pending, response);
-        pending = 0;
+    if (!sending && pending) {
+        sending = remote(inbox[head].data, inbox[head].len, response);
+        head = (head + 1) % RX_WINDOW;
+        pending--;
     }
     if (sending && remote_send(response, sending)) {
         auth_tx++;

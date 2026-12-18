@@ -93,6 +93,12 @@ int mmu_map_user(uintptr_t l2, uint32_t va, uintptr_t pa, int writeable)
     return 0;
 }
 
+void mmu_unmap_user(uintptr_t l2, uint32_t va)
+{
+    ((uint32_t *)l2)[(va - USER_BASE) >> 12] = 0;
+    arch_mmu_flush();
+}
+
 void mmu_switch_user(uintptr_t l2)
 {
     if (!kernel_ttb)
@@ -101,7 +107,7 @@ void mmu_switch_user(uintptr_t l2)
     arch_mmu_flush();
 }
 
-void arch_timer_init(unsigned ticks)
+void arch_timer_init(void)
 {
     if (platform == VITA_BOARD) {
         MEM4(0x8b0010a8u) |= 0x410000u;
@@ -112,8 +118,10 @@ void arch_timer_init(unsigned ticks)
     }
     MEM4(0x80000008u) |= 1u << 4;
     MEM4(0x81000008u) = 0;
-    MEM4(0x81000000u) = ticks;
+    MEM4(0x81000000u) = 131u;
     MEM4(0x8100000cu) = 1u;
+    /* Timer0 crosses into the RTC clock domain. Start once instead of
+     * repeatedly toggling LOAD/ENABLE at the speed of the CPU. */
     MEM4(0x81000008u) = 0xc0u;
 }
 
