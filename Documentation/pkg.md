@@ -25,8 +25,10 @@ resident copy. Removing the resident copy or a system applet returns
 Removal unpublishes the name immediately. A process or descriptor holding
 the removed generation can retain it until the last reference closes.
 
-Packages are session-local. The maximum is four apps of up to **128 KiB**
-each plus the manager override, subject to available storage and RAM.
+The unsigned development catalog above is session-local and supports
+four entries plus the manager, each up to 128 KiB. The signed repository
+uses dynamic install records and a device-reported transfer budget.
+If the installed list ends in `next=+12`, continue with `pkg -Q +12`.
 See [application storage and verification](apps.md#install-and-test-on-arch).
 
 ## Declaring a package version

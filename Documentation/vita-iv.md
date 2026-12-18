@@ -402,6 +402,15 @@ or run `sh tools/queue-usb.sh path/to/pios.bin`. This atomically replaces
 the next image without interrupting the running Vita or restarting the
 service. Every load uses a private snapshot of the queued image.
 
+`make usb-image` builds `build/pios-usb.bin`. `make queue-usb` stages that
+image. The direct shell script copies its input unchanged. For USB-only
+provisioning, save a JSON object in `~/.config/pios/repository.json` (or
+under `XDG_CONFIG_HOME`) with `url`, `public_key` (64 hex digits from a
+trusted source) and optional `min_serial` (default 1). Only the public
+key belongs here. Without this file the compiled settings apply. An
+inconsistent build or conflicting configuration stops the queue update.
+Tests and the ordinary emulator use the unmodified `build/pios.bin`.
+
 With the Vita powered off, hold **1** while reconnecting USB. The service
 retries an initial handshake error up to three total attempts for the same
 attachment, then waits for another unplug/replug. A partial boot is not

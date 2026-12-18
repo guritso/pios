@@ -76,7 +76,7 @@ command. Run `pkg -S pkg` to update it. On a compatible PiOS build, this downloa
 `build/pkg.elf`, replacing only `/bin/pkg` for future invocations. It does
 not use an app slot. `pkg version` identifies the active version. An
 invalid, interrupted, or canceled download leaves the current version
-active. A reboot restores the built-in manager. The compatible kernel and
+active. A reboot restores the built-in manager for volatile installs. The compatible kernel and
 bridge must be loaded once before using self-update. Verification uses all 32 bytes of each digest.
 
 Each invocation of `python3 tools/packages.py --out build/catalog
@@ -85,17 +85,18 @@ in the bridge or emulator to select another directory. Downloads show received
 bytes, total bytes, and percentage on both the Vita and the Arch client.
 `pkg list` displays eight hexadecimal digits per digest, shortened to seven
 when needed to fit all entries in one 96-byte reply. Transfers use the full digest.
-PiOS keeps up to four apps (up to **128 KiB** each), plus the optional
-manager override. With `/tmp` backed by a healthy microSD, downloads and
-validated ELF files live in its boot-specific temporary directory.
-Otherwise PiOS allocates RAM on demand; an update needs room for both
-generations until the previous one is released. The authenticated download
-digest and ELF loader validate each generation before publication; the
-kernel checks the file blocks again as it reads them. Packages are not
-imported from earlier sessions.
-An open descriptor keeps its original generation and blocks unmounting
-the card-backed `/tmp`. Unmounting invalidates unused card-backed packages;
-reboot clears all package registrations. Internal flash is not written.
+The development catalog accepts four apps and a manager override up to
+128 KiB each. Its files live for one session. For a signed source, the
+kernel uses available resources and the authenticated repository records.
+With a healthy SD-backed temporary mount, verified packages and signed
+catalogs live under `/sd/PIOS-TMP/PKG`, separate from the boot directory.
+Two alternating checksummed installation records track updates and removals.
+On boot, the kernel authenticates the catalog for each installed version.
+It verifies the entire executable on first read and checks individual blocks
+on subsequent reads. Older signed indexes remain on disk. Keep the store
+intact. Unmounting releases unused SD registrations. Open readers keep
+their generation and prevent unmounting. With RAM-only storage, packages
+are volatile. Updates require room for both generations.
 
 ## CPU benchmark
 

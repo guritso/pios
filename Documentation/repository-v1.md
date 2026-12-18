@@ -101,17 +101,18 @@ Provision `PIOS_REPO_URL` and `PIOS_REPO_KEY` in include/pios/repo.h before
 building. Obtain the raw public key independently from the publisher.
 `PIOS_REPO_MIN_SERIAL` sets a build-time lower bound. Empty URL selects
 the original local development catalog. A configured source never falls
-back to local packages on error. The verified snapshot is held in RAM.
-A lower serial or changed snapshot at the same serial is rejected during
-that boot. After reboot only the compiled floor remains. There is no trusted
-persistent freshness state, expiry, dependency solver or sandbox.
+back to local packages on error. When SD-backed temporary storage is
+mounted, the highest saved snapshot is verified again on boot. Older
+serials and changed snapshots at the same serial are rejected. An attacker
+who can delete the card contents can roll back to the provisioned floor.
+There is no independent trusted counter, expiry, dependency solver or sandbox.
 
 On the current Python gateway set `PIOS_HTTP_ORIGINS` to a space-separated
 list of permitted HTTP(S) origins, e.g. `https://packages.example.org`,
 before starting the bridge. If the variable is unset the gateway reads
 `$XDG_CONFIG_HOME/pios/http-origins` (default `~/.config/pios/http-origins`).
 An explicitly empty variable disables access. The list limits outbound requests.
-package names, catalog or signing keys. The encrypted bridge still has
+It contains no package names or signing keys. The encrypted bridge still has
 remote shell privileges. Only connect trusted bridge implementations.
 
 ```sh

@@ -162,10 +162,11 @@ hello --version
 pkg -R hello
 ```
 
-[Package operations and versions](Documentation/pkg.md) covers the four
-session-local package slots, the separate manager update and the 128 KiB
-limit per package. The catalog shows digest prefixes. Query installed
-versions with `pkg -Q`.
+[Package operations and versions](Documentation/pkg.md) covers both the
+development catalog above and signed HTTP packages. Signed catalogs and
+installed packages survive reboot on a checked microSD with SD-backed
+`/tmp`. Use `pkg -Sy` for the first sync or to refresh. Query installed
+versions offline with `pkg -Q`.
 
 [Application inventory and package guide](Documentation/apps.md).
 
