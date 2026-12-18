@@ -1,6 +1,7 @@
 """Run the real vita client against an isolated Unix terminal bridge."""
 import os
 import pty
+import readline
 import select
 import signal
 import socket
@@ -64,6 +65,11 @@ class ReconnectTests(unittest.TestCase):
             listener.settimeout(5)
             with self.attach(listener) as link:
                 self.output(fd, b"vita:/$ ")
+                # libedit does not invoke GNU Readline's pre-input hook.
+                if "libedit" not in readline.__doc__:
+                    self.assertEqual(link.recv(128), b"@drain")
+                    link.sendall(b"62670a\n")
+                    self.output(fd, b"bg")
                 os.write(fd, b"echo once\n")
                 self.assertEqual(link.recv(128), b"echo once")
                 # Close without a reply: the client must not run it again.

@@ -376,6 +376,8 @@ def run(control, line, once):
     streamed = False
     suspend = False
     previous = None
+    next_drain = 0
+
     def request_stop(*_):
         nonlocal suspend
         suspend = True
@@ -398,6 +400,9 @@ def run(control, line, once):
                         result = foreground_output(result)
                         ticket = None
                         break
+                    if isinstance(control, socket.socket) and time.monotonic() >= next_drain:
+                        drain_output(control)
+                        next_drain = time.monotonic() + 1
                     if not status:
                         deadline = time.monotonic() + 910
                     if status.startswith("\x1ehex "):
@@ -574,6 +579,44 @@ def main(args):
         return 130
 
 
+def drain_output(control, prompt=""):
+    """Drain at most one kernel queue per turn so input stays responsive."""
+    collected = bytearray()
+    for _ in range(3):
+        data = query(control, "@drain")
+        if not data or data == "EINVAL":
+            break
+        collected.extend(bytes.fromhex(data))
+        if len(data) < 206:  # 103 bytes per full RS-free reply
+            break
+    if collected:
+        if prompt:
+            sys.stdout.write("\r\033[K")
+            sys.stdout.flush()
+        sys.stdout.buffer.write(collected)
+        sys.stdout.buffer.flush()
+        if prompt:
+            print(prompt, end="", flush=True)
+
+
+def read_command(control, prefix):
+    if not isinstance(control, socket.socket) or not sys.stdin.isatty():
+        return input(prefix)
+    import readline
+
+    def idle():
+        # Readline has put the tty in character mode. Leave the editor alone
+        # as soon as a key arrives, including history, completion and paste.
+        while not select.select([sys.stdin, control], [], [], 1)[0]:
+            drain_output(control, prefix)
+
+    readline.set_pre_input_hook(idle)
+    try:
+        return input(prefix)
+    finally:
+        readline.set_pre_input_hook(None)
+
+
 def shell_loop(control, args, *, on_prompt=None):
     once = args[:1] == ["--once"]
     if once:
@@ -592,16 +635,11 @@ def shell_loop(control, args, *, on_prompt=None):
                     time.sleep(0.1)
                     continue
                 if isinstance(control, socket.socket):
-                    for _ in range(3):
-                        data = query(control, "@drain")
-                        if not data or data == "EINVAL":
-                            break
-                        sys.stdout.buffer.write(bytes.fromhex(data))
-                        sys.stdout.buffer.flush()
+                    drain_output(control)
                 prefix = "vita:" + cwd + "$ "
                 if on_prompt is not None:
                     on_prompt()
-            line = command_line(args) if args else input(prefix)
+            line = command_line(args) if args else read_command(control, prefix)
             if line == "exit":
                 return
             if line.strip():
