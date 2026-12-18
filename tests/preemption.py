@@ -60,9 +60,12 @@ class PreemptionTests(unittest.TestCase):
 
         stress = foreground_id(vita.command("bench stress forever"))
         self.assertTrue(stress and int(stress, 16) & 0x80000000)
+        samples = []
         for now in (6600, 7600, 8600, 9600, 10600, 11600):
             vita.call("schedule", now)
-            self.assertEqual(vita.command("@wait " + stress), "pending")
+            samples.append(vita.command("@wait " + stress))
+        self.assertIn("CPU stress started", "".join(samples))
+        self.assertIn("iterations in ", "".join(samples))
         self.assertEqual(vita.command("@intr " + stress), "done\nECANCELED")
         self.assertEqual(vita.command("pwd"), cwd)
 

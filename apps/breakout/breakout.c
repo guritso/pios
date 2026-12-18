@@ -6,7 +6,7 @@
 
 #include "game.h"
 
-#define BREAKOUT_VERSION "1.4.0"
+#define BREAKOUT_VERSION "1.5.0"
 PIOS_PACKAGE_VERSION(BREAKOUT_VERSION);
 
 static uint16_t pixels[FB_HEIGHT][FB_WIDTH];
@@ -178,17 +178,22 @@ __attribute__((noreturn)) void _start(int argc,char **argv,char **envp)
         put("breakout " BREAKOUT_VERSION);
         sys_exit(0);
     }
-    if(argc==2 && cli_info("breakout",argv[1],"breakout [--auto | --stress]\n4/6 move, OK serves, left softkey toggles Auto.",1)) sys_exit(0);
-    if(argc==2 && str_eq(argv[1],"--auto")) automatic=1;
-    else if(argc==2 && str_eq(argv[1],"--stress")) automatic=stress=1;
-    else if(argc!=1) { put("usage: breakout [--auto | --stress]"); sys_exit(2); }
+    if(argc==2 && cli_info("breakout",argv[1],"breakout [--auto | --stress] [--verbose]\n4/6 move, OK serves, left softkey toggles Auto.",1)) sys_exit(0);
+    int verbose=0;
+    for(int i=1;i<argc;i++) {
+        if(str_eq(argv[i],"--verbose")) verbose=1;
+        else if(!automatic && str_eq(argv[i],"--auto")) automatic=1;
+        else if(!automatic && str_eq(argv[i],"--stress")) automatic=stress=1;
+        else { err_text("usage: breakout [--auto | --stress] [--verbose]"); sys_exit(2); }
+    }
     int fb=display_open("breakout");
     if(fb<0) sys_exit(1);
     int input=sys_open("/dev/input0",O_RDONLY);
     if(input<0) { put_err(input); sys_exit(1); }
 
+    if(verbose) err_text("breakout: opened :0 and input0\n");
     lives=3; board(); paint();
-    if(sys_write(fb,pixels,sizeof pixels)!=FB_BYTES) sys_exit(1);
+    if(sys_write(fb,pixels,sizeof pixels)!=FB_BYTES) { err_text("breakout: frame write failed"); sys_exit(1); }
     unsigned key=0;
     int seeded=0;
     struct input_event e;
@@ -196,7 +201,10 @@ __attribute__((noreturn)) void _start(int argc,char **argv,char **envp)
         if(!seeded) { if(e.ms) seed=e.ms; seeded=1; }
         int d=direction(e.key);
         if(e.type==INPUT_PRESS) {
-            if(e.key==VITA_SOFT_RIGHT || e.key=='*') sys_exit(0);
+            if(e.key==VITA_SOFT_RIGHT || e.key=='*') {
+                if(verbose) err_text("breakout: exiting\n");
+                sys_exit(0);
+            }
             if(e.key==VITA_SOFT_LEFT) { automatic=!automatic; held=tap=0; ++revision; dirty=1; }
             else if(e.key==VITA_OK || e.key=='#' || e.key=='5' || e.key==0x135) ok();
             else if(d && !automatic) {
@@ -206,6 +214,7 @@ __attribute__((noreturn)) void _start(int argc,char **argv,char **envp)
                 if(e.key=='4' || e.key=='6') { held=d; key=e.key; }
             }
         } else if(e.type==INPUT_DROPPED) {
+            if(verbose) err_text("breakout: input events dropped\n");
             held=tap=0;
         } else if(e.type==INPUT_RELEASE && e.key==key) {
             held=0;
@@ -216,7 +225,7 @@ __attribute__((noreturn)) void _start(int argc,char **argv,char **envp)
             advance();
             if(dirty) {
                 paint();
-                if(sys_write(fb,pixels,sizeof pixels)!=FB_BYTES) sys_exit(1);
+                if(sys_write(fb,pixels,sizeof pixels)!=FB_BYTES) { err_text("breakout: frame write failed"); sys_exit(1); }
                 dirty=0;
             }
             if(automatic && stress) stress_batch();

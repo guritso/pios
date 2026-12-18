@@ -72,5 +72,11 @@ step(120, 9)
 assert cmd("@wait " + job).startswith("done")
 assert cmd("pwd") == "/tmp"
 assert not any(v.cpu.mem_read(v.addr["fb_owner"], 4))
+job = foreground_id(cmd("DISPLAY=:0 breakout --verbose"))
+assert job
+step(120)
+assert "opened :0" in cmd("@wait " + job)
+step(120, 9)
+assert "exiting" in cmd("@wait " + job)
 v.close()
 print("Breakout ARM: install, paddle, serve, brick hit, life lost, exit, display restoration, Auto and Stress OK")

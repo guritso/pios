@@ -1105,7 +1105,7 @@ class Tests(unittest.TestCase):
                     break
             self.assertEqual(self.result(ticket), "installed /bin/bench")
             self.assertIn("bench", self.list_bin())
-            self.assertEqual(self.cmd("bench -V"), "bench 1.0.0")
+            self.assertEqual(self.cmd("bench -V"), "bench 1.1.0")
             self.assertIn("Usage", self.cmd("bench --help"))
             result = self.cmd("run bench 4")
             self.assertIn("CPU bench: 4096 iterations", result)

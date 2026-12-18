@@ -1,4 +1,5 @@
 /* Standalone PiOS benchmark: fixed work, timed stress, or continuous stress. */
+#define CLI_VERSION "1.1.0"
 #include "cli.h"
 #include "pios/bin.h"
 PIOS_PACKAGE_VERSION(CLI_VERSION);
@@ -57,6 +58,20 @@ static int cpu_sample(unsigned pid, struct sample *sample)
     return 0;
 }
 
+static int uptime(unsigned *value)
+{
+    char buf[24];
+    int fd = sys_open("/proc/uptime", O_RDONLY);
+    if (fd < 0) return 0;
+    int n = sys_read(fd, buf, sizeof buf - 1);
+    sys_close(fd);
+    if (n <= 0) return 0;
+    int i = 0;
+    while (i < n && digit(buf[i])) i++;
+    buf[i] = 0;
+    return i && parse_u32(buf, value);
+}
+
 static uint32_t mix(uint32_t x, unsigned begin, unsigned end)
 {
     for (unsigned i = begin; i < end; ++i) {
@@ -78,16 +93,31 @@ __attribute__((noreturn)) void _start(int argc, char **argv)
     if (!forever && ((stress && (argc > 3 || (argc == 3 && (!parse_u32(argv[2], &seconds) ||
                                               seconds < 1 || seconds > MAX_SECONDS)))) ||
         (!stress && (argc != 2 || !parse_u32(argv[1], &ki) || ki < 1 || ki > MAX_KI)))) {
-        put("usage: bench [stress [1..5 seconds|forever] | 1..16384 Ki iterations]\n");
+        err_text("usage: bench [stress [1..5 seconds|forever] | 1..16384 Ki iterations]\n");
         sys_exit(argc == 2 && str_eq(argv[1], "-h") ? 0 : 2);
     }
 
     if (forever) {
         uint32_t state = 0x9e3779b9u;
+        unsigned last, now, count = 0;
+        if (!uptime(&last)) { put_err(-EIO_); sys_exit(1); }
+        put("CPU stress started\n");
         for (;;) {
-            state = mix(state, 0, STRESS_BATCH);
-            /* Keep the load even though SIGINT terminates it without a result. */
-            __asm__ volatile("" : "+r"(state));
+            state = mix(state, 0, 4096);
+            count += 4096;
+            if (!uptime(&now)) { put_err(-EIO_); sys_exit(1); }
+            if (now - last < 1000) continue;
+            char line[96] = "";
+            unsigned n = 0;
+            append_uint(line, &n, sizeof line, count);
+            append_text(line, &n, sizeof line, " iterations in ");
+            append_uint(line, &n, sizeof line, now - last);
+            append_text(line, &n, sizeof line, " ms, checksum ");
+            append_uint(line, &n, sizeof line, state);
+            append_char(line, &n, sizeof line, '\n');
+            put(line);
+            last = now;
+            count = 0;
         }
     }
 
