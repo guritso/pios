@@ -62,14 +62,16 @@ PiOS bridge. There is no SSH server or PTY on the phone.
 least one second, waiting for the previous response. On the VITA, hold the
 green key for 600 ms, release it, and press 2 (C) to interrupt. A short press of
 the red key also interrupts. A request already sent may finish on the bridge.
-For scripts, use `vita --once top`, `vita --once ping`, and `vita ping status`.
+For scripts, use `vita --once top` or `vita --once ping`; each returns the command output.
 
-## Two independent sessions
+## Device, emulator and per-tab terminals
 
-Run `tty` in the left pane to see `tty1`. The right pane uses `remote`. You can
-also access that session from Linux with `make emu-console`. Use `exit` to
-disconnect the client without stopping the VITA. For a one-off query, run
-`python3 tools/console.py --emu ps`.
+Run `tty` in the left pane to see `tty1`; the right pane shows private tabs.
+Each `vita` on Arch (or `make emu-console` against Unicorn) gets a
+**separate ARM shell**, named `pts1`, `pts2`, and so on, as RAM allows. `exit`, Ctrl+D, or closing
+the tab releases that shell and its children. One-off queries also release
+their terminal, e.g. `python3 tools/console.py --emu --once ps`.
+[Terminal lifecycle, limits and compatibility](Documentation/terminals.md).
 
 The `remoted` service receives commands in the background. Each pane keeps its
 own input and output. Files and device settings are shared. Administrative
@@ -78,13 +80,14 @@ The remote session has the same privileges as the local one. The emulator
 allows one instance per Linux user and passes messages through the encrypted
 protocol in memory.
 
-Each terminal starts a user-mode `sh` process on its first command. `procs`
+Opening a private terminal creates a user-mode `sh` immediately; the two
+permanent panes start theirs on first use. `procs`
 shows the PID, PPID, state, terminal, ticks, and process name. `ps` still lists
-cooperative kernel tasks. `run PATH` runs a freestanding ARM ELF32 program from
-`/tmp`, `/sd`, `/internal`, or `/stock`, relative to the shell's working directory.
-The child inherits the descriptors and working directory, and the shell prints
-`exit N` when it terminates. The ELF must use PiOS's fixed virtual address
-`0x00400000` and cannot depend on Linux, POSIX, or dynamic libraries.
+cooperative kernel tasks. Commands normally run a real user process from PATH
+(default `/bin`); use `./APP` or an explicit path for local programs. `run PATH
+[ARG...]` retains its exit-status report and its legacy CWD-first lookup for
+bare names. The child inherits descriptors and the working directory.
+See [the application guide](Documentation/apps.md) for the argument ABI.
 
 ### Reading top and lsblk
 
@@ -119,17 +122,29 @@ stop net
 start net
 net
 get example
-cat /tmp/http
 ```
 
-Wait for the network response before running the last command. Linux fetches
-an allowed destination over HTTPS and returns up to 104 bytes of ASCII text.
-`get ip` queries api.ipify.org to show your public IP address. `gsm status`
-queries NetworkManager, and `gsm example` requires an active GSM interface on
-Linux. The result goes to the same file. `gsm` queries active NetworkManager
-connections on Linux. The internal modem does not have a driver yet.
-`shutdown` requests power-off. In the emulator it stops execution until you
-press Restart.
+The authenticated Arch gateway fetches an allowed HTTPS endpoint and returns up
+to 96 printable ASCII bytes to the request's owning process. `get ip` queries
+api.ipify.org; `gsm status` queries NetworkManager on Arch. There is no internal
+GSM modem driver yet. Requests print their results in the foreground; Ctrl+C
+cancels that command. Each terminal can run one foreground independently.
+
+The syscall supports three tickets per process. Normal network requests are
+FIFO and expire after 30 seconds. Late or duplicate replies cannot complete a
+different request; process exit clears its tickets. Update the ARM image and
+host tools together so the authenticated foreground controls match.
+
+### Applications
+
+`ls /bin` lists the bundled shell, real system applets, and installed packages.
+To try the volatile catalog, run `make app-catalog` on Arch, then
+`pkg install hello` and `hello` in PiOS.
+[Application inventory and package guide](Documentation/apps.md).
+
+To measure the local Bluetooth bridge, publish the standalone apps with
+`make -C apps/speedtest publish` on Arch, then use `pkg install speedtest`
+and `speedtest` on PiOS. See [measurement modes](Documentation/apps.md#standalone-bridge-benchmark).
 
 ## Build and test
 
@@ -143,7 +158,8 @@ spreadtrum_flash LZMA implementation.
 | `make` | `build/pios.bin`, `build/arm/pios.elf`, and the native `build/pios` |
 | `make sim` | Native shell without peripherals, stepping on each command |
 | `make preview` | Window screenshot at `build/emulator.png` |
-| `make check` | Build, SHA-256 of local dumps, 31 ARM tests, 11 process/MMU tests, and native checks |
+| `make check-preview` | Validate private ARM shells in the emulator tabs |
+| `make check` | Build, SHA-256 of local dumps, ARM integration and process/MMU tests, and native checks |
 | `make check-proc` | ARM vectors, SVC/USR, MMU, timer IRQ, signals, descriptors, pipes, and ELF in Unicorn |
 | `make check-storage` | Emulated SDIO, NV, FatFs, persistence, faults, and fsck on disposable images |
 | `make logs` | Recent logs from the Linux applications |
@@ -188,16 +204,17 @@ The load is volatile. The stock firmware remains in NOR flash.
   only some of it. Free space in the FAT does not guarantee that all sectors
   are readable.
 
-The initial working directory is `/tmp`. The two consoles keep separate
-working directories. Use `ls /` to see mount points and `mount` to check their
+The initial working directory is `/tmp`. Each console keeps a separate
+working directory. Use `ls /` to see mount points and `mount` to check their
 current status. Accessing a path mounts its volume on demand.
 
 | Path | Backing storage and persistence |
 | --- | --- |
 | `/sd` | FAT12/16/32 card on the device; persistent 64 MiB FAT32 image at `~/.local/state/pios/microsd.img` in the emulator |
-| `/tmp` | 128 KiB FAT12 volume in RAM, discarded on reboot |
+| `/tmp` | Fresh session directory on a checked microSD; sparse 128 KiB FAT12 in RAM if unavailable |
 | `/internal` | Original FAT12 with in-RAM sector changes, discarded on reboot |
 | `/stock` | Unmodified, read-only original FAT12; missing sectors return `EIO` |
+| `/bin` | User-mode shell, system applets, and verified Arch packages backed by the current /tmp volume |
 | `/proc` | Kernel-generated data, including tasks, meminfo, and kmsg |
 
 Example for a test image that does not already contain a `trial` directory:
@@ -215,8 +232,24 @@ rm new.txt
 rm note.txt
 cd /
 rmdir /sd/trial
+umount /tmp
 umount /sd
 ```
+
+At boot PiOS tries to place `/tmp` in a new
+`/sd/PIOS-TMP/Txxxxxxx` directory. It refuses a conflicting directory or
+card FAT checks that fail. It never formats the card, adopts an unmarked
+directory, or deletes previous sessions. Old session files remain on the
+card; remove them manually from `/sd/PIOS-TMP` when no longer needed.
+While mounted, writes to the reserved card path go through `/tmp`, and
+the physical session directories under `/sd/PIOS-TMP` are read-only.
+`mount` shows the current backing directory. `mount /tmp sd` retries
+explicitly, provided the RAM fallback is empty and has no open files.
+`umount /tmp` returns to sparse RAM after open card handles and transfers
+are closed. Detach it before `umount /sd`. A later card I/O fault does not
+silently switch an already mounted temporary volume. The sparse fallback's
+128 KiB is filesystem capacity, not reserved memory; `top` counts the RAM
+pages it actually allocates.
 
 - `touch NAME` creates an empty file. If it already exists, the command
   preserves its contents and updates its FAT modification timestamp, with
@@ -241,7 +274,7 @@ umount /sd
   `make logs` queries the emulator and bridge.
 - `ping` measures round-trip time to the bridge, including the poll delay.
   `ping 127.0.0.1` tests ICMP on Linux. `ping example.com` asks Linux to send an
-  IPv4 ICMP echo. Check `ping status` in the requesting session.
+  IPv4 ICMP echo. The foreground ping process prints the result.
 - `net` reports link status and authenticated counters. `free` reports the
   current allocator's arena. `ps` shows cooperative tasks and their run
   counts. `procs` shows user-mode processes, including `sh`. The native

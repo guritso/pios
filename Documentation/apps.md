@@ -1,0 +1,176 @@
+# PiOS applications and local packages
+
+PiOS programs are freestanding little-endian ARM ELF32 executables using the
+PiOS syscall ABI, linked at `0x00400000`. A firmware BIN, old VUIF game, or Linux
+ARM binary is not an application for this ABI.
+
+| Component | Source | Runtime |
+| --- | --- | --- |
+| `/bin/sh` | `usr/shell_user.c` | Small ELF. Each terminal starts its own shell. Only `cd`, `exit`, `help`, `run`, and `PATH=…` are interpreted in it. |
+| System utilities | `usr/applets.c`, `include/pios/applets.def` | `build/arm/applets.elf`, embedded once. Each alias in `/bin` starts a real user process with its own PID, selecting the utility from the basename of `argv[0]`. |
+| Drivers and services | `kernel/`, `drivers/`, `net/`, `fs/` | Kernel tasks, not ELF apps. `ps` lists them; `procs` lists user processes; `jobs` reports file copies. |
+| Native simulator | `usr/shell.c` | Host smoke-test fallback. It does not run ARM programs or emulate their process and foreground ABI. |
+| CPU benchmark | `usr/app_bench.c` | Installable standalone ELF with a fixed integer workload and per-process CPU timing on the Vita. |
+| Hello and test ELFs | `usr/app_hello.c`, `tests/proc.py` | Hello is a standalone example that is not preinstalled. Test ELFs are not shipped. |
+
+## Command lookup
+
+The default PATH is `/bin`. Bare commands do not try the current directory.
+Use `./app` or an explicit path such as `/sd/bin/app`. To set one shell's search
+list, enter `PATH=/sd/bin:/bin`; all entries must be absolute. `PATH=` disables
+bare command lookup; `PATH=/bin` restores the default. There is no shell
+expansion, pipeline syntax, or path variable inheritance into a new shell.
+`run NAME [ARG...]` keeps the old current-directory-first lookup, then `/bin`,
+and reports the child's exit status. `run PATH [ARG...]` takes an explicit path.
+Quote filenames with spaces. Single or double quotes group one whole argument
+without expansion. `echo` and `write` join separated arguments with one space;
+quote text to preserve spaces within it.
+
+`help` enumerates the shell commands and current `/bin` entries, including
+installed packages. It does not scan arbitrary PATH directories. Use
+`help OFFSET` or `ls /bin OFFSET` to continue a paginated listing. A child
+inherits descriptors, terminal, and working directory; `cd` changes only
+the calling shell. Keypad history and the host's Readline are separate
+from the launcher.
+
+## Argument ABI
+
+- On Thumb/ARM entry, `r0` contains `argc` and `r1` points to `argv`, a
+  vector of 32-bit user pointers ending in `argv[argc] == NULL`.
+  The array and NUL-terminated strings are copied to the new user stack,
+  with SP 8-byte aligned. There is no environment or auxiliary table.
+  A program can define `void _start(int argc, char **argv)` and exit with
+  `SYS_EXIT`; there is no caller or return address on program entry.
+- Existing `SYS_SPAWN` (12) and `SYS_EXEC` (14) accept `r0=path, r1=argc,
+  r2=argv`, with the syscall number in `r7`. A path-only caller still
+  passes `r1=r2=0` and gets a basename as `argv[0]`. Legacy ELF programs
+  with `_start(void)` can ignore the registers. The internal memory loader
+  can still start without arguments. Exec replaces the image in the same
+  PID only after the new image and argument vector pass validation.
+- Provide at most 12 arguments including `argv[0]`, up to 159 bytes per
+  string, and up to 512 bytes including all NUL terminators. The vector
+  must be word-aligned and both the vector and strings must be mapped.
+  Bad pointers return `EFAULT`; wrong shape or vector terminator gives
+  `EINVAL`; count or total overflow gives `E2BIG`; a single oversized
+  string gives `ENAMETOOLONG`.
+
+## Install and test on Arch
+
+From the PiOS checkout, run `make app-catalog` and `make emulator`. Then,
+in either PiOS terminal:
+
+```text
+pkg list
+pkg install hello
+hello
+```
+
+Install waits for verification and prints `installed /bin/hello`. It does not
+start the app. `hello` prints `Hello from /bin/hello!`. After rebuilding and
+republishing locally, use `pkg update NAME`. Install refuses to replace a
+name; update requires it to be installed. System utilities and reserved shell names cannot be replaced, except for
+`pkg update pkg`. On a compatible PiOS build, this downloads the separate
+`build/pkg.elf`, replacing only `/bin/pkg` for future invocations. It does
+not use an app slot. `pkg version` identifies the active version. An
+invalid, interrupted, or canceled download leaves the current version
+active. A reboot restores the built-in manager. The compatible kernel and
+bridge must be loaded once before using self-update. List displays the first eight hex digits of
+each digest; verification uses all 32 bytes.
+
+Each invocation of `python3 tools/packages.py --out build/catalog
+hello=build/hello.elf` specifies the entire catalog. Set `PIOS_APP_CATALOG`
+in the bridge or emulator to select another directory. Downloads show received
+bytes, total bytes, and percentage on both the Vita and the Arch client.
+`pkg list` displays eight hexadecimal digits per digest, shortened to seven
+when needed to fit all entries in one 96-byte reply. Transfers use the full digest.
+PiOS keeps up to four apps (up to 32 KiB each), plus the optional manager
+override. With `/tmp` backed by a healthy microSD, downloads and validated
+ELF files live in its boot-specific temporary directory. Otherwise PiOS
+uses RAM. The authenticated download digest and ELF loader validate each
+generation before publication; the kernel checks the file blocks again
+as it reads them. Packages are not imported from earlier sessions.
+An open descriptor keeps its original generation and blocks unmounting
+the card-backed `/tmp`. Unmounting invalidates unused card-backed packages;
+reboot clears all package registrations. Internal flash is not written.
+
+## CPU benchmark
+
+Install with `pkg install bench`, or refresh with `pkg update bench`.
+`bench` or `bench stress` runs for approximately five seconds of
+bench-process CPU time. Use `bench stress 1` for a shorter run, or
+`bench 128` for a fixed 128 × 1,024 iterations (1–16384 batches).
+Timed stress stops at a bounded instruction budget if the timer stalls.
+Use `bench stress forever` for an unpaced load until Ctrl+C (or the
+red key on the Vita). The continuous mode does not print a final score;
+observe it from another terminal with `top`. On the Vita, the report includes CPU time,
+throughput and the peak measured process CPU share when a valid sample is
+available. Timer interrupts return to the board loop about every 4 ms,
+so it can still service the display, keypad and Bluetooth, then resume
+ready processes. Run the benchmark in one terminal and `top` in another
+to observe the load while it is running. The emulator without a timer
+fixture validates workload and checksum, but not the physical CPU share.
+
+## Foreground networking
+
+`ping`, `get`, `gsm`, and `pkg` submit and wait in the process that owns
+the ticket. The two terminals can wait concurrently. On the same terminal,
+wait for the foreground or cancel it before issuing another command. Ctrl+C
+interrupts it; on the handset, hold Dial then press 2, or tap the red key.
+This drops that PID's tickets, including an incomplete transfer. Work already
+started by the Arch gateway may finish there; PiOS rejects its late reply.
+
+Shell `ping status`, `net result/cancel ID` and `pkg status/cancel ID` are
+replaced by foreground output and Ctrl+C. `net` still reports the link.
+For programs, `SYS_NET` (30) retains owner-only RESULT and CANCEL and now
+offers blocking owner-only `NET_OP_WAIT` (10), with `r0=operation, r1=argument,
+r2=out, r3=capacity`; use an eight-digit ID as the wait argument. Process
+exit drops its requests.
+
+Use matched versions of the ARM image and the host tools. The authenticated
+bridge still uses `@poll`/`@data` and `@pkgpoll`/`@pkg`. A remote foreground
+reply may start with ASCII RS (0x1e), followed by `queued ID`. The host asks
+`@wait ID` and sees `pending`, `pending\nPROGRESS`, or `done\nOUTPUT`. `@intr ID` interrupts
+only that tty's job. A stale or unrelated ID returns `ENOENT`. These
+are terminal controls, not a transfer of ownership. The same-user host
+console can issue only those two controls; completion frames stay inside
+the bridge.
+
+## Package trust
+
+The authenticated Arch is the publisher, not a third-party signer. The
+host reads only files in a local manifest and checks length and BLAKE2b-256.
+The device accepts only matching live tickets, checks ordered chunks,
+size, full digest, and the ARM loader, then publishes atomically. On
+`pipeline-v1` the encrypted binary payload has an ACK flag, little-endian
+32-bit ticket, little-endian 16-bit byte offset and 1–80 data bytes.
+Each group of up to four frames ends in a cumulative byte acknowledgment.
+Slow responses reduce the group size. A failed transfer must be restarted.
+Legacy mode carries up to 40 bytes as hex per message.
+Invalid or interrupted updates leave a previously installed version intact.
+Packages have a separate dispatch lane. No listener, public catalog,
+automatic execution, or security sandbox was added. Emulator tests do not
+measure physical Bluetooth throughput or validate a handset.
+
+## Standalone bridge benchmark
+
+The kernel build and default catalog do not compile the benchmark. On Arch,
+run `make -C apps/speedtest publish` to add both packages to the current
+catalog. Publishing the default catalog again replaces that manifest.
+Run `make arm` and `make -C apps/speedtest check` for the isolated ARM test.
+
+In PiOS run `pkg install speedtest` once per boot. Use `pkg update speedtest`
+to replace an earlier version. No reboot is necessary for app-only changes.
+
+- `speedtest` downloads and installs or updates `/bin/linkdata` (32 KiB).
+  The app reads the VITA uptime before submission and after completion.
+  Its bytes/s include polling, storage, verification and installation.
+  The live Arch estimate uses client elapsed time. It can differ from the
+  final ARM measurement. Run `linkdata` to verify the 24 KiB test pattern
+  following the executable. Both packages use temporary installation slots.
+- `speedtest catalog` times 12 identical catalog replies in groups of three.
+  Compare only with the same manifest and identical response byte counts.
+- `speedtest echo` needs the newer kernel and bridge. It checks 12 messages
+  of 80 lowercase letters each, submitted in groups of three using
+  `NET_OP_ECHO` (11). The reported bytes/s are per direction over the full
+  round-trip interval. All three modes measure application traffic on the
+  local bridge. They do not estimate the raw radio rate or internet speed.

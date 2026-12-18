@@ -75,8 +75,10 @@ Each device has one remote session, shared among bridge clients.
 The local socket at `~/.local/state/pios/console.sock` accepts the Linux
 user. The bridge resolves allowed destinations in `tools/bridge.py`.
 `PIOS_IFACE` restricts curl to one interface. The phone does not assemble IP
-packets. The kernel handles one request at a time, with a 30-second timeout.
-The `/tmp` volume uses 128 KiB of RAM as FAT12. `/proc/version`,
+packets. The FIFO allows concurrent requests from different processes, with a
+30-second timeout for ordinary network work.
+The `/tmp` volume uses a private SD session or the sparse FAT12 fallback.
+`/proc/version`,
 `/proc/uptime`, `/proc/tasks`, `/proc/net`, `/proc/meminfo`, and
 `/proc/kmsg` are virtual reads. Each terminal starts a user-mode `sh` process
 on its first command. The line goes into the tty queue, and the shell reads
@@ -86,7 +88,8 @@ it using `SYS_READ`. Every command uses descriptor and service system calls:
 `SYS_UTIME`/`SYS_MOVE`/`SYS_MOUNT`/`SYS_UMOUNT` for directories and metadata;
 `SYS_LIGHT`/`SYS_TASK`/`SYS_NET`/`SYS_SHUTDOWN`/`SYS_KLOG`/
 `SYS_PROCS`/`SYS_JOB`/`SYS_FSLOG` for small privileged services; and
-`SYS_SPAWN`/`SYS_WAIT` for `run`. There is no `SYS_SHELL` bridge:
+`SYS_SPAWN`/`SYS_WAIT` to run ARM executables. The utilities share one ELF in
+`/bin`, but run in a child process. There is no `SYS_SHELL` bridge:
 syscall 15 returns `ENOSYS`. The process owns its working directory;
 `cd` calls `SYS_CHDIR`, and Tab completion looks up the tty's `sh` through
 `proc_shell_cwd`. If the embedded shell ELF fails to load, the kernel logs
@@ -133,9 +136,10 @@ syscall 15 returns `ENOSYS`. The process owns its working directory;
 - The loader accepts little-endian ARM ELF32 (`ET_EXEC`, `EM_ARM`) with up
   to 16 `PT_LOAD` segments. It verifies `filesz <= memsz`, bounds, and a
   mapped entry point, zeros BSS, and loads from the embedded blob or a FAT
-  path (`/tmp`, `/sd`, `/internal`, `/stock`). The final embedded shell
-  blob is 12,142 bytes and includes `top`. `run` passes no arguments or
-  environment; there is no dynamic linking, `brk`, `mmap`, or Linux/POSIX ABI.
+  path (`/tmp`, `/sd`, `/internal`, `/stock`). The shell and the system
+  multicall ELF are separate. The loader copies bounded arguments to the
+  new stack; see [the argument ABI](apps.md#argument-abi). There is no
+  environment vector, dynamic linking, `brk`, `mmap`, or Linux/POSIX ABI.
 - Current limitations: drivers and network tasks remain cooperative kernel
   tasks, accessible only through small service syscalls that do not support
   arbitrary execution. There is no devpts, termios, process group, PTY,
@@ -175,7 +179,7 @@ responses.
   card.
 - `ping` to the bridge returned in 435 ms, including polling. Linux
   performed the loopback ICMP test. `get example` returned HTML in
-  `/tmp/http`, using HTTPS at the bridge and L2CAP to the device. This does
+  `/tmp/http` (the former singleton; results now return to the foreground app), using HTTPS at the bridge and L2CAP to the device. This does
   not demonstrate GPRS on the phone.
 - Check the panel and keyboard visually, and verify reconnection and
   shutdown in separate tests. An `ENOENT` in the local log means the command
@@ -213,12 +217,25 @@ context are still missing. PiOS sends no commands to the internal modem.
 
 ## Storage
 
+The volatile `/internal` copy-on-write overlay allocates RAM pages only
+after changes, instead of reserving 77 KiB at boot. It still never writes
+internal NOR. Changes vanish when PiOS reboots.
+
 The stack uses [FatFs R0.16](../vendor/fatfs/README.md). The SDIO and NV
 indexing drivers were adapted from the pi-os tests. `fs/block.c` exposes
 separate volumes and bounds-checks every operation. The kernel never formats
 the card or NOR flash. The emulator window creates a private image only when
 the file does not already exist. The native test uses an existing image
 specified by `PIOS_SD_IMAGE`. Do not open it from two instances.
+
+The default temporary volume is a new session under the PiOS-owned
+`/sd/PIOS-TMP` container when the card passes the mount and FAT checks.
+PiOS compares mirrored FAT sectors on access while the temporary volume is
+pinned. This is not a replacement for an offline filesystem check.
+No earlier session is erased. Without an eligible card, `/tmp` is FAT12
+with a 128 KiB logical size backed by on-demand 4 KiB page-pool allocations.
+Data-only pages are reclaimed when all their FAT entries become free.
+The virtual root stays protected whichever backend is active.
 
 On the device, `drivers/mmc/media.c` verifies each sector write by reading it
 back. The controller uses an aligned 512-byte DMA buffer. An error stops access
@@ -285,6 +302,25 @@ traffic. The session key and counters survive reconnection. Interrupted
 commands are not resent. The controller test in `tests/channel.c` uses a
 simulated mailbox.
 
+### Bluetooth controls
+
+Use `bt status` on the Vita or through a live remote connection. It reports
+the link state, paging attempts, last HCI disconnect reason, receive idle time
+and longest gap between radio polls. These values are from the current boot.
+The Arch log classifies timed-out requests by their kind and send/receive
+phase, without recording commands or payloads.
+
+The following commands must be entered on the Vita keypad, so they still
+work when the Arch terminal is offline:
+
+- `bt reconnect`: request a fresh connection to the Arch peer provisioned
+  at boot. The request is asynchronous; check `bt status` for the result.
+- `bt pause`: disconnect and stop automatically connecting to that peer.
+- `bt resume`: resume the automatic connection attempt after a pause.
+
+Pausing the connection is not a radio power switch. A reconnect or pause
+ends remote sessions on the old link; open new ones after reconnection.
+
 ### Physical storage and reconnection test
 
 The first 89,600-byte image mounted the FAT32 card. The synchronous `df`
@@ -294,6 +330,16 @@ confirmed reauthentication without reboot. The next `ping` took 453 ms and the
 second `df` took 77 ms. This demonstrates a cause of a timeout without
 attributing the earlier drop to the SD card. The count found 15,489,024 usable
 512-byte sectors, 120 of them in use. The test did not write to the media.
+
+### FAT32 recovery over the stock USB connection
+
+On this Vita IV, the original firmware's USB mass-storage mode timed out on
+120 KiB requests. Reducing the Arch block device's request limit to 16 KiB
+let `fsck.fat -n -v` complete on the unmounted microSD partition. It found
+two intact but different FAT copies and a dirty flag. After backing up the
+accessible files, an interactive repair used the first FAT and cleared the
+dirty flag without formatting. A second read-only check found neither
+problem. This verifies the filesystem check on Arch, not writes from PiOS.
 
 ### Incremental FAT32 scan and CPU accounting
 
@@ -309,3 +355,59 @@ or load average. Unsigned subtraction handles counter wraparound. The first
 sample, intervals under 100 ms or over one hour, and reused slots cannot
 produce a percentage per PID without a valid baseline. The client queries
 `top`, `cpu`, `procs`, and `ps` sequentially, so the tables are not atomic.
+
+### Optional userspace swap
+
+Choose either tier, or enable both:
+- `swapon ram 128K` uses compressed RAM only; it does not require a card.
+- `swapon /sd/PIOS.SWP 8M` uses the chosen file on writable FAT microSD.
+  PiOS creates it on demand, or reuses its own swap files. Existing unrelated
+  files are left untouched.
+- `swapon --show` lists the enabled tiers, path and usage. `swapoff` or
+  `swapoff -a` disables both. Disable swap before resizing an active tier.
+
+Sizes use KiB by default; `K`/`KB`/`KiB` and `M`/`MB`/`MiB` ignore case. They must be multiples
+of 4 KiB, at most 256 KiB of compressed RAM and 8 MiB of microSD backing.
+If both are selected, the kernel tries compressed RAM first. The SD limit
+is a ceiling, not a guarantee of free card space. The internal NOR is not
+used. The `top` RAM line shows total usable, used and available. It
+accounts for the heap and managed pages, including pages actually allocated
+by the sparse RAM-backed `/tmp`. An empty RAM-backed `/tmp` does not reserve
+128 KiB. Hardware and boot reservations are excluded. PiOS has no reclaimable
+file cache in this calculation, so available equals free.
+On the Vita, T/U/A abbreviate total/used/available. VRAM and Swap SD
+appear on separate lines only while their tiers are enabled. The machine-readable `swapon status` reports in order:
+uncompressed data in RAM, RAM occupied, RAM limit, SD occupied and SD limit.
+
+Only inactive user pages may be evicted on allocation pressure. A missing
+page is restored before userspace or a kernel copy touches it. The kernel,
+LCD and Bluetooth reservations are not pageable. Swap limits are not extra
+physical RAM, and do not lift the per-process address space/page limit.
+Heavy use of the microSD can hurt responsiveness.
+
+Use `swapoff` before removing or exporting the card. It can return
+`ENOMEM` when not enough physical frames are free; close apps and retry.
+Do not remove the card with swap active. Swap contents are not persistent
+process state; an interrupted boot does not resume from them.
+The selected SD file grows on demand and is pinned while SD swap is
+active. It is not encrypted: page contents can remain readable on the card
+after disabling swap. Activation and subsequent writes check key FAT
+consistency markers, but do not replace an offline filesystem check.
+
+### Persistent Arch USB queue
+
+The user service `pios-usb.service` runs the RAM-only Vita loader and
+Bluetooth bridge. On Arch, stage a compiled image with `make queue-usb`,
+or run `sh tools/queue-usb.sh path/to/pios.bin`. This atomically replaces
+the next image without interrupting the running Vita or restarting the
+service. Every load uses a private snapshot of the queued image.
+
+With the Vita powered off, hold **1** while reconnecting USB. The service
+retries an initial handshake error up to three total attempts for the same
+attachment, then waits for another unplug/replug. A partial boot is not
+retried against the same USB attachment. A successful boot keeps the
+Bluetooth bridge active while waiting for a subsequent USB connection.
+A service started with a device already attached waits for a fresh
+connection rather than touching a device that may be in normal mode.
+
+Follow the service with `journalctl --user -u pios-usb -f`.
