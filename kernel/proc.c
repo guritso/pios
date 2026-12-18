@@ -1579,6 +1579,9 @@ static void handle_syscall(struct trapframe *tf)
         tf->r[0] = (uint32_t)(int)rc;
         break;
     }
+    case SYS_DUP:
+        tf->r[0] = fd_dup(current, tf->r[0], tf->r[1]);
+        break;
     case SYS_OPEN: {
         char path[PROC_PATH];
         int rc = copy_string_from_user(current, tf->r[0], path, sizeof path);

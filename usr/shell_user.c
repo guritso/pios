@@ -13,17 +13,48 @@ static int identifier(char c, int first)
            (!first && c >= '0' && c <= '9');
 }
 
+struct redirect { int fd, flags; char *path; };
+static struct redirect redirects[LINE_CAP];
+static unsigned nredirect;
+
 static int split(char *s, char **argv)
 {
     static char words[PROC_ARG_BYTES];
     char *out = words, *end = words + sizeof words;
-    int argc = 0;
+    int argc = 0, target = 0;
+    nredirect = 0;
     while (*s) {
         if (*s == ' ' || *s == '\t') { s++; continue; }
-        if (argc == PROC_ARGC) return -E2BIG_;
-        argv[argc++] = out;
+        int explicit_fd = *s >= '0' && *s <= '2' && (s[1] == '>' || s[1] == '<');
+        if (*s == '>' || *s == '<' || explicit_fd) {
+            if (target) return -EINVAL_;
+            struct redirect *r = &redirects[nredirect++];
+            r->fd = explicit_fd ? *s++ - '0' : *s == '>';
+            char op = *s++;
+            if (op == '>' && *s == '&') {
+                s++;
+                if (*s < '0' || *s > '2') return -EINVAL_;
+                r->flags = *s++ - '0';
+                r->path = 0;
+            } else {
+                r->flags = op == '<' ? O_RDONLY : O_CREAT | O_WRONLY | O_TRUNC;
+                if (op == '>' && *s == '>') {
+                    s++;
+                    r->flags = O_CREAT | O_WRONLY | O_APPEND;
+                }
+                target = 1;
+            }
+            continue;
+        }
+        if (target) {
+            redirects[nredirect - 1].path = out;
+            target = 0;
+        } else {
+            if (argc == PROC_ARGC) return -E2BIG_;
+            argv[argc++] = out;
+        }
         char quote = 0;
-        while (*s && (quote || (*s != ' ' && *s != '\t'))) {
+        while (*s && (quote || (*s != '>' && *s != '<' && *s != ' ' && *s != '\t'))) {
             char c = *s++;
             if (c == quote) { quote = 0; continue; }
             if (!quote && (c == '"' || c == 39)) { quote = c; continue; }
@@ -52,6 +83,7 @@ static int split(char *s, char **argv)
         if (out == end) return -E2BIG_;
         *out++ = 0;
     }
+    if (target) return -EINVAL_;
     argv[argc] = 0;
     return argc;
 }
@@ -205,7 +237,7 @@ static void dispatch(int argc, char **argv)
     if (pid < 0) {
         if (!legacy && pid == -ENOENT_) {
             sys_fslog(FSLOG_UNKNOWN, pid);
-            put("ENOENT: help");
+            err_text("ENOENT: help");
         } else put_err(pid);
         return;
     }
@@ -218,11 +250,8 @@ static void dispatch(int argc, char **argv)
     }
 }
 
-static void run_line(char *text)
+static void execute(int argc, char **argv)
 {
-    char *argv[PROC_ARGC + 1];
-    int argc = split(text, argv);
-    if (argc <= 0) { put_err(argc); return; }
     int n = 0;
     while (n < argc && identifier(argv[n][0], 1)) {
         char *s = argv[n];
@@ -243,6 +272,36 @@ static void run_line(char *text)
     for (unsigned i = 0; i < sizeof saved; i++) b[i] = a[i];
     exported = flags;
     env_index();
+}
+
+static int duplicate(int src, int dst)
+{
+    return svc3(SYS_DUP, src, dst, 0);
+}
+
+static void run_line(char *text)
+{
+    char *argv[PROC_ARGC + 1];
+    int argc = split(text, argv);
+    if (argc < 0) { put_err(argc); return; }
+    int saved[3] = {-1, -1, -1};
+    int rc = 0;
+    for (unsigned i = 0; i < nredirect; i++) {
+        struct redirect *r = &redirects[i];
+        int *old = &saved[r->fd];
+        if (*old < 0 && (*old = duplicate(r->fd, -1)) < 0) { rc = *old; break; }
+        int fd = r->path ? sys_open(r->path, r->flags) : r->flags;
+        if (fd < 0) { rc = fd; break; }
+        rc = duplicate(fd, r->fd);
+        if (r->path) sys_close(fd);
+        if (rc < 0) break;
+    }
+    if (rc < 0) put_err(rc);
+    else if (argc) execute(argc, argv);
+    for (int i = 0; i < 3; i++) if (saved[i] >= 0) {
+        duplicate(saved[i], i);
+        sys_close(saved[i]);
+    }
 }
 
 __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)

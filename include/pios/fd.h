@@ -3,6 +3,7 @@
 #include "pios/proc.h"
 
 void fd_stdio(struct proc *p, int tty);
+int fd_dup(struct proc *, int, int);
 int fd_inherit(struct proc *dst, const struct proc *src);
 int fd_volume_busy(unsigned drive);
 void fd_close_all(struct proc *p);

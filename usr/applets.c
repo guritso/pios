@@ -186,6 +186,16 @@ static void cmd_ls(int argc, char **argv)
 
 static void cmd_cat(int argc, char **argv)
 {
+    if (argc == 1 || (argc == 2 && str_eq(argv[1], "-"))) {
+        char buf[128];
+        int n;
+        while ((n = sys_read(0, buf, sizeof buf)) > 0) {
+            int rc = sys_write(1, buf, n);
+            if (rc != n) { fail(rc < 0 ? rc : -EIO_); return; }
+        }
+        if (n < 0) fail(n);
+        return;
+    }
     const char *first = argc > 1 ? argv[1] : "";
     const char *offset_arg = argc > 2 ? argv[2] : "";
     if (argc > 3 || !*first) {

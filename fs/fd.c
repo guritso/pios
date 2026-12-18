@@ -15,7 +15,7 @@ int vfs_lookup(const char *base, const char *in, char *rooted, char *native);
 struct kfile {
     uint8_t used;
     uint8_t flags;
-    uint8_t refs;
+    unsigned refs;
     FIL fil;
 };
 
@@ -23,7 +23,7 @@ enum { KDIR_FAT = 0, KDIR_ROOT = 1, KDIR_PROC = 2, KDIR_BIN = 3, KDIR_DEV };
 
 struct kdir {
     uint8_t used;
-    uint8_t refs;
+    unsigned refs;
     uint8_t kind;
     uint16_t pos;
     DIR dir;
@@ -31,7 +31,7 @@ struct kdir {
 
 struct kvirt {
     uint8_t used;
-    uint8_t refs;
+    unsigned refs;
     uint8_t kind;
     uint32_t off;
     struct bin_image *app;
@@ -39,8 +39,8 @@ struct kvirt {
 
 struct kpipe {
     uint8_t used;
-    uint8_t readers;
-    uint8_t writers;
+    unsigned readers;
+    unsigned writers;
     uint8_t *buf;
     unsigned head;
     unsigned tail;
@@ -114,6 +114,41 @@ void fd_stdio(struct proc *p, int tty)
     p->fds[2].flags = O_WRONLY;
 }
 
+static void fd_ref(const struct pfd *e)
+{
+    if (e->type == FD_FAT) {
+        kfiles[e->index].refs++;
+    } else if (e->type == FD_DIR) {
+        kdirs[e->index].refs++;
+    } else if (e->type == FD_VIRTUAL) {
+        kvirts[e->index].refs++;
+    } else if (e->type == FD_PIPE) {
+        if ((e->flags & 3) == O_RDONLY)
+            pipes[e->index].readers++;
+        else
+            pipes[e->index].writers++;
+    }
+}
+
+/* Negative destination saves a private copy for shell restoration. */
+int fd_dup(struct proc *p, int src, int dst)
+{
+    if ((unsigned)src >= MAX_FDS || !p->fds[src].type || dst >= MAX_FDS)
+        return -EBADF_;
+    if (src == dst) return dst;
+    struct pfd copy = p->fds[src];
+    if (copy.type == FD_FB || copy.type == FD_INPUT) return -EINVAL_;
+    copy.flags &= 127;
+    if (dst < 0) {
+        dst = alloc_fd(p);
+        if (dst < 0) return dst;
+        copy.flags |= 128;
+    } else if (p->fds[dst].type) fd_close(p, dst);
+    fd_ref(&copy);
+    p->fds[dst] = copy;
+    return dst;
+}
+
 int fd_inherit(struct proc *dst, const struct proc *src)
 {
     for (int i = 0; i < MAX_FDS; ++i) {
@@ -132,18 +167,9 @@ int fd_inherit(struct proc *dst, const struct proc *src)
         struct pfd *e = &dst->fds[i];
         if (e->type == FD_FB || e->type == FD_INPUT) {
             free_fd_slot(dst, i);
-        } else if (e->type == FD_FAT) {
-            kfiles[e->index].refs++;
-        } else if (e->type == FD_DIR) {
-            kdirs[e->index].refs++;
-        } else if (e->type == FD_VIRTUAL) {
-            kvirts[e->index].refs++;
-        } else if (e->type == FD_PIPE) {
-            if ((e->flags & 3) == O_RDONLY)
-                pipes[e->index].readers++;
-            else
-                pipes[e->index].writers++;
-        }
+        } else if (e->flags & 128) {
+            free_fd_slot(dst, i);
+        } else fd_ref(e);
     }
     return 0;
 }
@@ -266,6 +292,14 @@ int fd_open(struct proc *p, const char *path, int flags)
     if (!vfs_canon(base, path, rooted))
         return -EINVAL_;
 
+    if (!strcmp(rooted, "/dev/null")) {
+        if (flags & O_DIRECTORY) return -ENOTDIR_;
+        int fd = alloc_fd(p);
+        if (fd < 0) return fd;
+        p->fds[fd].type = FD_NULL;
+        p->fds[fd].flags = acc;
+        return fd;
+    }
     int screen = !strcmp(rooted, "/dev/fb0");
     if (screen || !strcmp(rooted, "/dev/input0")) {
         if (flags & O_DIRECTORY) return -ENOTDIR_;
@@ -445,6 +479,7 @@ long fd_read(struct proc *p, int fd, void *buf, uint32_t len)
         return -EBADF_;
     if (!len)
         return 0;
+    if (e->type == FD_NULL) return 0;
     if (e->type == FD_CONSOLE)
         return tty_console_read(p->tty, buf, len);
     if (e->type == FD_INPUT) return input_read(buf, len);
@@ -506,6 +541,7 @@ long fd_write(struct proc *p, int fd, const void *buf, uint32_t len)
     struct pfd *e = &p->fds[fd];
     if (!fd_writable(e))
         return -EBADF_;
+    if (e->type == FD_NULL) return (long)len;
     if (e->type == FD_CONSOLE)
         return tty_console_write(p->tty, buf, len);
     if (e->type == FD_FB) return fb_write(buf, len);
@@ -619,8 +655,9 @@ int fd_getdents(struct proc *p, int fd, char *name, uint32_t cap)
                 return 0;
             s = root_names[d->pos++];
         } else if (d->kind == KDIR_DEV) {
-            if (d->pos >= 2) return 0;
-            s = d->pos++ ? "input0" : "fb0";
+            static const char *const names[] = {"fb0", "input0", "null"};
+            if (d->pos >= 3) return 0;
+            s = names[d->pos++];
         } else if (d->kind == KDIR_BIN) {
             s = bin_name(d->pos++);
             if (!s) return 0;

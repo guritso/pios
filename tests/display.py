@@ -8,7 +8,7 @@ from tty_wire import foreground_id
 
 v = Vita()
 cmd = v.command
-assert cmd("ls /dev").split() == ["fb0", "input0"]
+assert cmd("ls /dev").split() == ["fb0", "input0", "null"]
 ticket = foreground_id(cmd("pkg -S sky"))
 assert cmd("@pkgpoll") == ticket + " pkg:install:sky"
 for packet in packet_stream(ticket, Path("build/sky.elf").read_bytes()):

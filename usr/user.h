@@ -206,101 +206,109 @@ static inline void put_status(int rc)
     put_uint((unsigned)rc);
 }
 
+static inline void err_text(const char *s)
+{
+    sys_write(2, s, text_len(s));
+}
+
 static inline void put_err(int rc)
 {
     if (!rc)
         return;
     switch (-rc) {
     case EPERM_:
-        put("EPERM");
+        err_text("EPERM");
         return;
     case ENOENT_:
-        put("ENOENT");
+        err_text("ENOENT");
         return;
     case EINTR_:
-        put("EINTR");
+        err_text("EINTR");
         return;
     case E2BIG_:
-        put("E2BIG");
+        err_text("E2BIG");
         return;
     case EIO_:
-        put("EIO");
+        err_text("EIO");
         return;
     case EBADF_:
-        put("EBADF");
+        err_text("EBADF");
         return;
     case ECHILD_:
-        put("ECHILD");
+        err_text("ECHILD");
         return;
     case EAGAIN_:
-        put("EAGAIN");
+        err_text("EAGAIN");
         return;
     case ENOMEM_:
-        put("ENOMEM");
+        err_text("ENOMEM");
         return;
     case EACCES_:
-        put("EACCES");
+        err_text("EACCES");
         return;
     case EFAULT_:
-        put("EFAULT");
+        err_text("EFAULT");
         return;
     case EBUSY_:
-        put("EBUSY");
+        err_text("EBUSY");
         return;
     case EEXIST_:
-        put("EEXIST");
+        err_text("EEXIST");
         return;
     case EXDEV_:
-        put("EXDEV: use cp");
+        err_text("EXDEV: use cp");
         return;
     case ENODEV_:
-        put("ENODEV");
+        err_text("ENODEV");
         return;
     case ENOTDIR_:
-        put("ENOTDIR");
+        err_text("ENOTDIR");
         return;
     case EISDIR_:
-        put("EISDIR");
+        err_text("EISDIR");
         return;
     case EINVAL_:
-        put("EINVAL");
+        err_text("EINVAL");
         return;
     case EMFILE_:
-        put("EMFILE");
+        err_text("EMFILE");
         return;
     case ENOSPC_:
-        put("ENOSPC");
+        err_text("ENOSPC");
         return;
     case EROFS_:
-        put("EROFS");
+        err_text("EROFS");
         return;
     case EPIPE_:
-        put("EPIPE");
+        err_text("EPIPE");
         return;
     case ENAMETOOLONG_:
-        put("ENAMETOOLONG");
+        err_text("ENAMETOOLONG");
         return;
     case ENOSYS_:
-        put("ENOSYS");
+        err_text("ENOSYS");
         return;
     case ENOTEMPTY_:
-        put("ENOTEMPTY");
+        err_text("ENOTEMPTY");
         return;
     case ENODATA_:
-        put("ENODATA: clock");
+        err_text("ENODATA: clock");
         return;
     case ENETDOWN_:
-        put("ENETDOWN");
+        err_text("ENETDOWN");
         return;
     case ETIMEDOUT_:
-        put("ETIMEDOUT");
+        err_text("ETIMEDOUT");
         return;
     case ENOTFAT_:
-        put("ENOTFAT");
+        err_text("ENOTFAT");
         return;
     default:
-        put("-E");
-        put_uint(0u - (unsigned)rc);
+        err_text("-E");
+        unsigned n = 0, v = 0u - (unsigned)rc;
+        char digits[10];
+        do { digits[n++] = '0' + v % 10; v /= 10; } while (v);
+        while (n) sys_write(2, &digits[--n], 1);
         return;
     }
 }

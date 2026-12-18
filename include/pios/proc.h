@@ -77,7 +77,7 @@ enum {
     SYS_FSTAB = 42,
     SYS_PKG = 43,
     /* 44 retired with the display flag. */
-    SYS_SPAWNVE = 45, SYS_EXECVE = 46, SYS_GETPGRP = 47,
+    SYS_SPAWNVE = 45, SYS_EXECVE = 46, SYS_GETPGRP = 47, SYS_DUP = 48,
 };
 
 enum { SWAP_OP_STATUS = 0, SWAP_OP_OFF = 2, SWAP_OP_RAM, SWAP_OP_SD, SWAP_OP_SHOW };
@@ -143,7 +143,7 @@ enum {
     FD_PIPE = 3,
     FD_DIR = 4,
     FD_VIRTUAL = 5,
-    FD_FB, FD_INPUT,
+    FD_FB, FD_INPUT, FD_NULL,
 };
 
 enum {
