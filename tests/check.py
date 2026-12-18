@@ -13,7 +13,7 @@ from proc import compile_user_elf
 from tty_wire import foreground_id
 from boot import packet
 from bridge import Session, fetch, local_request, wire_reply
-from packages import BinaryPump, PackagePump, catalog, digest, listing, packet_stream, publish
+from packages import BinaryPump, PackagePump, LEGACY_BYTES, MAX_BYTES, catalog, digest, listing, packet_stream, publish
 
 
 class Tests(unittest.TestCase):
@@ -576,6 +576,9 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.cmd("@window"), "4")
 
         class Link:
+            def getsockopt(self, *args):
+                return (480).to_bytes(2, "little") + bytes(10)
+
             def send(self, packet):
                 vita.cpu.mem_write(vita.buffer, packet)
                 vita.call("remote_enqueue", vita.buffer, len(packet))
@@ -647,6 +650,115 @@ class Tests(unittest.TestCase):
             self.assertEqual(self.v.session.batch(link, [bad]), ["EINVAL"])
             self.assertEqual(self.result(ticket), "EINVAL")
             self.assertEqual(self.cmd("hello"), "Hello from /bin/hello!\n")
+
+    def test_large_package_install_update_rollback(self):
+        from bridge import Radio
+        image = compile_user_elf(r"""
+            static const volatile unsigned char data[70004] = {
+                [0]='X', [70000]='W', [70001]='I', [70002]='D', [70003]='E'};
+            void _start(void) {
+                char msg[5];
+                for (int i=0; i<4; ++i) msg[i]=(char)data[70000+i];
+                msg[4]='\n'; sys_write(1, msg, 5); sys_exit(0);
+            }
+        """)
+        self.assertGreater(image.rfind(b"WIDE"), 65535)
+        link = self.arm_link()
+        radio = Radio(self.v.session, link)
+        self.assertEqual(radio.package_limit, MAX_BYTES)
+        pump = BinaryPump()
+        self.assertEqual(pump.limit, LEGACY_BYTES)
+        pump.limit, pump.chunk, pump.credit = radio.package_limit, radio.active_chunk, radio.active_window
+        pump.pipeline = True
+
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"PIOS_APP_CATALOG": temp}):
+            folder = Path(temp)
+            app = folder / "input.elf"
+            def put(action, blob, corrupt=False):
+                app.write_bytes(blob)
+                publish(folder, [f"wide={app}", "hello=build/hello.elf"])
+                # A large entry cannot make an older device's small packages unusable.
+                self.assertTrue(catalog("hello", folder, limit=LEGACY_BYTES))
+                with self.assertRaises(ValueError): catalog("wide", folder, limit=LEGACY_BYTES)
+                ticket = self.submit("pkg " + action + " wide")
+                wide = len(blob) > 65536
+                flags, prefix = ((4, 5), 9) if wide else ((0, 1), 7)
+                past64 = False
+                for tick in range(2000):
+                    work = pump.plan(tick, radio.active_window)
+                    frames = [cmd for cmd, cb in work]
+                    for i, frame in enumerate(frames):
+                        if not isinstance(frame, bytes): continue
+                        self.assertIn(frame[0], flags)
+                        self.assertLessEqual(len(frame), 455)
+                        offset = int.from_bytes(frame[5:prefix], "little")
+                        past64 |= offset > 65535
+                        if corrupt and offset + len(frame) - prefix == len(blob):
+                            frames[i] = frame[:-1] + bytes([frame[-1] ^ 1])
+                    replies = self.v.session.batch(link, frames, radio.active_window)
+                    for (_, cb), reply in zip(work, replies):
+                        if cb: cb(reply)
+                    if not pump.ticket: break
+                if len(blob) >= 65536 + pump.chunk:
+                    self.assertTrue(past64)
+                return self.result(ticket)
+
+            base = Path("build/hello.elf").read_bytes()
+            self.assertEqual(put("install", base.ljust(65536, b"\0")), "installed /bin/wide")
+            self.assertEqual(put("update", base.ljust(65537, b"\0")), "updated /bin/wide")
+            self.assertEqual(put("update", image), "updated /bin/wide")
+            self.assertEqual(self.cmd("wide"), "WIDE\n")
+            updated = image.replace(b"WIDE", b"NEXT").ljust(MAX_BYTES, b"\0")
+            self.assertEqual(put("update", updated), "updated /bin/wide")
+            self.assertEqual(self.cmd("wide"), "NEXT\n")
+            # The staging allocation and temporary process pages must both return.
+            baseline = self.cmd("free")
+            self.assertIn("free ", baseline)
+            self.assertEqual(put("update", updated, corrupt=True), "EIO")
+            self.assertEqual(self.cmd("wide"), "NEXT\n")
+            self.assertEqual(self.cmd("free"), baseline)
+            ticket = self.submit("pkg update wide")
+            self.assertEqual(self.cmd("@pkgpoll"), ticket + " pkg:update:wide")
+            self.assertEqual(self.cmd(next(packet_stream(ticket, updated))), "OK")
+            self.assertEqual(self.cmd(f"@pkg {ticket} part 0 7f454c46"), "OK")
+            self.assertEqual(self.cmd(f"@pkg {ticket} end"), "EINVAL")
+            self.assertEqual(self.result(ticket), "EINVAL")
+            self.assertEqual(self.cmd("wide"), "NEXT\n")
+            self.assertEqual(self.cmd("free"), baseline)
+            app.write_bytes(updated + b"x")
+            with self.assertRaises(ValueError): publish(folder, [f"wide={app}"])
+
+    def test_old_device_package_limit(self):
+        from bridge import Radio
+        link = self.arm_link()
+        # Actual ARM guest for install/errors; withhold only the new capability.
+        def command(_, cmd):
+            return "EINVAL" if cmd == "@pkgmax" else self.v.session.request(link, cmd)
+        radio = Radio(SimpleNamespace(request=command), link)
+        self.assertEqual(radio.package_limit, LEGACY_BYTES)
+        base = Path("build/hello.elf").read_bytes()
+        with tempfile.TemporaryDirectory() as temp, patch.dict(os.environ, {"PIOS_APP_CATALOG": temp}):
+            folder = Path(temp)
+            for name, size in [("small", LEGACY_BYTES), ("big", LEGACY_BYTES+1)]:
+                (folder / name).write_bytes(base.ljust(size, b"\0"))
+            publish(folder, [f"{n}={folder / n}" for n in ("small", "big")])
+            pump = BinaryPump()
+            pump.limit = radio.package_limit
+            for name, expected in [("small", "installed /bin/small"), ("big", "EINVAL")]:
+                ticket = self.submit("pkg install " + name)
+                for tick in range(1000):
+                    work = pump.plan(tick, 4)
+                    frames = [cmd for cmd, cb in work]
+                    binary = [frame for frame in frames if isinstance(frame, bytes)]
+                    if name == "big": self.assertFalse(binary)
+                    else: self.assertTrue(all(f[0] in (0, 1) for f in binary))
+                    replies = self.v.session.batch(link, frames)
+                    for (_, cb), reply in zip(work, replies):
+                        if cb: cb(reply)
+                    if not pump.ticket: break
+                self.assertEqual(self.result(ticket), expected)
+            self.assertEqual(self.cmd("small"), "Hello from /bin/hello!\n")
+            self.assertNotIn("big", self.list_bin())
 
     def test_replay(self):
         pkt = self.v.session.pack("write secret one")
@@ -1050,7 +1162,7 @@ class Tests(unittest.TestCase):
         self.assertNotIn("hello", self.list_bin())
         oversized = self.submit("pkg install hello")
         self.cmd("@pkgpoll")
-        self.assertEqual(self.cmd(f"@pkg {oversized} begin 32769 " + "0"*64), "EINVAL")
+        self.assertEqual(self.cmd(f"@pkg {oversized} begin {MAX_BYTES+1} " + "0"*64), "EINVAL")
         self.assertEqual(self.result(oversized), "EINVAL")
         stopped = self.submit("pkg install hello")
         self.cmd("@pkgpoll")

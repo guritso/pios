@@ -46,7 +46,7 @@ static int number(const char **s, unsigned *v)
 {
     unsigned n = 0, len = 0;
     while (**s >= '0' && **s <= '9') {
-        if (++len > 5)
+        if (++len > 6) /* The size and text fragment offset can exceed 99999. */
             return 0;
         n = n * 10 + (unsigned)(*(*s)++ - '0');
     }

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from bt_bench import stream
 from diagnostics import LOGGER, fault
-from packages import BinaryPump, PackagePump, listing
+from packages import BinaryPump, PackagePump, listing, peer_limit
 from tty_wire import command_allowed
 from term_sessions import ROUTED, Terminals
 from nacl.bindings import crypto_aead_xchacha20poly1305_ietf_decrypt as decrypt
@@ -30,7 +30,8 @@ class Session:
 
     def pack(self, command):
         if isinstance(command, bytes):
-            if not 8 <= len(command) <= 455 or command[0] > 3:
+            if (not 8 <= len(command) <= 455 or command[0] > 5
+                    or (command[0] >= 4 and len(command) < 10)):
                 raise ValueError("invalid package frame")
             data = command
         else:
@@ -258,6 +259,7 @@ class Radio:
         except OSError:
             self.mtu = 240
         self.window, self.chunk = 4, 80
+        self.package_limit = peer_limit(session.request(link, "@pkgmax"))
         caps = session.request(link, "@burst")
         if caps in ("16 448", "32 448"):
             self.window = int(caps.split()[0])
@@ -420,6 +422,7 @@ def serve(listener, key):
                         window = radio.active_window
                         pipeline.packages.chunk = radio.chunk
                         pipeline.packages.credit = window
+                        pipeline.packages.limit = radio.package_limit
                         pipeline.packages.pipeline = radio.window >= 16
                     sync_at = 0
                     pump = NetPump(pool)

@@ -9,7 +9,7 @@ import tempfile
 import time
 from pathlib import Path
 
-MAX_BYTES, MAX_ENTRIES = 32768, 4
+LEGACY_BYTES, MAX_BYTES, MAX_ENTRIES = 32768, 128 * 1024, 4
 NAME = re.compile(r"[a-z][a-z0-9-]{0,11}")
 HASH = re.compile(r"[0-9a-f]{64}")
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +27,11 @@ def digest(data):
     return hashlib.blake2b(data, digest_size=32).hexdigest()
 
 
+def peer_limit(reply):
+    match = re.fullmatch(r"([1-9][0-9]{0,7}) off32", reply)
+    return min(int(match[1]), MAX_BYTES) if match else LEGACY_BYTES
+
+
 def bounded(root, name, limit):
     # Open a regular leaf relative to the same directory FD; reject symlinks/devices/FIFOs.
     fd = os.open(name, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=root)
@@ -40,7 +45,7 @@ def bounded(root, name, limit):
         return b
 
 
-def catalog(name=None, folder=None):
+def catalog(name=None, folder=None, *, limit=MAX_BYTES):
     folder = Path(folder or os.environ.get("PIOS_APP_CATALOG") or ROOT / "build" / "catalog")
     root = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
     try:
@@ -62,6 +67,8 @@ def catalog(name=None, folder=None):
         if not valid_name(name) or name not in raw:
             raise FileNotFoundError("not in catalog")
         entry = raw[name]
+        if entry["size"] > limit:
+            raise ValueError("package exceeds the connected handset's limit")
         data = bounded(root, f"{name}-{entry['digest']}.elf", MAX_BYTES)
         if len(data) != entry["size"] or digest(data) != entry["digest"]:
             raise ValueError("digest/length mismatch")
@@ -100,6 +107,7 @@ class PackagePump:
     def __init__(self):
         self.stream = None
         self.due = 0
+        self.limit = None
 
     def tick(self, command):
         if self.stream is None:
@@ -115,7 +123,9 @@ class PackagePump:
                 return
             ticket, name = match.groups()
             try:
-                self.stream = packet_stream(ticket, catalog(name))
+                if self.limit is None:
+                    self.limit = peer_limit(command("@pkgmax"))
+                self.stream = packet_stream(ticket, catalog(name, limit=self.limit))
             except (OSError, ValueError) as e:
                 command(f"@pkg {ticket} {error_code(e)}")
                 return
@@ -172,6 +182,7 @@ class BinaryPump:
         self.offset = 0
         self.pipeline = False
         self.chunk = 80
+        self.limit = LEGACY_BYTES
         self.credit = 4
         self.control = None
 
@@ -181,7 +192,7 @@ class BinaryPump:
             return
         self.ticket, name = match.groups()
         try:
-            self.data = catalog(name)
+            self.data = catalog(name, limit=self.limit)
             self.control = f"begin {len(self.data)} {digest(self.data)}"
         except (OSError, ValueError) as e:
             self.control = error_code(e)
@@ -211,7 +222,9 @@ class BinaryPump:
         # a full stop. Bound each dispatch so terminals still make progress.
         packets = 3 * window if self.pipeline and credit == window else credit
         interval = max(1, window // 2) if packets > window else packets
-        stop = min(len(self.data), self.offset + packets * self.chunk)
+        wide = len(self.data) > 65536
+        chunk = self.chunk - 2 if wide else self.chunk
+        stop = min(len(self.data), self.offset + packets * chunk)
         started = time.monotonic()
         def ack(reply):
             if self.ticket is not None and reply == f"ack {stop}":
@@ -229,12 +242,13 @@ class BinaryPump:
                 self._done(reply)
 
         frames = []
-        for pos in range(self.offset, stop, self.chunk):
+        for pos in range(self.offset, stop, chunk):
             callback = None
-            if pos + self.chunk >= stop:
+            if pos + chunk >= stop:
                 callback = ack
             elif (len(frames) + 1) % interval == 0:
-                callback = lambda reply, end=pos + self.chunk: check(end, reply)
-            header = bytes([callback is not None]) + int(self.ticket, 16).to_bytes(4, 'little') + pos.to_bytes(2, 'little')
-            frames.append((header + self.data[pos:pos + self.chunk], callback))
+                callback = lambda reply, end=pos + chunk: check(end, reply)
+            flag = (4 if wide else 0) | int(callback is not None)
+            header = bytes([flag]) + int(self.ticket, 16).to_bytes(4, 'little') + pos.to_bytes(4 if wide else 2, 'little')
+            frames.append((header + self.data[pos:pos + chunk], callback))
         return frames

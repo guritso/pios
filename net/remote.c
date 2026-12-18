@@ -5,6 +5,7 @@
 #include "pios.h"
 #include "pios/net.h"
 #include "pios/pkg.h"
+#include "pios/bin.h"
 #include "net/bluetooth/channel.h"
 #ifdef __arm__
 #include "syscode.h"
@@ -107,15 +108,17 @@ static unsigned remote(const uint8_t *in, unsigned n, uint8_t *out)
         snprintf(reply, MSG, "rx %u %u", bench_bytes, decrypt_ms);
         goto respond;
     }
-    /* Binary package prefix: ACK flag, LE32 ticket, LE16 offset.
-     * The final fragment in each group acknowledges the contiguous prefix. */
-    if ((text[0] == 0 || text[0] == 1) && n >= 8 && n <= 7 + PKG_FRAGMENT) {
+    /* Binary package: ACK flag, LE32 ticket, LE16 (0/1) or LE32 (4/5)
+     * offset. Wide offsets trade two data bytes for the same frame size. */
+    if ((text[0] == 0 || text[0] == 1 || text[0] == 4 || text[0] == 5) &&
+        n > (text[0] & 4 ? 9u : 7u) && n <= 7 + PKG_FRAGMENT) {
         uint32_t ticket;
-        uint16_t offset;
+        uint32_t offset = 0;
+        unsigned wide = (text[0] & 4) != 0, prefix = wide ? 9 : 7;
         memcpy(&ticket, text + 1, sizeof ticket);
-        memcpy(&offset, text + 5, sizeof offset);
-        net_fragment(ticket, offset, (uint8_t *)text + 7, n - 7, reply);
-        if (!text[0]) return 0;
+        memcpy(&offset, text + 5, wide ? 4 : 2);
+        net_fragment(ticket, offset, (uint8_t *)text + prefix, n - prefix, reply);
+        if (!(text[0] & 1)) return 0;
         goto respond;
     }
     if (n >= LINE + ROUTE) return 0;
@@ -128,6 +131,8 @@ static unsigned remote(const uint8_t *in, unsigned n, uint8_t *out)
 #ifdef __arm__
     } else if (!strcmp(text, "@btinfo")) {
         channel_report(reply);
+    } else if (!strcmp(text, "@pkgmax")) {
+        snprintf(reply, MSG, "%u off32", BIN_MAX_BYTES);
     } else if (!strcmp(text, "@burst")) {
         snprintf(reply, MSG, "%u %u", RX_WINDOW, PKG_FRAGMENT);
     } else if (!strcmp(text, "@features")) {

@@ -187,8 +187,8 @@ class Disks(unittest.TestCase):
     def test_pkg_sd_generations_and_session_detach(self):
         from packages import packet_stream
 
-        # Size at the package limit, with valid ELF headers/program segments.
-        image = Path("build/hello.elf").read_bytes().ljust(32768, bytes(1))
+        # Exercise SD-backed generations and six-digit text offsets.
+        image = Path("build/hello.elf").read_bytes().ljust(100001, bytes(1))
         updated = image.replace(b"Hello from", b"Ready from")
         self.assertNotEqual(image, updated)
         self.format_image(16)

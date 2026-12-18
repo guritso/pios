@@ -83,12 +83,14 @@ in the bridge or emulator to select another directory. Downloads show received
 bytes, total bytes, and percentage on both the Vita and the Arch client.
 `pkg list` displays eight hexadecimal digits per digest, shortened to seven
 when needed to fit all entries in one 96-byte reply. Transfers use the full digest.
-PiOS keeps up to four apps (up to 32 KiB each), plus the optional manager
-override. With `/tmp` backed by a healthy microSD, downloads and validated
-ELF files live in its boot-specific temporary directory. Otherwise PiOS
-uses RAM. The authenticated download digest and ELF loader validate each
-generation before publication; the kernel checks the file blocks again
-as it reads them. Packages are not imported from earlier sessions.
+PiOS keeps up to four apps (up to **128 KiB** each), plus the optional
+manager override. With `/tmp` backed by a healthy microSD, downloads and
+validated ELF files live in its boot-specific temporary directory.
+Otherwise PiOS allocates RAM on demand; an update needs room for both
+generations until the previous one is released. The authenticated download
+digest and ELF loader validate each generation before publication; the
+kernel checks the file blocks again as it reads them. Packages are not
+imported from earlier sessions.
 An open descriptor keeps its original generation and blocks unmounting
 the card-backed `/tmp`. Unmounting invalidates unused card-backed packages;
 reboot clears all package registrations. Internal flash is not written.
@@ -144,8 +146,14 @@ size, full digest, and the ARM loader, then publishes atomically. On
 `pipeline-v1` the encrypted binary payload has an ACK flag, little-endian
 32-bit ticket, little-endian 16-bit byte offset and up to 80 data bytes
 on the initial pipeline. With `@burst`, the maximum is 448 data bytes
-within the negotiated outbound MTU minus 31 bytes. Cumulative ACKs at
-half-window intervals let packages refill the window before it empties.
+within the negotiated outbound MTU minus 31 bytes. The authenticated
+`@pkgmax` response `131072 off32` advertises the larger limit. Files over
+64 KiB use frame types 4/5 (no ACK/ACK) with 32-bit little-endian absolute
+offsets and two fewer data bytes per frame. An older handset without that
+capability keeps the 32 KiB bound and the original frame format.
+Update the bridge before adding packages larger than 32 KiB to its catalog.
+Cumulative ACKs at half-window intervals let packages refill the window
+before it empties.
 Slow responses reduce the group size. A failed transfer must be restarted.
 Legacy mode carries up to 40 bytes as hex per message.
 Invalid or interrupted updates leave a previously installed version intact.

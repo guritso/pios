@@ -1,7 +1,8 @@
 #pragma once
 #include <stdint.h>
 
-enum { BIN_MAX_BYTES = 32768, BIN_SLOTS = 4, BIN_NAME = 12 };
+/* File bytes, not a reservation. RAM updates may hold two generations. */
+enum { BIN_MAX_BYTES = 128 * 1024, BIN_SLOTS = 4, BIN_NAME = 12 };
 struct bin_image {
     const uint8_t *data;
     unsigned size, refs;
