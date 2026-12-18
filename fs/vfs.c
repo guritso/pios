@@ -188,7 +188,12 @@ static int tmp_path(const char *p)
  * handle locks alone do not prevent an ancestor rename. */
 int vfs_tmp_protected(const char *rooted)
 {
-    if (!tmp_sd_path() || strncmp(rooted,"/sd/",4)) return 0;
+    return tmp_sd_path() && tmp_sd_reserved(rooted);
+}
+
+int tmp_sd_reserved(const char *rooted)
+{
+    if (strncmp(rooted,"/sd/",4)) return 0;
     rooted+=4;
     const char *want="PIOS-TMP";
     for (;*want;++want,++rooted) {
@@ -203,6 +208,12 @@ int vfs_tmp_protected(const char *rooted)
  * when the temporary volume has a longer native backing path. */
 static int drive(const char *p, char *native)
 {
+    if (!strncmp(p,"/etc",4) && (!p[4] || p[4] == '/')) {
+        if (strlen(p)+2 >= PATH_CAP) return -ENAMETOOLONG_;
+        strcpy(native,"1:");
+        strcat(native,p);
+        return 1;
+    }
     for (unsigned d = 0; d < FF_VOLUMES; d++) {
         unsigned n = strlen(roots[d]);
         if (!strncmp(p, roots[d], n) && (!p[n] || p[n] == '/')) {
@@ -469,6 +480,7 @@ static const char *find_names(struct matches *m, char *parent, int dirs)
             candidate(m, roots[i] + 1, 1);
         candidate(m, "proc", 1);
         candidate(m, "bin", 1);
+        candidate(m, "etc", 1);
         return NULL;
     }
     if (!strcmp(full, "/bin")) {
@@ -595,7 +607,7 @@ static const char *dispatch(enum terminal tty, const char *cmd, char *arg, char 
     if (!first || (!*first && !IS("ls")) || !path(tty, first, full))
         return "EINVAL";
     if (IS("ls") && !strcmp(full, "/"))
-        return "/tmp /sd /internal /stock /proc /bin";
+        return "/tmp /sd /internal /stock /proc /bin /etc";
     if (IS("ls") && !strcmp(full, "/proc"))
         return "version uptime meminfo tasks net kmsg";
     if (IS("ls") && !strcmp(full, "/bin")) {

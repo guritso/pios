@@ -27,7 +27,7 @@ static BYTE *ram_blocks[RAM_BLOCKS];
 static BYTE *nv_overlay[(NV_SECTORS+PAGE_SECTORS-1)/PAGE_SECTORS];
 static BYTE nv_dirty[(NV_SECTORS+7)/8];
 static int sd_failed, counted_sd;
-static int tmp_sd_guard;
+static int tmp_sd_guard, fstab_guard;
 static DIR tmp_container, tmp_session;
 static char tmp_native[24];
 static unsigned scan_entry, scan_free;
@@ -39,8 +39,8 @@ static LBA_t verified_fat[2];
 enum { FAT_MATCH, FAT_MISMATCH, FAT_READ_ERROR };
 
 static int sd_volume_busy(unsigned drive);
-static int guards_sd(void) { return tmp_sd_guard || swap_sd_pinned(); }
-static const char *guard_owner(void) { return tmp_sd_guard ? "/tmp" : "swap"; }
+static int guards_sd(void) { return tmp_sd_guard || fstab_guard || swap_sd_pinned(); }
+static const char *guard_owner(void) { return fstab_guard ? "fstab" : tmp_sd_guard ? "/tmp" : "swap"; }
 
 static void sd_error(const char *operation, unsigned lba);
 
@@ -164,6 +164,31 @@ static int sd_health(const char *origin)
 }
 
 int sd_swap_health(void) { return sd_health("swap"); }
+
+/* Read the boot policy under the same mirror checks as /tmp and swap.
+ * The caller reserves one extra byte for the terminating NUL. */
+int sd_read_fstab(char *buf, unsigned capacity)
+{
+    int err = sd_health("fstab");
+    if (err) return err;
+    fstab_guard = 1;
+    FIL file;
+    FRESULT fr = f_open(&file, "1:/etc/fstab", FA_READ);
+    if (!fr) {
+        UINT count = 0;
+        if (f_size(&file) > capacity)
+            err = -E2BIG_;
+        else {
+            fr = f_read(&file, buf, f_size(&file), &count);
+            if (fr || count != f_size(&file)) err = -EIO_;
+            buf[count] = 0;
+            if (strlen(buf) != count) err = -EINVAL_;
+        }
+        fr = f_close(&file);
+    }
+    fstab_guard = 0;
+    return err ? err : fs_errno(fr);
+}
 
 static void sd_error(const char *operation, unsigned lba)
 {

@@ -92,7 +92,7 @@ class Vita:
         self.buffer = self.call("malloc", 512)
         self.call("proc_init")
         if auto_tmp:
-            self.call("tmp_mount_sd")
+            self.call("fstab_boot")
         self.session = Session(os.urandom(32))
         cpu.mem_write(self.buffer, self.session.key)
         self.call("remote_init", self.buffer)

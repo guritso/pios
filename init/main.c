@@ -84,7 +84,7 @@ int main(void)
     output("PiOS boot USB");
     refresh();
     provision();
-    (void)tmp_mount_sd(); /* One guarded attempt before user files/descriptors exist. */
+    fstab_boot();
     klog("bt", "provision", ready ? "ready" : "unavailable");
     printf("PiOS USB done, BT=%d\n", ready);
     fflush(stdout);
