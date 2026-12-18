@@ -106,4 +106,5 @@ build/vita: tools/vita.c | build
 .PHONY: install-vita
 install-vita: build/vita
 	install -d "$(HOME)/.local/bin"
-	ln -sfn "$(CURDIR)/build/vita" "$(HOME)/.local/bin/vita"
+	@set -eu; dest="$(HOME)/.local/bin/vita"; tmp=$$(mktemp "$$dest.XXXXXX"); \
+	trap 'rm -f "$$tmp"' EXIT; install -m755 build/vita "$$tmp"; mv -fT "$$tmp" "$$dest"

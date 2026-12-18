@@ -43,7 +43,8 @@ static char *request(const char *cmd)
     size_t len = strlen(cmd);
     if (send(linkfd, cmd, len, MSG_NOSIGNAL) != (ssize_t)len) fail("bridge write failed");
     ssize_t n;
-    do n = recv(linkfd, response, sizeof response, 0); while (n < 0 && errno == EINTR);
+    do n = recv(linkfd, response, sizeof response, MSG_TRUNC); while (n < 0 && errno == EINTR && !stopping);
+    if (n > (ssize_t)sizeof response) fail("oversized bridge reply");
     if (n < 1 || response[n-1] != '\n') fail("lost bridge connection");
     response[n-1] = 0;
     if (!strncmp(response, "ENOTCONN", 8)) fail(response);
@@ -63,7 +64,7 @@ static void decode(const char *s)
         putchar(byte(s));
         s += 2;
     }
-    if (fflush(stdout)) fail("terminal write failed");
+    if (fflush(stdout) || ferror(stdout)) fail("terminal write failed");
 }
 
 static void connect_bridge(int emu)
@@ -89,6 +90,35 @@ static void connect_bridge(int emu)
     if (strncmp(request("@open-tty/1"), "tty ", 4)) fail("private terminal unavailable");
 }
 
+static void once(char **args);
+
+/* An already running pre-PTY image still accepts one command per frame.
+ * Negotiate before consuming any input, never replay a command. */
+static void message_session(void)
+{
+    restore();
+    fprintf(stderr, "vita: bridge or image predates PTY support. Using command mode.\n");
+    char *line = NULL;
+    size_t cap = 0;
+    while (!stopping) {
+        if (isatty(0)) {
+            fputs("vita> ", stdout);
+            fflush(stdout);
+        }
+        if (getline(&line, &cap, stdin) < 0) break;
+        line[strcspn(line, "\r\n")] = 0;
+        if (!strcmp(line, "exit")) break;
+        if (!line[0]) continue;
+        if (strlen(line) > 111 || *line == '@') {
+            fputs("vita: invalid command frame\n", stderr);
+            continue;
+        }
+        char *args[] = {line, NULL};
+        once(args);
+    }
+    free(line);
+}
+
 static void interactive(void)
 {
     if (isatty(0)) {
@@ -100,20 +130,28 @@ static void interactive(void)
     }
     unsigned char input[54];
     char cmd[112];
-    int queued = 0, eof = 0, delay = 0;
+    int queued = 0, eof = 0, delay = 0, attached = 0;
     while (!stopping) {
         if (resized) {
             resized = 0;
             struct winsize size = {0};
             ioctl(0, TIOCGWINSZ, &size);
             snprintf(cmd, sizeof cmd, "@pty %04x%04x", size.ws_row ?: 24, size.ws_col ?: 80);
-            if (strcmp(request(cmd), "OK")) fail("PTY unavailable. Update the ARM image and bridge.");
+            char *reply = request(cmd);
+            if (!attached && !strcmp(reply, "EINVAL")) {
+                message_session();
+                return;
+            }
+            if (strcmp(reply, "OK")) fail("PTY unavailable. Update the ARM image and bridge.");
+            attached = 1;
         }
+        if (resized) continue;
         if (!queued && !eof) {
             struct pollfd fd = {0, POLLIN, 0};
             int rc = poll(&fd, 1, delay);
             if (rc < 0 && errno == EINTR) continue;
             if (rc < 0) fail(strerror(errno));
+            if (rc && (fd.revents & (POLLERR | POLLNVAL))) fail("terminal disconnected");
             if (rc) {
                 queued = read(0, input, sizeof input);
                 if (queued < 0) fail(strerror(errno));
@@ -169,19 +207,22 @@ static void once(char **args)
 int main(int argc, char **argv)
 {
     (void)argc;
-    int emu = 0;
+    int emu = 0, one_shot = 0;
     argv++;
     while (*argv) {
         if (!strcmp(*argv, "--emu")) emu = 1;
-        else if (!strcmp(*argv, "--once") || !strcmp(*argv, "--require-private")) {}
+        else if (!strcmp(*argv, "--once")) { one_shot = 1; argv++; break; }
+        else if (!strcmp(*argv, "--require-private")) {}
         else if (!strcmp(*argv, "--help")) {
             puts("Usage: vita [--emu] [--once COMMAND ...]");
             return 0;
         } else break;
         argv++;
     }
+    if (one_shot && !*argv) fail("--once requires a command");
     atexit(restore);
     struct sigaction action = {.sa_handler = notify};
+    signal(SIGPIPE, SIG_IGN);
     sigaction(SIGWINCH, &action, NULL);
     sigaction(SIGINT, &action, NULL);
     sigaction(SIGTERM, &action, NULL);
