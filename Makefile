@@ -4,7 +4,7 @@ PY = uv run --no-project --with unicorn --with pynacl python -B
 CORE = mm/heap.c mm/page.c kernel/sched.c kernel/log.c kernel/swap.c usr/shell.c fs/time.c fs/block.c fs/bin.c fs/vfs.c fs/fstab.c fs/copy.c drivers/mtd/nv.c tools/media.c vendor/fatfs/ff.c vendor/fatfs/ffunicode.c net/remote.c net/queue.c net/repository.c net/package.c crypto/monocypher.c
 FLAGS = -I. -Iinclude -std=c11 -Wall -Wextra -Werror -O2
 .PHONY: all arm check check-proc boot verify clean
-all: arm build/pios
+all: arm build/pios build/vita
 build:
 	mkdir -p build
 build/pack_reloc: vendor/fpdoom/pack_reloc/pack_reloc.c | build
@@ -56,8 +56,8 @@ build/pkg.elf: usr/app_pkg.c usr/pkg_cli.h usr/user_rt.c usr/user.h usr/env.h in
 app-catalog: build/hello.elf build/bench.elf build/pkg.elf build/sky.elf
 	python3 tools/packages.py --out build/catalog hello=build/hello.elf bench=build/bench.elf pkg=build/pkg.elf sky=build/sky.elf
 .PHONY: console sim
-console:
-	python3 tools/console.py
+console: build/vita
+	build/vita
 sim: build/pios
 	./build/pios
 
@@ -78,8 +78,8 @@ check-internet: arm
 	$(PY) tests/internet.py
 
 .PHONY: emu-console
-emu-console:
-	python3 tools/console.py --emu
+emu-console: build/vita
+	build/vita --emu
 
 .PHONY: check-storage
 check-storage: arm verify
@@ -98,3 +98,11 @@ usb-image: arm
 	python3 tools/usb_image.py
 queue-usb: usb-image
 	sh tools/queue-usb.sh build/pios-usb.bin
+
+build/vita: tools/vita.c | build
+	$(CC) -std=gnu11 -Os -Wall -Wextra -Werror -s $< -o $@
+
+.PHONY: install-vita
+install-vita: build/vita
+	install -d "$(HOME)/.local/bin"
+	ln -sfn "$(CURDIR)/build/vita" "$(HOME)/.local/bin/vita"
