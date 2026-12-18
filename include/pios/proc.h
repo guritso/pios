@@ -12,6 +12,7 @@ enum {
     PROC_NAME = 16,
     PROC_ARGC = 12,
     PROC_ARG_BYTES = 512,
+    PROC_ENVC = 16, PROC_ENV_BYTES = 384,
     NET_TICKET = 8,
 };
 
@@ -75,6 +76,8 @@ enum {
     SYS_TMP_SD = 41,
     SYS_FSTAB = 42,
     SYS_PKG = 43,
+    /* 44 retired with the display flag. */
+    SYS_SPAWNVE = 45, SYS_EXECVE = 46, SYS_GETPGRP = 47,
 };
 
 enum { SWAP_OP_STATUS = 0, SWAP_OP_OFF = 2, SWAP_OP_RAM, SWAP_OP_SD, SWAP_OP_SHOW };
@@ -139,6 +142,7 @@ enum {
     FD_PIPE = 3,
     FD_DIR = 4,
     FD_VIRTUAL = 5,
+    FD_FB, FD_INPUT,
 };
 
 enum {
@@ -238,6 +242,8 @@ struct proc {
     char waiting_ticket[NET_TICKET + 1];
     uint8_t blocked;
     uint8_t is_shell;
+    int pgid;
+    uint32_t tty_written;
     char name[PROC_NAME];
     char cwd[PROC_PATH];
     struct pfd fds[MAX_FDS];
@@ -274,9 +280,12 @@ int proc_create_elf_mem(const void *elf, unsigned elf_size, unsigned stack_pages
 int proc_spawn_path(const char *path, unsigned stack_pages, int tty, int ppid);
 void proc_run(void);
 int proc_kill(int pid, int sig);
+void proc_interrupt_group(int pid);
+int tty_device_access(const struct proc *p);
 int proc_wait(int pid, int *status);
 struct proc *proc_by_pid(int pid);
 void proc_wake_blocked(void);
+void proc_input_wake(int pid);
 void proc_net_wake(int pid);
 int tty_session_open(void);
 int tty_session_lookup(unsigned id);

@@ -21,6 +21,7 @@ static const char *const usage[APP_COUNT] = {
     [APP_df] = "df [-h]\nShow volume usage.\n  -h  readable sizes",
     [APP_dmesg] = "dmesg [OFFSET]\nRead kernel messages.\n\n  dmesg 5",
     [APP_echo] = "echo [TEXT ...]\nPrint arguments.\n\n  echo hello",
+    [APP_env] = "env\nList exported variables.",
     [APP_file] = "file [-b] [--] FILE\nIdentify file contents.\n  -b, --brief  type only\n\n  file /bin/sh",
     [APP_free] = "free\nShow memory usage.",
     [APP_get] = "get NAME\nFetch via the gateway.\n\n  get example",

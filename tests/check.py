@@ -62,17 +62,23 @@ class Tests(unittest.TestCase):
         return ticket
 
     def test_command_info(self):
+        def info(line):
+            # A timer slice in the applet returns a foreground handle.
+            reply = self.cmd(line)
+            ticket = foreground_id(reply)
+            return self.result(ticket) if ticket else reply
+
         commands = self.list_bin() + ["cd", "exit", "help", "run"]
         self.assertIn("file", commands)
         for name in commands:
             with self.subTest(command=name):
-                self.assertEqual(self.cmd(name + " --version"), name + " 1.0.0")
-                usage = self.cmd(name + " --help")
+                self.assertEqual(info(name + " --version"), name + " 1.0.0")
+                usage = info(name + " --help")
                 self.assertTrue(usage.startswith("Usage"), usage)
                 self.assertIn("--version", usage)
                 self.assertLessEqual(max(map(len, usage.splitlines())), 26)
                 if name not in ("ls", "df"):
-                    self.assertEqual(self.cmd(name + " -h"), usage)
+                    self.assertEqual(info(name + " -h"), usage)
 
     def test_bridge_local_disconnect(self):
         from unittest.mock import Mock

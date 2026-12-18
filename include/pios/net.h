@@ -5,6 +5,8 @@
 #define TTY_JOB_PREFIX "\036queued "
 #define TTY_JOB_DONE "done\n"
 #define TTY_JOB_PENDING "pending"
+#define TTY_JOB_BYTES "pending\n\036hex "
+#define TTY_JOB_LOG "pending\n\036log "
 #define TTY_JOB_PROGRESS TTY_JOB_PENDING "\n"
 int net_call(int pid, int notify_local, unsigned op, const char *arg, char *out);
 void net_poll(char *out, int packages);

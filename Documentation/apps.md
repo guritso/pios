@@ -18,12 +18,11 @@ ARM binary is not an application for this ABI.
 The default PATH is `/bin`. Bare commands do not try the current directory.
 Use `./app` or an explicit path such as `/sd/bin/app`. To set one shell's search
 list, enter `PATH=/sd/bin:/bin`; all entries must be absolute. `PATH=` disables
-bare command lookup; `PATH=/bin` restores the default. There is no shell
-expansion, pipeline syntax, or path variable inheritance into a new shell.
+bare command lookup; `PATH=/bin` restores the default. The shell expands variables and passes exported settings to children.
+See [sessions](sessions.md). Pipeline syntax remains unavailable.
 `run NAME [ARG...]` keeps the old current-directory-first lookup, then `/bin`,
 and reports the child's exit status. `run PATH [ARG...]` takes an explicit path.
-Quote filenames with spaces. Single or double quotes group one whole argument
-without expansion. `echo` and `write` join separated arguments with one space;
+Quote filenames with spaces. Single quotes preserve literal text. Double quotes allow variable expansion. `echo` and `write` join separated arguments with one space;
 quote text to preserve spaces within it.
 
 `help` enumerates the shell commands and current `/bin` entries, including
@@ -38,7 +37,7 @@ from the launcher.
 - On Thumb/ARM entry, `r0` contains `argc` and `r1` points to `argv`, a
   vector of 32-bit user pointers ending in `argv[argc] == NULL`.
   The array and NUL-terminated strings are copied to the new user stack,
-  with SP 8-byte aligned. There is no environment or auxiliary table.
+  with SP 8-byte aligned. Register r2 points at a NULL-terminated envp vector.
   A program can define `void _start(int argc, char **argv)` and exit with
   `SYS_EXIT`; there is no caller or return address on program entry.
 - Existing `SYS_SPAWN` (12) and `SYS_EXEC` (14) accept `r0=path, r1=argc,

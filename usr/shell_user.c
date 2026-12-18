@@ -1,36 +1,59 @@
 /* PiOS command lexer, foreground launcher, and directory state. */
 #include "cli.h"
+#include "env.h"
 
 static char line[LINE_CAP];
-static char path_env[PROC_PATH] = "/bin";
+static unsigned exported;
+static char *child_env[PROC_ENVC + 1];
 static char resolved[PROC_PATH];
+
+static int identifier(char c, int first)
+{
+    return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (!first && c >= '0' && c <= '9');
+}
 
 static int split(char *s, char **argv)
 {
+    static char words[PROC_ARG_BYTES];
+    char *out = words, *end = words + sizeof words;
     int argc = 0;
-    for (;;) {
-        while (*s == ' ' || *s == '\t') s++;
-        if (!*s) break;
+    while (*s) {
+        if (*s == ' ' || *s == '\t') { s++; continue; }
         if (argc == PROC_ARGC) return -E2BIG_;
-        if (*s == '"' || *s == '\'') {
-            char quote = *s++;
-            argv[argc++] = s;
-            while (*s && *s != quote) s++;
-            if (!*s || (s[1] && s[1] != ' ' && s[1] != '\t')) return -EINVAL_;
-        } else {
-            argv[argc++] = s;
-            while (*s && *s != ' ' && *s != '\t') s++;
+        argv[argc++] = out;
+        char quote = 0;
+        while (*s && (quote || (*s != ' ' && *s != '\t'))) {
+            char c = *s++;
+            if (c == quote) { quote = 0; continue; }
+            if (!quote && (c == '"' || c == 39)) { quote = c; continue; }
+            if (quote != 39 && c == '$' && (identifier(*s, 1) || *s == '{')) {
+                int braces = *s == '{';
+                s += braces;
+                char *start = s;
+                if (!identifier(*s, 1)) return -EINVAL_;
+                while (identifier(*s, 0)) s++;
+                if (braces && *s != '}') return -EINVAL_;
+                char save = *s;
+                *s = 0;
+                char *v = getenv(start);
+                *s = save;
+                s += braces;
+                if (v) while (*v) {
+                    if (out == end) return -E2BIG_;
+                    *out++ = *v++;
+                }
+            } else {
+                if (out == end) return -E2BIG_;
+                *out++ = c;
+            }
         }
-        if (*s) *s++ = 0;
+        if (quote) return -EINVAL_;
+        if (out == end) return -E2BIG_;
+        *out++ = 0;
     }
     argv[argc] = 0;
     return argc;
-}
-
-static int prefix(const char *s, const char *p)
-{
-    while (*p) if (*s++ != *p++) return 0;
-    return 1;
 }
 
 static int has_slash(const char *p)
@@ -48,21 +71,26 @@ static int set_path(const char *path)
         do { s++; } while (*s && *s != ':');
         if (*s && !*++s) return -EINVAL_;
     }
-    copy_str(path_env, path);
+
     return 0;
 }
 
 static int exec_name(int argc, char **argv, int legacy)
 {
+    unsigned count = 0;
+    for (unsigned i = 0; environ[i]; i++)
+        if (exported & (1u << i)) child_env[count++] = environ[i];
+    child_env[count] = 0;
     const char *name = argv[0];
     if (!*name) return -EINVAL_;
-    if (has_slash(name)) return sys_spawn(name, (unsigned)argc, argv);
+    if (has_slash(name)) return spawnve(name, (unsigned)argc, argv, child_env);
     if (legacy) {
         /* Historically "run foo" tried CWD first, then /bin. */
-        int rc = sys_spawn(name, (unsigned)argc, argv);
+        int rc = spawnve(name, (unsigned)argc, argv, child_env);
         if (rc != -ENOENT_) return rc;
     }
-    const char *dir = legacy ? "/bin" : path_env;
+    const char *dir = legacy ? "/bin" : getenv("PATH");
+    if (!dir) return -ENOENT_;
     unsigned len = text_len(name);
     while (*dir) {
         unsigned n = 0;
@@ -72,7 +100,7 @@ static int exec_name(int argc, char **argv, int legacy)
             unsigned end = n;
             if (resolved[end - 1] != '/') resolved[end++] = '/';
             copy_str(resolved + end, name);
-            int rc = sys_spawn(resolved, (unsigned)argc, argv);
+            int rc = spawnve(resolved, (unsigned)argc, argv, child_env);
             if (rc != -ENOENT_ && rc != -ENOTDIR_) return rc;
         }
         dir += n;
@@ -92,7 +120,7 @@ static void help(int argc, char **argv)
     if (fd < 0) { put_err(fd); return; }
     char out[OUT_CAP] = "", name[PROC_NAME];
     unsigned used = 0, pos = 0;
-    if (!offset) append_text(out, &used, sizeof out, "cd exit help run");
+    if (!offset) append_text(out, &used, sizeof out, "cd exit help run export unset");
     int kind;
     while ((kind = sys_getdents(fd, name, sizeof name)) > 0) {
         if (kind != 1 || pos++ < offset) continue;
@@ -110,13 +138,43 @@ static void help(int argc, char **argv)
     else put(out);
 }
 
-static void run_line(char *text)
+static int assign(char *word, int publish, int remove)
 {
-    char *argv[PROC_ARGC + 1];
-    int argc = split(text, argv);
-    if (argc <= 0) { put_err(argc); return; }
+    char *eq = word;
+    if (!identifier(*eq, 1)) return -EINVAL_;
+    while (identifier(*eq, 0)) eq++;
+    if (*eq && (*eq != '=' || remove)) return -EINVAL_;
+    char *value = *eq ? eq + 1 : 0;
+    *eq = 0;
+    if (value && str_eq(word, "PATH")) {
+        int rc = set_path(value);
+        if (rc) return rc;
+    }
+    char *old = getenv(word);
+    unsigned mask = exported;
+    if (old) {
+        for (unsigned i = 0; environ[i]; i++) {
+            if (environ[i] != old - text_len(word) - 1) continue;
+            unsigned bit = 1u << i;
+            if (mask & bit) publish = 1;
+            mask = (mask & (bit - 1)) | ((mask >> 1) & ~(bit - 1));
+            break;
+        }
+    }
+    int rc = remove ? unsetenv(word) : setenv(word, value ? value : old ? old : "", 1);
+    if (!rc) {
+        exported = mask;
+        if (publish && !remove) exported |= 1u << (process_env.count - 1);
+    }
+    return rc;
+}
+
+static void dispatch(int argc, char **argv)
+{
     if (argc == 2) {
         static const struct { const char *name, *usage; } builtins[] = {
+            {"export", "export NAME[=VALUE]\nPass a variable to apps."},
+            {"unset", "unset NAME\nRemove a variable."},
             {"cd", "cd DIR\nChange directory.\n\n  cd /sd"},
             {"exit", "exit\nEnd this shell."},
             {"help", "help [OFFSET]\nList commands.\n\n  cat --help"},
@@ -126,6 +184,11 @@ static void run_line(char *text)
             if (str_eq(argv[0], builtins[i].name) &&
                 cli_info(argv[0], argv[1], builtins[i].usage, 1)) return;
     }
+    if (str_eq(argv[0], "export") || str_eq(argv[0], "unset")) {
+        int rc = argc == 2 ? assign(argv[1], 1, str_eq(argv[0], "unset")) : -EINVAL_;
+        if (rc) put_err(rc);
+        return;
+    }
     if (str_eq(argv[0], "exit") && argc == 1) sys_exit(0);
     if (str_eq(argv[0], "help")) {
         help(argc, argv);
@@ -134,11 +197,6 @@ static void run_line(char *text)
     if (str_eq(argv[0], "cd")) {
         int rc = argc == 2 && *argv[1] ? sys_chdir(argv[1]) : -EINVAL_;
         sys_fslog(FSLOG_CD, rc);
-        if (rc) put_err(rc); else put("OK");
-        return;
-    }
-    if (prefix(argv[0], "PATH=")) {
-        int rc = argc == 1 ? set_path(argv[0] + 5) : -EINVAL_;
         if (rc) put_err(rc); else put("OK");
         return;
     }
@@ -160,8 +218,37 @@ static void run_line(char *text)
     }
 }
 
-__attribute__((noreturn)) void _start(int argc, char **argv)
+static void run_line(char *text)
 {
+    char *argv[PROC_ARGC + 1];
+    int argc = split(text, argv);
+    if (argc <= 0) { put_err(argc); return; }
+    int n = 0;
+    while (n < argc && identifier(argv[n][0], 1)) {
+        char *s = argv[n];
+        while (identifier(*s, 0)) s++;
+        if (*s != '=') break;
+        n++;
+    }
+    if (!n) { dispatch(argc, argv); return; }
+    struct environment saved;
+    unsigned flags = exported;
+    unsigned char *a = (unsigned char *)&saved, *b = (unsigned char *)&process_env;
+    for (unsigned i = 0; i < sizeof saved; i++) a[i] = b[i];
+    int rc = 0;
+    for (int i = 0; !rc && i < n; i++) rc = assign(argv[i], n < argc, 0);
+    if (!rc && n == argc) { put("OK"); return; }
+    if (rc) put_err(rc);
+    else dispatch(argc - n, argv + n);
+    for (unsigned i = 0; i < sizeof saved; i++) b[i] = a[i];
+    exported = flags;
+    env_index();
+}
+
+__attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
+{
+    env_init(envp);
+    exported = (1u << process_env.count) - 1;
     if (argc == 2 && cli_info("sh", argv[1], "sh\nRead commands from stdin.\nType help for commands.", 1))
         sys_exit(0);
     for (;;) {

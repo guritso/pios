@@ -481,6 +481,7 @@ static const char *find_names(struct matches *m, char *parent, int dirs)
         candidate(m, "proc", 1);
         candidate(m, "bin", 1);
         candidate(m, "etc", 1);
+        candidate(m, "dev", 1);
         return NULL;
     }
     if (!strcmp(full, "/bin")) {

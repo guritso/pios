@@ -166,7 +166,7 @@ __attribute__((noinline, used)) void shell(enum terminal tty, const char *input,
 
 void shell_tab(char *line, char *choices)
 {
-    static const char *const builtins[] = {"cd", "exit", "help", "run"};
+    static const char *const builtins[] = {"cd", "exit", "help", "run", "export", "unset"};
     const char *names[64];
     unsigned n = 0;
     for (unsigned i = 0; i < sizeof builtins / sizeof *builtins; i++)

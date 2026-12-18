@@ -41,6 +41,21 @@ struct cpu_sample {
     int valid;
     struct cpu_row rows[CPU_ROWS];
 };
+static struct ttybuf *find_tty(int tty);
+/* Only terminal sessions admitted by the local console or bridge have
+ * device access. A detached ELF cannot acquire it through its environment. */
+int tty_device_access(const struct proc *p)
+{
+    if (!find_tty(p->tty)) return 0;
+    int tty = p->tty;
+    for (unsigned i = 0; p && i < proc_count; i++) {
+        if (p->tty != tty) return 0;
+        if (!p->ppid) return p->is_shell;
+        p = proc_by_pid(p->ppid);
+    }
+    return 0;
+}
+
 static struct cpu_sample *tty_sample(int tty);
 static unsigned resident_pages(const struct proc *p);
 
@@ -219,9 +234,9 @@ struct ttybuf {
     char out[TTY_OUT_CAP];
     unsigned out_len;
     char job[NET_TICKET + 1];
-    char job_out[MSG - sizeof(TTY_JOB_DONE) + 1];
+    char job_out[MSG];
     unsigned job_len;
-    int job_pid, job_parent, job_live, job_status;
+    int job_pid, job_parent, job_live, job_status, foreground_pgid;
     unsigned session; /* Root shell PID/generation, zero means no private tab. */
     struct cpu_sample sample;
 };
@@ -546,6 +561,19 @@ void proc_wake_blocked(void)
         if (p->state == PROC_BLOCKED) p->state = PROC_READY;
 }
 
+static int waiting_input(struct proc *p)
+{
+    unsigned fd = p->tf->r[0];
+    return p->blocked && p->tf->r[7] == SYS_READ && fd < MAX_FDS &&
+           p->fds[fd].type == FD_INPUT;
+}
+
+void proc_input_wake(int pid)
+{
+    struct proc *p = proc_by_pid(pid);
+    if (p && p->state == PROC_BLOCKED && waiting_input(p)) p->state = PROC_READY;
+}
+
 void proc_net_wake(int pid)
 {
     struct proc *p = proc_by_pid(pid);
@@ -595,10 +623,13 @@ static struct startup_args {
     unsigned argc, used;
     uint16_t offset[PROC_ARGC];
     char text[PROC_ARG_BYTES];
+    unsigned envc, env_used;
+    char env[PROC_ENV_BYTES];
 } startup;
 
 static int prepare_args(const char *name, uint32_t argc, uint32_t va)
 {
+    startup.envc = startup.env_used = 0;
     startup.argc = startup.used = 0;
     if (!argc && !va) {
         size_t len = strlen(name) + 1;
@@ -626,6 +657,23 @@ static int prepare_args(const char *name, uint32_t argc, uint32_t va)
     }
     startup.argc = (unsigned)argc;
     return 0;
+}
+
+static int prepare_env(uint32_t va)
+{
+    if (!va) return 0;
+    if ((va & 3) || va > UINT32_MAX - 4 * PROC_ENVC) return -EINVAL_;
+    for (;;) {
+        uint32_t ptr;
+        int rc = copy_from_user(current, va + 4 * startup.envc, &ptr, 4);
+        if (rc || !ptr) return rc;
+        if (startup.envc == PROC_ENVC || startup.env_used == PROC_ENV_BYTES) return -E2BIG_;
+        char *dst = startup.env + startup.env_used;
+        rc = copy_string_from_user(current, ptr, dst, PROC_ENV_BYTES - startup.env_used);
+        if (rc) return rc == -ENAMETOOLONG_ ? -E2BIG_ : rc;
+        startup.env_used += strlen(dst) + 1;
+        startup.envc++;
+    }
 }
 
 static int elf_read(struct elf_reader *src, unsigned off, void *dst, unsigned len)
@@ -813,15 +861,25 @@ static void elf_enter(struct trapframe *tf, const struct elf_image *img,
     tf->cpsr = (img->entry & 1u) ? 0x30u : 0x10u;
     if (!args) return;
     uintptr_t page = img->pages[img->n_pages - 1];
-    uint32_t text = top - args->used;
-    uint32_t vector = (text - (args->argc + 1) * 4u) & ~7u;
+    uint32_t env = top - args->env_used;
+    uint32_t text = env - args->used;
+    uint32_t vector = (text - (args->argc + args->envc + 2) * 4u) & ~7u;
     uint32_t *dst = (uint32_t *)(page + vector - (top - PAGE_SIZE));
-    memcpy((void *)(page + PAGE_SIZE - args->used), args->text, args->used);
+    memcpy((void *)(page + PAGE_SIZE - args->env_used), args->env, args->env_used);
+    memcpy((void *)(page + PAGE_SIZE - args->env_used - args->used), args->text, args->used);
     for (unsigned i = 0; i < args->argc; ++i)
         dst[i] = text + args->offset[i];
     dst[args->argc] = 0;
     tf->r[0] = args->argc;
     tf->r[1] = vector;
+    tf->r[2] = vector + 4 * (args->argc + 1);
+    dst += args->argc + 1;
+    unsigned off = 0;
+    for (unsigned i = 0; i < args->envc; ++i) {
+        dst[i] = env + off;
+        off += strlen(args->env + off) + 1;
+    }
+    dst[args->envc] = 0;
     tf->sp_usr = vector;
 }
 
@@ -859,6 +917,7 @@ static int spawn_image(struct elf_image *img, int tty, int ppid, const char *nam
     p->is_shell = (uint8_t)(is_shell != 0);
     name_copy(p->name, name ? name : "elf");
     fd_stdio(p, tty);
+    p->pgid = parent && !parent->is_shell ? parent->pgid : p->pid;
     if (parent) {
         p->tty = parent->tty;
         memcpy(p->cwd, parent->cwd, sizeof p->cwd);
@@ -1057,6 +1116,20 @@ __attribute__((noinline, used)) int proc_kill(int pid, int sig)
     return 0;
 }
 
+static void interrupt_group(int tty, int pgid)
+{
+    if (pgid <= 0) return;
+    for (struct proc *p = procs; p; p = p->next)
+        if (p->tty == tty && p->pgid == pgid)
+            proc_kill(p->pid, SIGINT);
+}
+
+void proc_interrupt_group(int pid)
+{
+    struct proc *p = proc_by_pid(pid);
+    if (p) interrupt_group(p->tty, p->pgid);
+}
+
 __attribute__((noinline, used)) int proc_wait(int pid, int *status)
 {
     struct proc *p = proc_by_pid(pid);
@@ -1213,6 +1286,7 @@ static void capture_foreground(struct proc *p, const char *id)
     struct ttybuf *t = find_tty(p->tty);
     if (t->job_live) return;
     strcpy(t->job, id);
+    t->foreground_pgid = p->pgid;
     t->job_pid = p->pid;
     t->job_parent = p->ppid;
     t->job_live = 1;
@@ -1245,6 +1319,7 @@ static void capture_waiting_child(struct proc *parent)
             return;
         }
         if (!child->blocked) return;
+        if ((child->tf->r[7] == SYS_WRITE) || waiting_input(child)) { capture_sliced_child(child); return; }
         if (child->waiting_ticket[0]) {
             capture_foreground(child, child->waiting_ticket);
             return;
@@ -1414,7 +1489,19 @@ static void handle_syscall(struct trapframe *tf)
             break;
         }
         int is_pipe = fd >= 0 && fd < MAX_FDS && current->fds[fd].type == FD_PIPE;
-        long rc = fd_write(current, fd, (const void *)(uintptr_t)buf, len);
+        unsigned sent = current->tty_written;
+        long rc = fd_write(current, fd, (const void *)(uintptr_t)(buf + sent), len - sent);
+        if (fd >= 0 && fd < MAX_FDS && current->fds[fd].type == FD_CONSOLE) {
+            if (rc > 0) sent += rc;
+            if (rc >= 0 && sent < len) {
+                current->tty_written = sent;
+                capture_sliced_child(current);
+                block_current();
+                return;
+            }
+            current->tty_written = 0;
+            if (sent) rc = sent;
+        }
         if (rc == -EAGAIN_) {
             block_current();
             return;
@@ -1434,6 +1521,7 @@ static void handle_syscall(struct trapframe *tf)
         int is_pipe = fd >= 0 && fd < MAX_FDS && current->fds[fd].type == FD_PIPE;
         long rc = fd_read(current, fd, (void *)(uintptr_t)buf, len);
         if (rc == -EAGAIN_) {
+            if (current->fds[fd].type == FD_INPUT) capture_sliced_child(current);
             block_current();
             return;
         }
@@ -1466,11 +1554,14 @@ static void handle_syscall(struct trapframe *tf)
         tf->r[0] = (uint32_t)rc;
         break;
     }
+    case SYS_SPAWNVE:
     case SYS_SPAWN: {
         char path[PROC_PATH];
         int rc = copy_string_from_user(current, tf->r[0], path, sizeof path);
         if (!rc)
             rc = prepare_args(base_name(path), tf->r[1], tf->r[2]);
+        if (!rc && (num == SYS_SPAWNVE || num == SYS_EXECVE))
+            rc = prepare_env(tf->r[3]);
         if (!rc)
             rc = spawn_elf_path(current->cwd, path, 2, current->tty, current->pid, current, &startup);
         tf->r[0] = (uint32_t)rc;
@@ -1487,11 +1578,14 @@ static void handle_syscall(struct trapframe *tf)
         tf->r[0] = (uint32_t)rc;
         break;
     }
+    case SYS_EXECVE:
     case SYS_EXEC: {
         char path[PROC_PATH];
         int rc = copy_string_from_user(current, tf->r[0], path, sizeof path);
         if (!rc)
             rc = prepare_args(base_name(path), tf->r[1], tf->r[2]);
+        if (!rc && (num == SYS_SPAWNVE || num == SYS_EXECVE))
+            rc = prepare_env(tf->r[3]);
         if (!rc) {
             rc = exec_elf_path(current, path);
             if (!rc)
@@ -1612,6 +1706,9 @@ static void handle_syscall(struct trapframe *tf)
     }
     case SYS_FSTAB:
         tf->r[0] = tf->r[0] <= 1 ? (uint32_t)fstab_apply((int)tf->r[0]) : (uint32_t)-EINVAL_;
+        break;
+    case SYS_GETPGRP:
+        tf->r[0] = current->pgid;
         break;
     case SYS_PKG: {
         char name[BIN_NAME + 1], out[MSG];
@@ -1778,7 +1875,8 @@ static int resume_proc(struct proc *p)
         p->blocked = 0;
         if (caught) {
             p->waiting_ticket[0] = 0;
-            p->tf->r[0] = (uint32_t)-EINTR_;
+            p->tf->r[0] = p->tty_written ? p->tty_written : (uint32_t)-EINTR_;
+            p->tty_written = 0;
             deliver_signals(p);
             return p->state == PROC_RUNNING;
         }
@@ -1935,6 +2033,14 @@ int tty_console_read(int tty, void *buf, uint32_t len)
     return (int)n;
 }
 
+/* Wire replies are NUL-terminated ASCII. Keep arbitrary app bytes intact. */
+static int needs_encoding(const char *s, unsigned n)
+{
+    for (unsigned i = 0; i < n; i++)
+        if (!s[i] || (unsigned char)s[i] > 127 || s[i] == 30) return 1;
+    return 0;
+}
+
 int tty_console_write(int tty, const void *buf, uint32_t len)
 {
     const char *src = (const char *)buf;
@@ -1951,14 +2057,33 @@ int tty_console_write(int tty, const void *buf, uint32_t len)
     struct ttybuf *t = find_tty(tty);
     if (!t) return -EBADF_;
     int job = t->job_live && current &&
-              (current->pid == t->job_pid || current->pid == t->job_parent);
+              (current->pgid == t->foreground_pgid || current->pid == t->job_parent);
     char *dst = job ? t->job_out : t->out;
     unsigned *n = job ? &t->job_len : &t->out_len;
     unsigned cap = job ? sizeof t->job_out : sizeof t->out;
-    for (uint32_t i = 0; i < len && *n + 1 < cap; ++i)
-        dst[(*n)++] = src[i];
+    unsigned room = cap - 1 - *n;
+    if (!job && current && needs_encoding(src, len)) {
+        capture_sliced_child(current);
+        if (t->job_live) {
+            dst = t->job_out;
+            n = &t->job_len;
+            room = sizeof t->job_out - 1 - *n;
+        }
+    }
+    if (len > room) len = room;
+    if (len) memcpy(dst + *n, src, len);
+    *n += len;
     dst[*n] = 0;
     return (int)len;
+}
+
+static void wake_writers(int tty)
+{
+    for (struct proc *p = procs; p; p = p->next)
+        if (p->tty == tty && p->state == PROC_BLOCKED && p->blocked &&
+            p->tf->r[7] == SYS_WRITE && p->tf->r[0] < MAX_FDS &&
+            p->fds[p->tf->r[0]].type == FD_CONSOLE)
+            p->state = PROC_READY;
 }
 
 static void progress_foreground(struct ttybuf *t)
@@ -1971,8 +2096,11 @@ static void progress_foreground(struct ttybuf *t)
     }
     if (!p || p->state == PROC_ZOMBIE) {
         t->job_live = 0;
-        if (!t->job_len && t->job_status >= 128)
+        t->foreground_pgid = 0;
+        if (!t->job_len && t->job_status >= 128) {
             strcpy(t->job_out, "ECANCELED");
+            t->job_len = sizeof "ECANCELED" - 1;
+        }
     }
 }
 
@@ -1983,13 +2111,39 @@ void tty_foreground(int tty, const char *id, int interrupt, char *reply)
     if (!t || !id) return;
     if (!*t->job || strcmp(t->job, id)) return;
     if (interrupt && t->job_live)
-        proc_kill(t->job_pid, SIGINT);
+        interrupt_group(tty, t->foreground_pgid);
     progress_foreground(t);
-    if (t->job_live) {
+    /* stdout and stderr share the terminal. Drain before resuming writers.
+     * Keep the original single-reply fast path for short commands. */
+    int binary = needs_encoding(t->job_out, t->job_len);
+    if (binary || (t->job_live && t->job_len) || t->job_len > MSG - sizeof TTY_JOB_DONE) {
+        unsigned n = t->job_len;
+        if (binary) {
+            static const char hex[] = "0123456789abcdef";
+            unsigned room = (MSG - sizeof TTY_JOB_BYTES) / 2;
+            if (n > room) n = room;
+            strcpy(reply, TTY_JOB_BYTES);
+            char *out = reply + sizeof TTY_JOB_BYTES - 1;
+            for (unsigned i = 0; i < n; i++) {
+                unsigned byte = (unsigned char)t->job_out[i];
+                *out++ = hex[byte >> 4];
+                *out++ = hex[byte & 15];
+            }
+            *out = 0;
+        } else {
+            unsigned room = MSG - sizeof TTY_JOB_LOG;
+            if (n > room) n = room;
+            strcpy(reply, TTY_JOB_LOG);
+            memcpy(reply + sizeof TTY_JOB_LOG - 1, t->job_out, n);
+            reply[sizeof TTY_JOB_LOG - 1 + n] = 0;
+        }
+        t->job_len -= n;
+        memmove(t->job_out, t->job_out + n, t->job_len + 1);
+        wake_writers(tty);
+    } else if (t->job_live) {
         const struct proc *p = proc_by_pid(t->job_pid);
         net_foreground_status(t->job_pid, p && p->waiting_ticket[0] ? p->waiting_ticket : id, reply);
-    }
-    else {
+    } else {
         strcpy(reply, TTY_JOB_DONE);
         strcat(reply, t->job_out);
     }
@@ -2022,7 +2176,16 @@ static int spawn_shell(int tty)
     int rc = load_elf_path("/", "/bin/sh", 2);
     if (rc)
         return rc;
-    return spawn_image(&load_tmp, tty, 0, "sh", 1, NULL, NULL);
+    prepare_args("sh", 0, 0);
+    strcpy(startup.env, "PATH=/bin");
+    startup.env_used = sizeof "PATH=/bin";
+    startup.envc = 1;
+    if (tty == TTY_LOCAL) {
+        strcpy(startup.env + startup.env_used, "DISPLAY=:0");
+        startup.env_used += sizeof "DISPLAY=:0";
+        startup.envc++;
+    }
+    return spawn_image(&load_tmp, tty, 0, "sh", 1, NULL, &startup);
 }
 
 /* Only called in the outer cooperative loop, never from a trap or an IRQ.
@@ -2127,6 +2290,15 @@ __attribute__((noinline, used)) void shell_service(int tty, const char *input, c
     sh = find_shell(tty);
     if (!t->job_live && sh && sh->state == PROC_READY)
         proc_run_tty(tty);
+    if (!t->job_live && needs_encoding(t->out, t->out_len)) {
+        /* The command can finish before its parent enters wait. */
+        snprintf(t->job, sizeof t->job, "%08x", (unsigned)(0x80000000u | deferred_sequence++));
+        t->job_len = t->out_len;
+        memcpy(t->job_out, t->out, t->out_len + 1);
+        strcpy(reply, TTY_JOB_PREFIX);
+        strcat(reply, t->job);
+        return;
+    }
     if (t->job_live) {
         strcpy(reply, TTY_JOB_PREFIX);
         strcat(reply, t->job);

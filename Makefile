@@ -19,12 +19,14 @@ build/pios: build/arm/sh_elf.c build/arm/apps_elf.c usr/applet_help.h include/pi
 	clang $(FLAGS) $(CORE) build/arm/sh_elf.c build/arm/apps_elf.c tools/sim.c -o $@
 verify:
 	cd backup && sha256sum -c SHA256SUMS
-check: all verify build/hello.elf build/bench.elf build/pkg.elf
+check: all verify build/hello.elf build/bench.elf build/pkg.elf build/sky.elf build/probe.elf
 	clang $(FLAGS) -Ivendor/fpdoom/fpdoom tests/channel.c -o build/test-channel
 	build/test-channel
 	$(PY) tests/check.py
 	$(PY) tests/pkg_cli.py
 	$(PY) tests/file_cli.py
+	$(PY) tests/display.py
+	$(PY) tests/sessions_abi.py
 	$(PY) tests/remote_top.py
 	$(PY) tests/console_reconnect.py
 	$(PY) tests/terminal_sessions.py
@@ -41,12 +43,16 @@ clean:
 .PHONY: app-catalog
 build/hello.elf: usr/app_hello.c usr/user.h include/pios/proc.h include/pios/bin.h usr/cli.h arch/arm/user.ld | build
 	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Iinclude -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-z,max-page-size=4096 -Wl,--strip-all $< -o $@
-build/bench.elf: usr/app_bench.c usr/user_rt.c usr/user.h include/pios/proc.h include/pios/bin.h usr/cli.h arch/arm/user.ld | build
+build/bench.elf: usr/app_bench.c usr/user_rt.c usr/user.h usr/env.h include/pios/proc.h include/pios/bin.h usr/cli.h arch/arm/user.ld | build
 	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-z,max-page-size=4096 -Wl,--strip-all usr/app_bench.c usr/user_rt.c -o $@
-build/pkg.elf: usr/app_pkg.c usr/pkg_cli.h usr/user_rt.c usr/user.h include/pios/proc.h include/pios/bin.h usr/cli.h arch/arm/user.ld | build
+build/probe.elf: tests/session_app.c include/pios/input.h usr/user_rt.c usr/user.h usr/env.h include/pios/proc.h include/pios/bin.h usr/cli.h include/pios/display.h include/pios/keys.h arch/arm/user.ld | build
+	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Iusr -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-z,max-page-size=4096 -Wl,--strip-all tests/session_app.c usr/user_rt.c -o $@
+build/sky.elf: usr/app_sky.c usr/graphics.h include/pios/input.h usr/user_rt.c usr/user.h usr/env.h include/pios/proc.h include/pios/bin.h usr/cli.h include/pios/display.h include/pios/keys.h arch/arm/user.ld | build
+	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-z,max-page-size=4096 -Wl,--strip-all usr/app_sky.c usr/user_rt.c -o $@
+build/pkg.elf: usr/app_pkg.c usr/pkg_cli.h usr/user_rt.c usr/user.h usr/env.h include/pios/proc.h include/pios/bin.h usr/cli.h arch/arm/user.ld | build
 	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-z,max-page-size=4096 -Wl,--strip-all usr/app_pkg.c usr/user_rt.c -o $@
-app-catalog: build/hello.elf build/bench.elf build/pkg.elf
-	python3 tools/packages.py --out build/catalog hello=build/hello.elf bench=build/bench.elf pkg=build/pkg.elf
+app-catalog: build/hello.elf build/bench.elf build/pkg.elf build/sky.elf
+	python3 tools/packages.py --out build/catalog hello=build/hello.elf bench=build/bench.elf pkg=build/pkg.elf sky=build/sky.elf
 .PHONY: console sim
 console:
 	python3 tools/console.py

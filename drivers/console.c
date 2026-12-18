@@ -1,6 +1,8 @@
 #include <stdio.h>
 #include <string.h>
 #include "pios.h"
+#define PIOS_INPUT_DRIVER
+#include "pios/input.h"
 #include "pios/net.h"
 #include "pios/storage.h"
 #include "pios/keys.h"
@@ -101,8 +103,18 @@ void output(const char *s)
     dirty = 1;
 }
 
+#include "drivers/video/fb.h"
+
 void refresh(void)
 {
+    if (fb_owner) {
+        if (pending_frame) {
+            frame = pixels;
+            present();
+            pending_frame = 0;
+        }
+        return;
+    }
     static int previous = -1;
     static int was_visible;
     int visible = !*live && !reading && (uptime_ms - edited_at) % 1000 < 500;
@@ -339,6 +351,23 @@ static void live_tick(void)
     char reply[MSG];
     if (*live_ticket) {
         tty_foreground(TTY_LOCAL, live_ticket, 0, reply);
+        if (!strncmp(reply, TTY_JOB_BYTES, sizeof TTY_JOB_BYTES - 1)) {
+            const char *s = reply + sizeof TTY_JOB_BYTES - 1;
+            char *dst = reply;
+            while (*s && s[1]) {
+                unsigned c = (s[0] <= '9' ? s[0] - '0' : s[0] - 'a' + 10) * 16 +
+                             (s[1] <= '9' ? s[1] - '0' : s[1] - 'a' + 10);
+                *dst++ = c ? (char)c : '?';
+                s += 2;
+            }
+            *dst = 0;
+            output(reply);
+            return;
+        }
+        if (!strncmp(reply, TTY_JOB_LOG, sizeof TTY_JOB_LOG - 1)) {
+            if (reply[sizeof TTY_JOB_LOG - 1]) output(reply + sizeof TTY_JOB_LOG - 1);
+            return;
+        }
         if (!strcmp(reply, TTY_JOB_PENDING))
             return;
         if (!strncmp(reply, TTY_JOB_PROGRESS, sizeof TTY_JOB_PROGRESS - 1)) {
@@ -469,14 +498,36 @@ void keyboard(void)
                                       "jkl5", "mno6", "pqrs7", "tuv8", "wxyz9"};
     static unsigned pos;
     int k = 0;
+    input_tick();
     int red = red_down() != 0;
     enum power_action action = power_sample(&button, uptime_ms, red, copy_busy());
     if (action == POWER_OFF)
         shutdown_pending = 1;
-    if (red_pressed && !red && action == IDLE)
-        stop_live();
+    if (red_pressed && !red && action == IDLE) {
+        if (input_owner || fb_owner) proc_interrupt_group(input_owner ? input_owner : fb_owner);
+        else stop_live();
+    }
     red_pressed = red;
     int event = sys_event(&k);
+    if (input_owner) {
+        if (event == EVENT_KEYDOWN && k == VITA_DIAL) {
+            held = k;
+            pressed_at = uptime_ms;
+        }
+        if (event == EVENT_KEYUP && k == VITA_DIAL && held == k) {
+            ctrl = uptime_ms - pressed_at >= 600;
+            held = 0;
+        }
+        if (event == EVENT_KEYDOWN && (k == 0x103 || (ctrl && ctrl_code(k) == 0x103))) {
+            ctrl = 0;
+            proc_interrupt_group(input_owner);
+        } else if (event == EVENT_KEYDOWN || event == EVENT_KEYUP) {
+            if (event == EVENT_KEYDOWN) ctrl = 0;
+            input_key(k, event == EVENT_KEYDOWN);
+        }
+        if (*live) live_tick();
+        return;
+    }
     if (*live) {
         if (event == EVENT_KEYDOWN && (k == 0x103 || (ctrl && ctrl_code(k) == 0x103))) {
             stop_live();

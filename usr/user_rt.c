@@ -1,4 +1,8 @@
 #include <stddef.h>
+#include "env.h"
+
+struct environment process_env;
+char *environ[PROC_ENVC + 1];
 
 /* No libgcc in the user ELF; armv5te has no hardware divide. */
 unsigned __aeabi_uidiv(unsigned n, unsigned d)

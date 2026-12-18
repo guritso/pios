@@ -367,10 +367,10 @@ class Disks(unittest.TestCase):
                     "b .\n");
             }
         """)
-        def spawn(blob, ep):
+        def spawn(blob, ep, stack_pages=1):
             src = self.v.call("malloc", len(blob))
             self.v.cpu.mem_write(src, blob)
-            pid = self.v.call("proc_create_user", src, len(blob), 1, ep)
+            pid = self.v.call("proc_create_user", src, len(blob), stack_pages, ep)
             self.assertGreater(pid, 0)
             return pid
 
@@ -422,7 +422,9 @@ class Disks(unittest.TestCase):
             pa = self.v.call("page_alloc")
             self.assertNotEqual(pa, 0)
             held.append(pa)
-        b = spawn(code, entry)
+        # Reclaim blocked shell pages first, then the ready probe's stack.
+        # The shell now spans two executable pages plus data and stack.
+        b = spawn(code, entry, stack_pages=5)
         info = self.v.call("malloc", 20)
         self.v.call("swap_stats", info)
         slots = int.from_bytes(self.v.cpu.mem_read(info, 4), "little")

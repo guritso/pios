@@ -324,3 +324,10 @@ pages it actually allocates.
 - `top` refreshes a system view showing uptime, memory, processes, and real
   kernel tasks. File operations write a `fs.tty1` or `fs.pts0` entry to
   `dmesg`; unknown commands produce a `sh.*` entry.
+
+### Graphical apps
+
+Run `make app-catalog` on Arch and launch `make emulator`. In PiOS run
+`pkg -S sky` followed by `sky` locally or `DISPLAY=:0 sky` remotely. Use the phone's Up and Down keys to move
+the sun and OK to exit. See the [display API](Documentation/display.md)
+for framebuffer writes, keyboard events and animation ticks.

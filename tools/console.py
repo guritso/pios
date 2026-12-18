@@ -279,6 +279,7 @@ def run(control, line, once):
     ticket = None
     progress_seen = None
     progress_bucket = -2
+    streamed = False
     try:
         while True:
             start = time.monotonic()
@@ -294,7 +295,20 @@ def run(control, line, once):
                         result = foreground_output(result)
                         ticket = None
                         break
-                    if status and status != progress_seen:
+                    if not status:
+                        deadline = time.monotonic() + 910
+                    if status.startswith("\x1ehex "):
+                        data = bytes.fromhex(status[5:])
+                        sys.stdout.buffer.write(data)
+                        sys.stdout.buffer.flush()
+                        streamed = True
+                        deadline = time.monotonic() + 910
+                        continue
+                    if status.startswith("\x1elog "):
+                        streamed = True
+                        print(status[5:], end="", flush=True)
+                        deadline = time.monotonic() + 910
+                    elif status and status != progress_seen:
                         summary = " | ".join(status.splitlines())
                         measured = re.search(r"(\d+)/(\d+) B", summary)
                         if measured and line.split()[:1] == ["speedtest"]:
@@ -313,7 +327,8 @@ def run(control, line, once):
                         progress_seen = status
                     if time.monotonic() >= deadline:
                         raise TimeoutError("foreground command timed out")
-                    time.sleep(0.2)
+                    if not status.startswith("\x1elog "):
+                        time.sleep(0.2)
                 if progress_seen is not None:
                     if sys.stderr.isatty():
                         print("\r\033[K", end="", file=sys.stderr, flush=True)
@@ -327,6 +342,10 @@ def run(control, line, once):
                         return
                     time.sleep(max(0, start + 1 - time.monotonic()))
                     continue
+            if streamed:
+                if result:
+                    print(result, end="", flush=True)
+                return
             if line == "lsblk" and result.startswith("NAME SIZE MOUNT"):
                 result = views.lsblk(result, monitor_query(control, "mount"))
             if once:

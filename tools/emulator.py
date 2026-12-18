@@ -303,8 +303,15 @@ def tick():
         status = rpc(tab, "@wait " + tab.foreground)
         info = pending_status(status)
         if info is not None:
-            tab.progress = " | ".join(info.splitlines())
-            tab.due = pg.time.get_ticks() + 200
+            if info.startswith("\x1ehex "):
+                info = "\x1elog " + bytes.fromhex(info[5:]).decode("utf-8", "replace")
+            if info.startswith("\x1elog "):
+                if info[5:]:
+                    add_output(tab, info[5:])
+                tab.progress = ""
+            else:
+                tab.progress = " | ".join(info.splitlines())
+            tab.due = pg.time.get_ticks() + (0 if info.startswith("\x1elog ") else 200)
         else:
             reply = foreground_output(status)
             tab.progress = ""
@@ -329,7 +336,7 @@ def display():
     if not off:
         if last != vita.frames:
             last = vita.frames
-            if native:
+            if native or any(vita.cpu.mem_read(vita.addr["fb_owner"], 4)):
                 raw = pg.Surface((128, 160), depth=16, masks=(0xF800, 0x7E0, 0x1F, 0))
                 raw.get_buffer().write(bytes(vita.pixels()))
                 lcd = pg.transform.scale(

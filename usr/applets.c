@@ -120,7 +120,7 @@ static void cmd_ls(int argc, char **argv)
         return;
     }
     if (str_eq(abuf, "/")) {
-        put("/tmp /sd /internal /stock /proc /bin /etc");
+        put("/tmp /sd /internal /stock /proc /bin /etc /dev");
         return;
     }
     if (str_eq(abuf, "/proc")) {
@@ -596,13 +596,16 @@ static void cmd_swap(enum applet app, int argc, char **argv)
 
 #include "file_cli.h"
 
-static void dispatch(enum applet app, int argc, char **argv)
+static void dispatch(enum applet app, int argc, char **argv, char **envp)
 {
     const char *arg = argc > 1 ? argv[1] : "";
     if (app != APP_pkg && (argc == 2 || (app == APP_swapon && argc == 1)) &&
         cli_info(names[app], argc == 1 ? "--help" : arg, usage[app],
                  app != APP_ls && app != APP_df)) return;
     switch (app) {
+    case APP_env:
+        while (envp && *envp) { put(*envp++); put("\n"); }
+        break;
     case APP_file: cmd_file(argc, argv); break;
     case APP_bt: cmd_bt(argc, arg); break;
     case APP_swapon: case APP_swapoff: cmd_swap(app, argc, argv); break;
@@ -678,13 +681,13 @@ static void dispatch(enum applet app, int argc, char **argv)
     }
 }
 
-__attribute__((noreturn)) void _start(int argc, char **argv)
+__attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
 {
     if (argc > 0 && argv && argv[0]) {
         const char *name = basename(argv[0]);
         for (unsigned i = 0; i < APP_COUNT; ++i)
             if (str_eq(name, names[i])) {
-                dispatch((enum applet)i, argc, argv);
+                dispatch((enum applet)i, argc, argv, envp);
                 sys_exit(!success);
             }
     }

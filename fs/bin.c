@@ -31,7 +31,8 @@ static int system_index(const char *name)
 }
 int bin_reserved(const char *name)
 {
-    return system_index(name) >= 0 || !strcmp(name, "cd") || !strcmp(name, "exit") ||
+    return system_index(name) >= 0 || !strcmp(name, "export") ||
+           !strcmp(name, "unset") || !strcmp(name, "cd") || !strcmp(name, "exit") ||
            !strcmp(name, "help") || !strcmp(name, "run");
 }
 static struct {

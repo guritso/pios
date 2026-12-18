@@ -1,5 +1,9 @@
 #include <string.h>
+#define PIOS_DISPLAY_DRIVER
+#include "pios/display.h"
 #include "pios.h"
+#define PIOS_INPUT_DRIVER
+#include "pios/input.h"
 #include "pios/bin.h"
 #include "pios/fd.h"
 #include "pios/proc.h"
@@ -14,7 +18,7 @@ struct kfile {
     FIL fil;
 };
 
-enum { KDIR_FAT = 0, KDIR_ROOT = 1, KDIR_PROC = 2, KDIR_BIN = 3 };
+enum { KDIR_FAT = 0, KDIR_ROOT = 1, KDIR_PROC = 2, KDIR_BIN = 3, KDIR_DEV };
 
 struct kdir {
     uint8_t used;
@@ -118,7 +122,9 @@ int fd_inherit(struct proc *dst, const struct proc *src)
     memcpy(dst->fds, src->fds, sizeof dst->fds);
     for (int i = 0; i < MAX_FDS; ++i) {
         struct pfd *e = &dst->fds[i];
-        if (e->type == FD_FAT) {
+        if (e->type == FD_FB || e->type == FD_INPUT) {
+            free_fd_slot(dst, i);
+        } else if (e->type == FD_FAT) {
             kfiles[e->index].refs++;
         } else if (e->type == FD_DIR) {
             kdirs[e->index].refs++;
@@ -146,7 +152,11 @@ int fd_close(struct proc *p, int fd)
     if (!p || fd < 0 || fd >= MAX_FDS || p->fds[fd].type == FD_NONE)
         return -EBADF_;
     struct pfd *e = &p->fds[fd];
-    if (e->type == FD_FAT) {
+    if (e->type == FD_FB) {
+        fb_close();
+    } else if (e->type == FD_INPUT) {
+        input_close();
+    } else if (e->type == FD_FAT) {
         unsigned idx = e->index;
         if (idx < MAX_OPEN_FILES && kfiles[idx].used) {
             if (kfiles[idx].refs)
@@ -246,6 +256,18 @@ int fd_open(struct proc *p, const char *path, int flags)
     if (!vfs_canon(base, path, rooted))
         return -EINVAL_;
 
+    int screen = !strcmp(rooted, "/dev/fb0");
+    if (screen || !strcmp(rooted, "/dev/input0")) {
+        if (flags & O_DIRECTORY) return -ENOTDIR_;
+        if (flags != (screen ? O_WRONLY : O_RDONLY)) return -EINVAL_;
+        int fd = alloc_fd(p);
+        if (fd < 0) return fd;
+        if (!tty_device_access(p)) return -EACCES_;
+        int rc = screen ? fb_open(p->pid) : input_open(p->pid);
+        if (rc) return rc;
+        p->fds[fd] = (struct pfd){screen ? FD_FB : FD_INPUT, flags, 0};
+        return fd;
+    }
     if (flags & O_DIRECTORY) {
         if (acc != O_RDONLY || (flags & (O_CREAT | O_TRUNC | O_APPEND | O_EXCL)))
             return -EINVAL_;
@@ -254,6 +276,7 @@ int fd_open(struct proc *p, const char *path, int flags)
             kind = KDIR_ROOT;
         else if (!strcmp(rooted, "/proc"))
             kind = KDIR_PROC;
+        else if (!strcmp(rooted, "/dev")) kind = KDIR_DEV;
         else if (!strcmp(rooted, "/bin")) kind = KDIR_BIN;
         else if (bin_path(rooted)) return bin_lookup(rooted) ? -ENOTDIR_ : -ENOENT_;
         else if (virtual_kind(rooted))
@@ -293,6 +316,7 @@ int fd_open(struct proc *p, const char *path, int flags)
         return fd;
     }
 
+    if (!strcmp(rooted, "/dev")) return -EISDIR_;
     if (!strcmp(rooted, "/") || !strcmp(rooted, "/proc") || !strcmp(rooted, "/bin"))
         return -EISDIR_;
     int kind = virtual_kind(rooted);
@@ -412,6 +436,7 @@ long fd_read(struct proc *p, int fd, void *buf, uint32_t len)
         return 0;
     if (e->type == FD_CONSOLE)
         return tty_console_read(p->tty, buf, len);
+    if (e->type == FD_INPUT) return input_read(buf, len);
     if (e->type == FD_VIRTUAL) {
         if (e->index >= MAX_OPEN_FILES || !kvirts[e->index].used)
             return -EBADF_;
@@ -472,6 +497,7 @@ long fd_write(struct proc *p, int fd, const void *buf, uint32_t len)
         return -EBADF_;
     if (e->type == FD_CONSOLE)
         return tty_console_write(p->tty, buf, len);
+    if (e->type == FD_FB) return fb_write(buf, len);
     if (e->type == FD_FAT) {
         if (e->index >= MAX_OPEN_FILES || !kfiles[e->index].used)
             return -EBADF_;
@@ -573,7 +599,7 @@ int fd_getdents(struct proc *p, int fd, char *name, uint32_t cap)
         return -EINVAL_;
     struct kdir *d = &kdirs[e->index];
     if (d->kind != KDIR_FAT) {
-        static const char *const root_names[] = {"tmp", "sd", "internal", "stock", "proc", "bin", "etc"};
+        static const char *const root_names[] = {"tmp", "sd", "internal", "stock", "proc", "bin", "etc", "dev"};
         static const char *const proc_names[] = {"version", "uptime", "meminfo",
                                                  "tasks",   "net",    "kmsg"};
         const char *s;
@@ -581,6 +607,9 @@ int fd_getdents(struct proc *p, int fd, char *name, uint32_t cap)
             if (d->pos >= sizeof root_names / sizeof *root_names)
                 return 0;
             s = root_names[d->pos++];
+        } else if (d->kind == KDIR_DEV) {
+            if (d->pos >= 2) return 0;
+            s = d->pos++ ? "input0" : "fb0";
         } else if (d->kind == KDIR_BIN) {
             s = bin_name(d->pos++);
             if (!s) return 0;

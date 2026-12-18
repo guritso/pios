@@ -43,6 +43,7 @@ def check(pool):
         ticket = foreground_id(output)
         if not ticket:
             return output
+        chunks = []
         for _ in range(500):
             ticks += 10
             v.call("schedule", ticks)
@@ -53,7 +54,9 @@ def check(pool):
                     callback(reply)
             result = v.command("@wait " + ticket)
             if result.startswith("done\n"):
-                return result[5:]
+                return "".join(chunks) + result[5:]
+            if result.startswith("pending\n\x1elog "):
+                chunks.append(result.split("log ", 1)[1])
             if not result.startswith("pending"):
                 raise AssertionError(result)
             time.sleep(.003)
@@ -65,7 +68,8 @@ def check(pool):
     assert "12 replies" in run("speedtest catalog")
     assert "12 replies, 960 B" in run("speedtest echo")
     for _ in range(2):
-        assert "Download 100%" in run("speedtest")
+        output = run("speedtest")
+        assert "Download 100%" in output, repr(output)
         assert run("linkdata -V") == "linkdata 1.0.0"
         assert "Usage" in run("linkdata --help")
         assert "Pattern OK" in run("linkdata")
