@@ -95,6 +95,29 @@ def query(control, line):
 BUSY = "EBUSY: foreground"
 
 
+def monitor_log(event, detail):
+    """Bounded host diagnostics; never record terminal commands or replies."""
+    directory = Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state") / "pios/log"
+    path = directory / "console.log"
+    fd = None
+    try:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if path.stat().st_size >= 128 * 1024:
+            path.replace(path.with_suffix(".log.1"))
+    except OSError:
+        pass
+    try:
+        flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW
+        fd = os.open(path, flags, 0o600)
+        line = f"{time.strftime('%Y-%m-%d %H:%M:%S')} pid={os.getpid()} top {event} {detail}\n"
+        os.write(fd, line.encode("ascii"))
+    except OSError:
+        pass
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 class MonitorBusy(Exception):
     """The shared remote tty is serving a foreground job."""
 
@@ -116,7 +139,10 @@ def monitor_query(control, line):
                 time.sleep(0.02)
         finally:
             if ticket:
-                query(control, "@intr " + ticket)
+                try:
+                    query(control, "@intr " + ticket)
+                except OSError:
+                    pass  # Preserve the original failure when the link is gone.
     if reply == BUSY:
         raise MonitorBusy
     return reply
@@ -148,6 +174,7 @@ class Fullscreen:
         self.lines = []
         self.target = 0
         self.pending = b""
+        self.exit_reason = "quit-key"
 
     def layout(self):
         cols, height = shutil.get_terminal_size()
@@ -177,6 +204,7 @@ class Fullscreen:
             elif any(k.startswith(data) for k in _ARROWS):
                 break  # ESC, '[' and 'B' can arrive in separate reads.
             elif data[0] in (ord("q"), 4):
+                self.exit_reason = "quit-key" if data[0] == ord("q") else "ctrl-d"
                 return False
             else:
                 data = data[1:]
@@ -196,7 +224,10 @@ class Fullscreen:
             if not select.select([self.input_fd], [], [], delay)[0]:
                 break
             data = os.read(self.input_fd, 128)
-            if not data or not self.keys(data):
+            if not data:
+                self.exit_reason = "input-eof"
+                return False
+            if not self.keys(data):
                 return False
             if time.monotonic() >= until:
                 break
@@ -221,49 +252,76 @@ def fullscreen():
         yield Fullscreen(fd)
 
 
+class MonitorSampleError(Exception):
+    """The guest did not return a valid top sample."""
+
+
 def run_top(control, once):
     """Observe the shared tty. Only a complete set of samples replaces a frame."""
     last_frame = ""
     has_cpu = None
     paged_cpu = None
     previous_cpu = {}
-    paused = False
+    paused = None
     screen = None
+    phase = "setup"
+
+    def sample(command):
+        nonlocal phase
+        phase = command.split()[0]  # Only fixed monitor probes, never argv.
+        return monitor_query(control, command)
+
     with ExitStack() as restore:
         while True:
             start = time.monotonic()
             try:
                 if has_cpu is None:
-                    has_cpu = "cpu" in command_names(control, read=monitor_query)
-                raw = monitor_query(control, "top")
+                    has_cpu = "cpu" in command_names(control, read=lambda _, cmd: sample(cmd))
+                raw = sample("top")
                 if not raw.startswith("top "):
-                    print(raw)
-                    return
-                cpu = monitor_query(control, "cpu") if has_cpu else ""
-                procs, partial = views.process_table(lambda cmd: monitor_query(control, cmd))
-                tasks = monitor_query(control, "ps")
+                    code = raw.split(None, 1)[0].rstrip(":") if raw.strip() else ""
+                    known = {"EAGAIN", "EBUSY", "EINVAL", "EIO", "ENOENT", "ENOMEM",
+                             "ENOSPC", "ENOSYS", "ESRCH", "EINTR", "ETIMEDOUT"}
+                    raise MonitorSampleError(code if code in known else "invalid-reply")
+                cpu = sample("cpu") if has_cpu else ""
+                procs, partial = views.process_table(sample)
+                tasks = sample("ps")
                 counters = None
                 if cpu.startswith(("CPU sampling", "CPU proc ")):
                     if paged_cpu is not False:
-                        current_cpu = views.cpu_counters(lambda cmd: monitor_query(control, cmd))
+                        current_cpu = views.cpu_counters(sample)
                         paged_cpu = current_cpu is not None
                         if paged_cpu:
                             counters = views.counter_usage(previous_cpu, current_cpu)
                             previous_cpu = current_cpu
                 frame = views.top(raw, procs, tasks, cpu, partial=partial, counters=counters)
                 last_frame = frame
-                paused = False
-            except MonitorBusy:
+                if paused and paused != "busy":
+                    monitor_log("resumed", "sample-ok")
+                paused = None
+            except (MonitorBusy, MonitorSampleError) as exc:
+                reason = "busy" if isinstance(exc, MonitorBusy) else str(exc)
+                if reason != "busy" and paused != reason:
+                    monitor_log("sample-failed", f"phase={phase} reason={reason}")
                 if once:
-                    print(BUSY)
-                    return
-                if paused:
-                    frame = None
-                else:
-                    frame = "top paused: remote terminal busy"
+                    if reason == "busy":
+                        print(BUSY)
+                        return
+                    print(f"top: {reason}", file=sys.stderr)
+                    return 1
+                frame = None
+                if paused != reason:
+                    text = "remote terminal busy" if reason == "busy" else f"sample failed: {reason}"
+                    frame = f"top paused: {text}"
                     if last_frame and sys.stdout.isatty():
                         frame += " (last sample below)\n" + last_frame
-                paused = True
+                paused = reason
+            except OSError as exc:
+                monitor_log("closed", f"phase={phase} error={type(exc).__name__} errno={exc.errno}")
+                raise
+            except UnicodeError:
+                monitor_log("closed", f"phase={phase} error=decode")
+                raise ConnectionError("invalid terminal encoding") from None
 
             if not once and sys.stdout.isatty():
                 if screen is None:
@@ -272,6 +330,7 @@ def run_top(control, once):
                     screen.lines = frame.splitlines()
                 screen.draw()
                 if not screen.wait(start + 1):
+                    monitor_log("close", f"reason={screen.exit_reason}")
                     return
                 continue
             if frame is not None:
@@ -283,7 +342,14 @@ def run_top(control, once):
 
 def run(control, line, once):
     if line == "top":
-        return run_top(control, once)
+        if not once:
+            monitor_log("open", "remote")
+        try:
+            return run_top(control, once)
+        except KeyboardInterrupt:
+            if not once:
+                monitor_log("close", "reason=ctrl-c")
+            raise
     ping = line == "ping" or line.startswith("ping ")
     sent = received = 0
     ticket = None
@@ -501,7 +567,9 @@ def shell_loop(control, args, *, on_prompt=None):
             if line == "exit":
                 return
             if line.strip():
-                run(control, line.strip(), once)
+                result = run(control, line.strip(), once)
+                if args:
+                    return result
             if args:
                 return
         except KeyboardInterrupt:

@@ -467,3 +467,14 @@ completions are cumulative counters. `queued` is software backlog and
 `flight` compares outstanding ACL packets with the credit limit.
 These measurements help distinguish a scheduler stall from a stalled link.
 A timeout code by itself cannot identify the cause.
+
+
+### Diagnosing an unexpected top exit
+
+On the Vita, `dmesg` displays kernel records, including generic process
+faults. A reboot clears the RAM ring. On Arch, use
+`tail -F "${XDG_STATE_HOME:-$HOME/.local/state}/pios/log/console.log"` to follow
+remote monitor errors, alongside `bridge.log` for link events. The client
+retains the last complete frame and retries a rejected sample. A closed
+connection is logged with the failed probe and error type; logs omit
+terminal contents. The file rotates at 128 KiB.

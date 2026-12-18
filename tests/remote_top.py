@@ -83,6 +83,33 @@ class TopTests(unittest.TestCase):
                 self.assertNotIn("EBUSY", out.getvalue())
                 self.assertFalse(any(cmd.startswith("@") for cmd in calls))
 
+    def test_invalid_sample_recovers_and_logs_without_reply_body(self):
+        tops = iter(("top 7999", "EIO: hidden detail", "EIO: hidden detail", "top 8000"))
+        replies = {"help": "top", "procs 0": "PID PPID", "ps": "TID TASK"}
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as state, \
+             patch.dict(os.environ, XDG_STATE_HOME=state), redirect_stdout(out), \
+             patch("console.query", side_effect=lambda _, cmd: next(tops) if cmd == "top" else replies[cmd]), \
+             patch("console.time.sleep", side_effect=[None, None, None, KeyboardInterrupt()]):
+            with self.assertRaises(KeyboardInterrupt):
+                console.run_top(None, False)
+            log = Path(state) / "pios/log/console.log"
+            recorded = log.read_text()
+            self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(recorded.count("sample-failed phase=top reason=EIO"), 1)
+            self.assertIn("resumed sample-ok", recorded)
+            self.assertNotIn("hidden detail", recorded + out.getvalue())
+        self.assertEqual(out.getvalue().count("top - up"), 2)
+
+    def test_transport_failure_records_probe_and_errno(self):
+        with tempfile.TemporaryDirectory() as state, patch.dict(os.environ, XDG_STATE_HOME=state), \
+             patch("console.query", side_effect=["top", ConnectionResetError(104, "hidden detail")]):
+            with self.assertRaises(ConnectionResetError):
+                console.run_top(None, False)
+            log = (Path(state) / "pios/log/console.log").read_text()
+            self.assertIn("closed phase=top error=ConnectionResetError errno=104", log)
+            self.assertNotIn("hidden detail", log)
+
     def test_cpu_ranking_refreshes_across_pages(self):
         procs = "PID PPID STATE TTY TICKS NAME\n" + "\n".join(
             f"{pid} 0 run remote 0 p{pid}" for pid in (31, 9, 4, 2, 3, 32)
