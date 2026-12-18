@@ -1,3 +1,4 @@
+#define CLI_VERSION "1.0.1"
 #include "cli.h"
 #include "pios/bin.h"
 PIOS_PACKAGE_VERSION(CLI_VERSION);
@@ -33,6 +34,28 @@ static int run(int echo)
     unsigned start, end, bytes = 0;
     int rc = clock_ms(&start);
     if (rc < 0) return rc;
+    if (!echo) {
+        /* Signed catalogs are cached. Time the actual fetch and verification.
+         * Development builds reject sync and still provide remote listings. */
+        rc = sys_net(NET_OP_PKG_SYNC, "", reply, sizeof reply);
+        if (!rc) {
+            if (text_len(reply) != 15) return -EIO_;
+            copy_str(ids[0], reply + 7);
+            rc = sys_net(NET_OP_WAIT, ids[0], reply, sizeof reply);
+            if (rc < 0) return rc;
+            if (!str_eq(reply, "catalog synchronized")) {
+                put(reply);
+                return 1;
+            }
+            rc = clock_ms(&end);
+            if (rc < 0) return rc;
+            put("Index sync + verify\n");
+            put_uint(end - start);
+            put(" ms");
+            return 0;
+        }
+        if (rc != -EINVAL_) return rc;
+    }
     for (unsigned round = 0; round < ROUNDS; round++) {
         for (unsigned j = 0; j < BATCH; j++) {
             pattern(data, round * BATCH + j);

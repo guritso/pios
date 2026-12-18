@@ -1,7 +1,9 @@
 #pragma once
 #include "user.h"
 
+#ifndef CLI_VERSION
 #define CLI_VERSION "1.0.0"
+#endif
 
 static inline int cli_info(const char *name, const char *arg, const char *usage, int short_help)
 {

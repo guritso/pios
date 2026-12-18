@@ -179,7 +179,9 @@ to replace an earlier version. No reboot is necessary for app-only changes.
   The live Arch estimate uses client elapsed time. It can differ from the
   final ARM measurement. Run `linkdata` to verify the 24 KiB test pattern
   following the executable. Both packages use temporary installation slots.
-- `speedtest catalog` times 12 identical catalog replies in groups of three.
+- With a signed repository, `speedtest catalog` measures one index download
+  and signature verification in milliseconds. With the development catalog
+  it times 12 identical catalog replies in groups of three.
   Compare only with the same manifest and identical response byte counts.
 - `speedtest echo` needs the newer kernel and bridge. It checks 12 messages
   of 80 lowercase letters each, submitted in groups of three using

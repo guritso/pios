@@ -63,7 +63,7 @@ def check(pool):
         raise TimeoutError(command)
 
     assert run("pkg install speedtest") == "installed /bin/speedtest"
-    assert run("speedtest --version") == "speedtest 1.0.0"
+    assert run("speedtest --version") == "speedtest 1.0.1"
     assert "Usage" in run("speedtest -h")
     assert "12 replies" in run("speedtest catalog")
     assert "12 replies, 960 B" in run("speedtest echo")
