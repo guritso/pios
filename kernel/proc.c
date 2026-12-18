@@ -241,7 +241,8 @@ __attribute__((noinline, used)) unsigned proc_top_page(unsigned *offset, char *o
         name[10] = 0;
         unsigned len = strlen(p->name);
         memcpy(name, p->name, len < 10 ? len : 10);
-        char state = p->state == PROC_ZOMBIE ? 'Z' : p->state == PROC_BLOCKED ? 'S' : 'R';
+        char state = p->state == PROC_ZOMBIE ? 'Z' : p->state == PROC_STOPPED ? 'T' :
+                     p->state == PROC_BLOCKED ? 'S' : 'R';
         if (p->top_pct >= 0) snprintf(percent, sizeof percent, "%3u%%", (unsigned)(p->top_pct + 5) / 10);
         else strcpy(percent, "   -");
         snprintf(line, stride, "%5d %s %c %s", p->pid, name, state, percent);
@@ -1101,6 +1102,8 @@ static int exec_elf_path(struct proc *p, const char *path)
     for (unsigned i = 1; i < NSIG; i++)
         if (p->sig_handler[i] != 1) p->sig_handler[i] = 0;
     memset(p->sig_restorer, 0, sizeof p->sig_restorer);
+    for (int fd = 0; fd < MAX_FDS; fd++)
+        if (p->fds[fd].flags & FD_CLOEXEC) fd_close(p, fd);
     mmu_switch_user(p->l2_table);
     return 0;
 }
@@ -1594,7 +1597,11 @@ static int job_control(int op, unsigned id, unsigned address)
                 if (p->pgid == leader->pgid) p->disowned = 1;
             return 0;
         }
-        if (op == JOB_SIGNAL) return proc_kill(leader->pid, address);
+        if (op == JOB_SIGNAL) {
+            if (!address || address >= NSIG) return -EINVAL_;
+            signal_group(current->tty, leader->pgid, address);
+            return 0;
+        }
         if (op == JOB_TRACK) leader->job_id = address;
         else if (op != JOB_FG && op != JOB_BG) return -EINVAL_;
         for (struct proc *p = procs; p; p = p->next)
@@ -2340,8 +2347,19 @@ void tty_foreground(int tty, const char *id, int interrupt, char *reply)
     struct ttybuf *t = find_tty(tty);
     if (!t || !id) return;
     if (!*t->job || strcmp(t->job, id)) return;
-    if (interrupt && t->job_live)
-        signal_group(tty, t->foreground_pgid, interrupt == 2 ? SIGTSTP : SIGINT);
+    if (interrupt && t->job_live) {
+        struct proc *target = proc_by_pid(t->job_pid);
+        struct proc *sh = find_shell(tty);
+        if (target && target->background && sh && sh->blocked &&
+            sh->waiting_pid == target->pid) {
+            /* wait does not promote a background group to foreground. */
+            sh->waiting_pid = sh->blocked = 0;
+            sh->tf->r[0] = (uint32_t)-EINTR_;
+            sh->state = PROC_READY;
+        } else {
+            signal_group(tty, t->foreground_pgid, interrupt == 2 ? SIGTSTP : SIGINT);
+        }
+    }
     progress_foreground(t);
     /* stdout and stderr share the terminal. Drain before resuming writers.
      * Keep the original single-reply fast path for short commands. */

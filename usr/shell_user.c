@@ -255,7 +255,10 @@ static int jobs(int argc, char **argv)
             if (j.state == PROC_ZOMBIE) wait_child(j.pid, j.id, 0);
         } else if (target && target != (by_id ? j.id : (unsigned)j.pid)) continue;
         selected = j;
-        if (wait) wait_child(j.pid, j.id, 0);
+        if (wait) {
+            int status, rc = sys_wait(j.pid, &status);
+            if (rc < 0) { put_err(rc); return 1; }
+        }
     }
     if (list) return !!cursor; /* keep the file-copy applet available */
     if (!selected.id) {

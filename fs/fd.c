@@ -138,11 +138,11 @@ int fd_dup(struct proc *p, int src, int dst)
     if (src == dst) return dst;
     struct pfd copy = p->fds[src];
     if (copy.type == FD_FB || copy.type == FD_INPUT) return -EINVAL_;
-    copy.flags &= 127;
+    copy.flags &= ~FD_CLOEXEC;
     if (dst < 0) {
         dst = alloc_fd(p);
         if (dst < 0) return dst;
-        copy.flags |= 128;
+        copy.flags |= FD_CLOEXEC;
     } else if (p->fds[dst].type) fd_close(p, dst);
     fd_ref(&copy);
     p->fds[dst] = copy;
@@ -167,7 +167,7 @@ int fd_inherit(struct proc *dst, const struct proc *src)
         struct pfd *e = &dst->fds[i];
         if (e->type == FD_FB || e->type == FD_INPUT) {
             free_fd_slot(dst, i);
-        } else if (e->flags & 128) {
+        } else if (e->flags & FD_CLOEXEC) {
             free_fd_slot(dst, i);
         } else fd_ref(e);
     }

@@ -155,7 +155,7 @@ enum {
     O_TRUNC = 8,
     O_APPEND = 16,
     O_EXCL = 32,
-    O_DIRECTORY = 64,
+    O_DIRECTORY = 64, FD_CLOEXEC = 128,
 };
 
 /* Negative errno-style returns used by syscalls and the VFS bridge. */

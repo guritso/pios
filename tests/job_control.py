@@ -41,6 +41,10 @@ expect("nohup env X=ok echo hello", "")
 expect("cat nohup.out", "hello")
 expect("nohup env echo hello >/dev/null 2>&1", "")
 pid = cmd("get example &").split()[1]
+ticket = foreground_id(cmd("wait " + pid))
+assert ticket
+expect("@intr " + ticket, "done\nEINTR")
+assert "Running get" in cmd("jobs")
 expect("kill " + pid, "")
 expect("wait " + pid, "")
 assert " get" not in cmd("procs")
