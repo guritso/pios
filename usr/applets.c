@@ -633,7 +633,11 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
                               app == APP_lsblk ? 2 : argc == 2));
         break;
     case APP_dmesg: case APP_logs:
-        if (argc <= 2) display(sys_klog(arg, cbuf, sizeof cbuf));
+        if (argc == 3 && str_eq(arg, "-b") && text_len(argv[2]) <= 2) {
+            copy_str(pbuf, "-b");
+            copy_str(pbuf + 2, argv[2]);
+            display(sys_klog(pbuf, cbuf, sizeof cbuf));
+        } else if (argc <= 2) display(sys_klog(arg, cbuf, sizeof cbuf));
         else fail(-EINVAL_);
         break;
     case APP_echo:

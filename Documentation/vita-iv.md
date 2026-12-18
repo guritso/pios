@@ -448,3 +448,22 @@ Bits 0, 1, 2 and 3 indicate EDR ACL 2 Mb/s, 3 Mb/s, three slots and five
 slots respectively. `early` counts ACL handoffs before the old 15 ms gap.
 `stalls` counts credit timeouts. `clear` indicates that an empty mailbox
 word was observed on the fast path.
+
+### Investigating a Bluetooth disconnect
+
+Run `dmesg -b` on tty1 after an HCI disconnect. Page zero shows the
+disconnect sample. Use `dmesg -b 1` through `dmesg -b 19` to go back in
+time, roughly one second per page. The latest incident survives a reconnect
+in RAM and is lost at reboot. An empty report means no sample is available.
+The Arch bridge copies these records into its rotating bridge.log after
+reauthentication. A host timeout alone does not produce a phone snapshot.
+
+The timestamp uses the board timer in milliseconds. Compare differences
+between samples, since the timer can wrap and has a different origin from
+kernel uptime. `idle` measures time since receive or connection, `gap` the
+largest interval between Bluetooth polls, and `max` the longest measured
+scheduler callback in that interval, including wait time. RX, TX and ACL
+completions are cumulative counters. `queued` is software backlog and
+`flight` compares outstanding ACL packets with the credit limit.
+These measurements help distinguish a scheduler stall from a stalled link.
+A timeout code by itself cannot identify the cause.

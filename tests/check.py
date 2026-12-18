@@ -336,6 +336,34 @@ class Tests(unittest.TestCase):
         self.assertNotIn("deadbeef", log.output[0])
         self.assertNotIn("12345678", log.output[0])
 
+    def test_reconnect_saves_numeric_snapshot_only(self):
+        from bridge import save_incident
+        from diagnostics import LOGGER
+        pages = iter(["BT#4 1/2 reason=8 state=5\n12 ms idle=2 gap=1\n"
+                      "rx=7 tx=8 done=9\nqueued=0 flight=2/4\nmax=remoted 55 ms", "private text"])
+        with self.assertLogs(LOGGER, level="INFO") as records:
+            save_incident(lambda _: next(pages))
+        self.assertEqual(len(records.output), 1)
+        self.assertIn("reason=8", records.output[0])
+
+    def test_batch_timeout_diagnostics(self):
+        from unittest.mock import Mock
+        from diagnostics import LOGGER
+        sock = Mock()
+        sock.send.side_effect = len
+        sock.recv.side_effect = TimeoutError()
+        with self.assertLogs(LOGGER, level="WARNING") as logs:
+            with self.assertRaises(TimeoutError):
+                Session(bytes(32)).batch(sock, ["@sdeadbeef:cpu 42", "echo private-text"])
+        self.assertIn("phase=receive kind=private-cpu pending=2", logs.output[0])
+        self.assertNotIn("deadbeef", logs.output[0])
+        self.assertNotIn("private-text", logs.output[0])
+        sock.send.side_effect = TimeoutError()
+        with self.assertLogs(LOGGER, level="WARNING") as logs:
+            with self.assertRaises(TimeoutError):
+                Session(bytes(32)).batch(sock, ["top"])
+        self.assertIn("phase=send kind=top", logs.output[0])
+
     def test_live_ping(self):
         self.key(*"ping", 13)
         self.finish("ping:gateway", "pong")

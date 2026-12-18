@@ -129,6 +129,8 @@ static unsigned remote(const uint8_t *in, unsigned n, uint8_t *out)
     if (n >= LINE && strncmp(text, "@s", 2)) {
         strcpy(reply, "EINVAL");
 #ifdef __arm__
+    } else if (!strncmp(text, "@incident ", 10)) {
+        channel_incident(text + 10, reply);
     } else if (!strcmp(text, "@btinfo")) {
         channel_report(reply);
     } else if (!strcmp(text, "@pkgmax")) {

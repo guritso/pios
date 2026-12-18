@@ -65,14 +65,25 @@ class Session:
             if not outstanding:
                 raise ValueError("fragment group lacks its cumulative ACK")
             index, seq = outstanding.pop(0)
-            replies[index] = self._decode(link.recv(240), seq)
+            try:
+                replies[index] = self._decode(link.recv(240), seq)
+            except TimeoutError:
+                LOGGER.warning("Bluetooth batch timeout phase=receive kind=%s pending=%d window=%d",
+                               request_kind(commands[index]), len(outstanding) + 1, window)
+                raise
             released = index + 1
 
         for i, cmd in enumerate(commands):
             if i - released == window:
                 receive()
             packet = self.pack(cmd)
-            if link.send(packet) != len(packet):
+            try:
+                sent = link.send(packet)
+            except TimeoutError:
+                LOGGER.warning("Bluetooth batch timeout phase=send kind=%s pending=%d window=%d",
+                               request_kind(cmd), len(outstanding), window)
+                raise
+            if sent != len(packet):
                 raise ConnectionError("incomplete send")
             if not isinstance(cmd, bytes) or cmd[0] & 1:
                 outstanding.append((i, packet[:8]))
@@ -97,9 +108,12 @@ class Session:
 
 
 def request_kind(command):
+    if isinstance(command, bytes):
+        return "binary-transfer"
     routed = ROUTED.fullmatch(command) is not None
     name = (command[11:] if routed else command).split(" ", 1)[0]
-    kind = {"@wait": "foreground-wait", "@intr": "interrupt", "@time": "clock",
+    kind = {"top": "top", "cpu": "cpu", "procs": "procs", "ps": "tasks",
+            "@wait": "foreground-wait", "@intr": "interrupt", "@time": "clock",
             "@poll": "network-poll", "@pkgpoll": "package-poll", "@pkg": "package-transfer",
             "@data": "network-reply", "@open": "terminal-open", "@close": "terminal-close",
             "@reset-ttys": "terminal-reset"}.get(name, "command")
@@ -379,6 +393,28 @@ def local_request(client, session, link):
         fault("console send", error)
 
 
+INCIDENT = re.compile(
+    r"BT#(\d+) (\d+)/(\d+) reason=\d+ state=\d+\n"
+    r"\d+ ms idle=\d+ gap=\d+\nrx=\d+ tx=\d+ done=\d+\nqueued=\d+ flight=\d+/\d+\nmax=(?:none|bt|tty1|lcd|net|remoted|copy|disk|proc) \d+ ms"
+)
+
+
+def save_incident(request):
+    """Only accept the bounded numeric schema from the authenticated device."""
+    incident = None
+    for index in range(20):
+        report = request(f"@incident {index}")
+        match = INCIDENT.fullmatch(report)
+        if not match or int(match[2]) != index + 1:
+            return
+        if index and match[1] != incident:
+            return
+        incident = match[1]
+        LOGGER.info("VITA %s", report.replace("\n", " "))
+        if index + 1 >= int(match[3]):
+            return
+
+
 def serve(listener, key):
     session = Session(key)
     CONTROL.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -388,6 +424,7 @@ def serve(listener, key):
         CONTROL.chmod(0o600)
         control.listen(128)
         terminals = Terminals(control)
+        reconnect = False
         print("PiOS is ready for a connection. Run make console.", flush=True)
         while True:
             # Fail fast on local queries while waiting for the handset.
@@ -410,6 +447,9 @@ def serve(listener, key):
                     session.request(link, "@reset-ttys")
                     print(session.request(link, "uname"), flush=True)
                     LOGGER.info("Bluetooth authenticated")
+                    if reconnect:
+                        save_incident(lambda command: session.request(link, command))
+                    reconnect = True
                     advertised = session.request(link, "@window")
                     window = 4 if advertised == "4" else 1
                     LOGGER.info("Bluetooth request window=%d", window)

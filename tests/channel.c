@@ -138,6 +138,8 @@ static void rx_age(void)
     tick(0);
     const uint8_t payload[] = {2,7,0x20,5,0,1,0,LOCAL_CID,0,0x42};
     inject(payload, sizeof payload);
+    channel_work("remoted", 24);
+    channel_work("proc", 3);
     tick(30); /* Wrap the hardware millisecond counter. */
     assert(requests == 1 && channel_bt_status().rx_idle_ms == 30);
     assert(channel_bt_status().max_poll_gap_ms == 30);
@@ -150,6 +152,16 @@ static void rx_age(void)
     disconnect(7, 0, 0x08);
     assert(channel_bt_status().rx_idle_ms == 0);
     assert(channel_bt_status().last_disconnect == 0x08);
+    char report[MSG];
+    channel_incident("0", report);
+    assert(strstr(report, "reason=8") && strstr(report, "idle=35 gap=30"));
+    assert(strstr(report, "max=remoted 24 ms"));
+    online_as(8);
+    tick(1100);
+    channel_incident("0", report);
+    assert(strstr(report, "reason=8") && strstr(report, "idle=35 gap=30"));
+    channel_incident("1", report);
+    assert(!strcmp(report, "(empty)"));
 }
 
 static void reconnect_online(void)

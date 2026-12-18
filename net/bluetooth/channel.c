@@ -39,6 +39,76 @@ static struct {
 /* Entered the transport's active poll path, even if there was no traffic. */
 static uint32_t link_polls;
 
+/* Keep recent link activity across resets of the ACL state. No per-poll
+ * formatting, allocation or I/O. Counters are sampled before receive(). */
+enum { HISTORY = 20 };
+struct sample {
+    uint32_t at, idle, gap, rx, tx, completed, queued, flight, longest;
+    const char *task;
+};
+static struct sample recent[HISTORY], frozen[HISTORY];
+static unsigned cursor, samples, peak_gap, sampled_at, frozen_count;
+static unsigned reason_code, incident_id, frozen_credits, frozen_state;
+
+static unsigned longest;
+static const char *longest_task;
+
+/* Called with static task names from the scheduler only. */
+void channel_work(const char *task, unsigned elapsed)
+{
+    if (elapsed > longest) {
+        longest = elapsed;
+        longest_task = task;
+    }
+}
+
+static void sample_link(uint32_t now)
+{
+    struct sample *s = &recent[cursor];
+    *s = (struct sample){now, now - link.last_rx, peak_gap, link.monitor_rx,
+                        link.monitor_tx, link.completed, link.count, link.in_flight, longest,
+                        longest ? longest_task : "none"};
+    longest = 0;
+    cursor = (cursor + 1) % HISTORY;
+    if (samples < HISTORY) samples++;
+    peak_gap = 0;
+    sampled_at = now;
+}
+
+static void freeze_link(unsigned reason)
+{
+    /* A failed page or configuration retry must not replace the last
+     * working connection's history with stale counters. */
+    if (link.state != ONLINE && link.state != CLOSING &&
+        link.state != BT_DROP_WAIT && link.state != BT_DROP_SEND) return;
+    sample_link(sys_timer_ms());
+    reason_code = reason;
+    frozen_state = link.state;
+    frozen_credits = link.credits;
+    incident_id++;
+    frozen_count = samples;
+    for (unsigned i = 0; i < samples; i++)
+        frozen[i] = recent[(cursor + HISTORY - 1 - i) % HISTORY];
+}
+
+void channel_incident(const char *page, char *out)
+{
+    unsigned i = 0;
+    for (; *page; page++) {
+        if (*page < '0' || *page > '9' || i >= HISTORY) {
+            strcpy(out, "EINVAL");
+            return;
+        }
+        i = i * 10 + *page - '0';
+    }
+    if (i >= frozen_count) { strcpy(out, "(empty)"); return; }
+    const struct sample *s = &frozen[i];
+    snprintf(out, MSG, "BT#%u %u/%u reason=%u state=%u\n%u ms idle=%u gap=%u\nrx=%u tx=%u done=%u\nqueued=%u flight=%u/%u\nmax=%s %u ms",
+             incident_id, i + 1, frozen_count, reason_code, frozen_state, s->at,
+             s->idle, s->gap, s->rx, s->tx, s->completed, s->queued, s->flight, frozen_credits,
+             s->task, s->longest);
+}
+
 static unsigned get16(const uint8_t *p)
 {
     return p[0] | (p[1] << 8);
@@ -75,8 +145,10 @@ static void transmit(const uint8_t *p, unsigned n)
 
 static void transition(enum state next)
 {
-    if (next == ONLINE)
-        link.last_rx = sys_timer_ms();
+    if (next == ONLINE) {
+        sampled_at = link.last_rx = sys_timer_ms();
+        cursor = samples = peak_gap = longest = 0;
+    }
     link.rx_seen = 0;
     if (next != CLOSING)
         link.peer_closed = 0;
@@ -434,6 +506,7 @@ static void event(const uint8_t *p)
     if (link.have_handle && p[1] == 5 && p[2] == 4 && !p[3] &&
         get16(p+4) == link.handle) {
         char reason[16];
+        freeze_link(p[6]);
         link.last_disconnect = p[6];
         sprintf(reason, "reason=%u", (unsigned)p[6]);
         klog("bt", "disconnect", reason);
@@ -522,6 +595,10 @@ void channel_poll(void)
     uint32_t gap = poll_started - link.last_poll;
     if (link_polls && gap > link.max_poll_gap)
         link.max_poll_gap = gap;
+    if (link.state == ONLINE) {
+        if (link_polls && gap > peak_gap) peak_gap = gap;
+        if (poll_started - sampled_at >= 1000) sample_link(poll_started);
+    }
     link.last_poll = poll_started;
     if (link_polls != UINT32_MAX)
         ++link_polls;

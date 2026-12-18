@@ -554,6 +554,11 @@ static struct proc *terminate_one(struct proc *p, int status)
         return NULL;
     if (current == p)
         mmu_switch_user(0);
+    if (status >= 128) {
+        char detail[48];
+        snprintf(detail, sizeof detail, "pid=%d tty=%d status=%d", p->pid, p->tty, status);
+        klog("proc", "exit", detail);
+    }
     net_drop(p->pid);
     fd_close_all(p);
     free_user_pages(p);
@@ -1806,7 +1811,8 @@ static void handle_syscall(struct trapframe *tf)
         char arg[PROC_PATH], out[MSG];
         int rc = copy_string_from_user(current, tf->r[0], arg, sizeof arg);
         if (!rc) {
-            log_read(arg, out);
+            if (!strncmp(arg, "-b", 2)) channel_incident(arg + 2, out);
+            else log_read(arg, out);
             rc = copy_reply(current, out, tf->r[1], tf->r[2]);
         }
         tf->r[0] = (uint32_t)rc;
@@ -1983,6 +1989,10 @@ struct trapframe *trap_dispatch(struct trapframe *tf)
                 }
             }
         }
+        char detail[64];
+        snprintf(detail, sizeof detail, "pid=%d trap=%u pc=%x fsr=%x far=%x",
+                 current->pid, tf->kind, tf->pc, tf->fsr, tf->far);
+        klog("proc", "fault", detail);
         current->sig_pending |= 1u << (tf->kind == TRAP_UND ? SIGILL : SIGSEGV);
         break;
     }

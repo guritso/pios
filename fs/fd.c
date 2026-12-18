@@ -1,3 +1,4 @@
+#include <stdio.h>
 #include <string.h>
 #define PIOS_DISPLAY_DRIVER
 #include "pios/display.h"
@@ -66,6 +67,13 @@ int fd_volume_busy(unsigned drive)
 static int map_fr(FRESULT rc)
 {
     return fs_errno(rc);
+}
+
+static void log_device(const struct proc *p, int screen, const char *event)
+{
+    char detail[40];
+    snprintf(detail, sizeof detail, "pid=%d tty=%d", p->pid, p->tty);
+    klog(screen ? "fb0" : "input0", event, detail);
 }
 
 static int alloc_fd(struct proc *p)
@@ -153,8 +161,10 @@ int fd_close(struct proc *p, int fd)
         return -EBADF_;
     struct pfd *e = &p->fds[fd];
     if (e->type == FD_FB) {
+        log_device(p, 1, "close");
         fb_close();
     } else if (e->type == FD_INPUT) {
+        log_device(p, 0, "close");
         input_close();
     } else if (e->type == FD_FAT) {
         unsigned idx = e->index;
@@ -265,6 +275,7 @@ int fd_open(struct proc *p, const char *path, int flags)
         if (!tty_device_access(p)) return -EACCES_;
         int rc = screen ? fb_open(p->pid) : input_open(p->pid);
         if (rc) return rc;
+        log_device(p, screen, "open");
         p->fds[fd] = (struct pfd){screen ? FD_FB : FD_INPUT, flags, 0};
         return fd;
     }
