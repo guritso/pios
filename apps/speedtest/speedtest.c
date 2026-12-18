@@ -1,0 +1,126 @@
+#include "user.h"
+
+enum { BATCH = 3, ROUNDS = 4, PAYLOAD = 80 };
+
+static int clock_ms(unsigned *out)
+{
+    char buf[24];
+    int fd = sys_open("/proc/uptime", O_RDONLY);
+    if (fd < 0) return fd;
+    int n = sys_read(fd, buf, sizeof buf);
+    sys_close(fd);
+    unsigned value = 0;
+    int i = 0;
+    while (i < n && buf[i] >= '0' && buf[i] <= '9')
+        value = value * 10 + (unsigned)(buf[i++] - '0');
+    if (!i || i == n || buf[i] != ' ') return -EIO_;
+    *out = value;
+    return 0;
+}
+
+static void pattern(char *s, unsigned index)
+{
+    for (unsigned j = 0; j < PAYLOAD; j++)
+        s[j] = 'a' + (index + j) % 26;
+    s[PAYLOAD] = 0;
+}
+
+static int run(int echo)
+{
+    char reply[OUT_CAP], ids[BATCH][9], data[PAYLOAD+1], first[OUT_CAP];
+    unsigned start, end, bytes = 0;
+    int rc = clock_ms(&start);
+    if (rc < 0) return rc;
+    for (unsigned round = 0; round < ROUNDS; round++) {
+        for (unsigned j = 0; j < BATCH; j++) {
+            pattern(data, round * BATCH + j);
+            rc = sys_net(echo ? NET_OP_ECHO : NET_OP_PKG_LIST,
+                         echo ? data : "", reply, sizeof reply);
+            if (rc < 0) return rc;
+            if (text_len(reply) != 15) return -EIO_;
+            copy_str(ids[j], reply + 7);
+        }
+        for (unsigned j = 0; j < BATCH; j++) {
+            rc = sys_net(NET_OP_WAIT, ids[j], reply, sizeof reply);
+            if (rc < 0) return rc;
+            if (echo) {
+                pattern(data, round * BATCH + j);
+                if (!str_eq(reply, data)) return -EIO_;
+            } else {
+                if (reply[0] < 'a' || reply[0] > 'z') {
+                    put(reply);
+                    return 1;
+                }
+                if (!bytes) copy_str(first, reply);
+                if (!str_eq(reply, first)) {
+                    put("Catalog changed");
+                    return 1;
+                }
+            }
+            bytes += text_len(reply);
+        }
+    }
+    rc = clock_ms(&end);
+    if (rc < 0) return rc;
+    unsigned ms = end - start;
+    if (!ms) return -ENODATA_;
+    put(echo ? "Echo (each direction)" : "Catalog RX");
+    put("\n"); put_uint(BATCH * ROUNDS); put(" replies, "); put_uint(bytes);
+    put(" B\n"); put_uint(ms); put(" ms\n"); put_uint(bytes * 1000 / ms);
+    put(" B/s");
+    return 0;
+}
+
+static int download(void)
+{
+    char reply[OUT_CAP], id[9];
+    unsigned start, end;
+    int rc = clock_ms(&start);
+    if (rc < 0) return rc;
+    rc = sys_net(NET_OP_PKG_INSTALL, "linkdata", reply, sizeof reply);
+    if (rc == -EEXIST_)
+        rc = sys_net(NET_OP_PKG_UPDATE, "linkdata", reply, sizeof reply);
+    if (rc < 0) return rc;
+    if (text_len(reply) != 15) return -EIO_;
+    copy_str(id, reply + 7);
+    rc = sys_net(NET_OP_WAIT, id, reply, sizeof reply);
+    if (rc < 0) return rc;
+    rc = clock_ms(&end);
+    if (rc < 0) return rc;
+    if (!str_eq(reply, "installed /bin/linkdata") && !str_eq(reply, "updated /bin/linkdata")) {
+        put(reply);
+        return 1;
+    }
+    int fd = sys_open("/bin/linkdata", O_RDONLY);
+    if (fd < 0) return fd;
+    int bytes = sys_lseek(fd, 0, SEEK_END_);
+    sys_close(fd);
+    if (bytes != 32768) return -EIO_;
+    unsigned ms = end - start;
+    if (!ms) return -ENODATA_;
+    put("Download 100% (32 KiB)\n");
+    put_uint(ms); put(" ms\n"); put_uint((unsigned)bytes * 1000 / ms);
+    put(" B/s incl. install");
+    return 0;
+}
+
+__attribute__((noreturn)) void _start(int argc, char **argv)
+{
+    int rc;
+    if (argc == 1 || (argc == 2 && str_eq(argv[1], "download")))
+        rc = download();
+    else if (argc == 2 && str_eq(argv[1], "catalog"))
+        rc = run(0);
+    else if (argc == 2 && str_eq(argv[1], "echo")) {
+        rc = run(1);
+        if (rc == -EINVAL_) {
+            put("Echo unavailable\nUse speedtest catalog");
+            sys_exit(1);
+        }
+    } else {
+        put("speedtest [download|catalog|echo]");
+        sys_exit(1);
+    }
+    if (rc < 0) put_err(rc);
+    sys_exit(rc != 0);
+}

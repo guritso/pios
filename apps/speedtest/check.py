@@ -1,0 +1,71 @@
+"""ARM integration check in isolation. Simulated time must never be benchmarked."""
+import os
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+from arm import Vita
+from bridge import LinkPump
+from tty_wire import foreground_id
+
+
+class Link:
+    def __init__(self, vita):
+        self.vita = vita
+
+    def send(self, packet):
+        v = self.vita
+        v.cpu.mem_write(v.buffer, packet)
+        v.call("remote_enqueue", v.buffer, len(packet))
+        return len(packet)
+
+    def recv(self, size):
+        for _ in range(4):
+            self.vita.reply = b""
+            self.vita.call("remoted")
+            if self.vita.reply:
+                return self.vita.reply
+        raise TimeoutError("no authenticated ACK")
+
+
+def check(pool):
+    v = Vita()
+    link = Link(v)
+    pump = LinkPump(pool)
+    ticks = 0
+
+    def run(command):
+        nonlocal ticks
+        output = v.command(command)
+        ticket = foreground_id(output)
+        if not ticket:
+            return output
+        for _ in range(500):
+            ticks += 10
+            v.call("schedule", ticks)
+            work = pump.plan(4)
+            replies = v.session.batch(link, [cmd for cmd, _ in work])
+            for (_, callback), reply in zip(work, replies, strict=True):
+                if callback:
+                    callback(reply)
+            result = v.command("@wait " + ticket)
+            if result.startswith("done\n"):
+                return result[5:]
+            if not result.startswith("pending"):
+                raise AssertionError(result)
+            time.sleep(.003)
+        raise TimeoutError(command)
+
+    assert run("pkg install speedtest") == "installed /bin/speedtest"
+    assert "12 replies" in run("speedtest catalog")
+    assert "12 replies, 960 B" in run("speedtest echo")
+    for _ in range(2):
+        assert "Download 100%" in run("speedtest")
+        assert "Pattern OK" in run("linkdata")
+    print("ARM download, update, calibration data, catalog and echo OK")
+
+
+with tempfile.TemporaryDirectory() as folder, ThreadPoolExecutor(4) as pool:
+    os.environ["PIOS_APP_CATALOG"] = folder
+    import publish
+    check(pool)
