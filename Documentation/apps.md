@@ -29,8 +29,8 @@ quote text to preserve spaces within it.
 installed packages. It does not scan arbitrary PATH directories. Use
 `help OFFSET` or `ls /bin OFFSET` to continue a paginated listing. A child
 inherits descriptors, terminal, and working directory; `cd` changes only
-the calling shell. Keypad history and the host's Readline are separate
-from the launcher.
+the calling shell. The keypad and each remote ARM shell keep separate
+command histories.
 
 ## Argument ABI
 

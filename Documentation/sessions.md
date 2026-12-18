@@ -16,7 +16,7 @@ A bare assignment defines a shell variable. Assigning an already exported
 name keeps it exported. Use `export NAME` to pass a local variable to future
 children. Unquoted and double-quoted words expand `$NAME` and braced names.
 Single quotes suppress expansion. The lexer does not implement field
-splitting, command substitution, globbing or pipelines. PATH retains the
+splitting, command substitution or globbing. PATH retains the
 absolute-directory rule. The local shell exports DISPLAY=:0. Other shells
 start with only PATH=/bin.
 
@@ -91,28 +91,61 @@ exec and appends terminal output to nohup.out in the working directory.
 After hangup the kernel detaches surviving console descriptors to /dev/null.
 Reboot ends all processes.
 
-This is a line-oriented protocol without a PTY. A pending foreground
-command cannot receive additional interactive stdin lines from the client.
-Use file redirection for stdin. Background launch applies to external
-programs in the top-level shell. There are no subshells for asynchronous
-builtins. The existing top and ping display loops still use their clients.
+## Pipelines
 
-## Terminal transport
+```sh
+echo one two | wc -w
+ps | grep sh
+cat /proc/tasks | head -n 4 | tail -2
+cat | grep hello
+```
 
-Standard output and standard error both initially target the same console.
-Short replies remain inline. With a slow reader, writers block and resume
-at the first unsent byte. The terminal drains text through foreground
-polls and hex-encodes chunks containing NUL, the protocol separator or
-non-ASCII bytes. The Arch client decodes these to stdout. The phone
-displays unsupported glyphs as question marks. Terminal history is bounded.
-A disconnected session does not retain a permanent transcript.
+In the last example, type lines and press Ctrl+D on an empty line to
+finish. A pipeline launches external programs concurrently, gives them
+one process group, closes unused descriptors on spawn and waits for all
+members. A closed downstream reader triggers SIGPIPE. File redirection
+overrides pipe endpoints. Builtins do not run in subshells. Up to eight
+pipe objects are available system-wide, each with a 4096-byte buffer.
+The shell line holds 111 ASCII characters. Quoted bars stay literal.
 
-`@stop ID` requests suspension and `@drain` returns queued background
-bytes as hex for the selected terminal. A full queue blocks the writer.
-The phone and emulator drain it periodically. The temporary Python client
-drains at the prompt and during foreground waits. GNU Readline also drains
-while idle until the first key. Libedit lacks that idle callback. Redirect
-high-volume background output to a file or /dev/null.
+`grep` matches literal text, with optional `-F`. `head` and `tail` take
+`-n N` or `-N`. `wc` accepts one of `-l`, `-w` and `-c`. Each filter
+reads stdin or one file. The grep line and tail window each have 4096
+bytes of storage. Exceeding that space reports E2BIG. `cat FILE` streams
+unmodified bytes in a PTY or pipeline. The message API retains paged
+text output for the small display.
+
+## PTY transport and ABI
+
+A private session can switch from command mode to a PTY. The bridge routes
+the master by session generation. The slave is the ARM shell's console on
+fds 0, 1 and 2. The public interface is the session transport. There is no
+user-openable /dev/ptmx or devpts filesystem. The two ends communicate
+with bounded queues and backpressure.
+
+- `@pty RRRRCCCC` opens or resizes the session. Each dimension has four
+  hexadecimal digits. A resize delivers SIGWINCH to the foreground group.
+- `@io` plus up to 54 hex-encoded bytes writes input and reads output.
+  A reply starts with + for open or - for EOF, then the accepted byte
+  count in two hex digits and up to 102 hex-encoded output bytes. Retain
+  unaccepted input and poll with no payload to drain. Do not replay an
+  exchange after connection loss.
+- Command mode still supports `@wait`, `@intr`, `@stop` and `@drain`.
+  PTY sessions deliver signals through input bytes and share one stream
+  for visible output from all jobs. Ctrl+C interrupts the foreground group,
+  Ctrl+Z stops it and Ctrl+D delivers canonical EOF.
+- On tty1 use the keypad editor with # or OK to send a line to a waiting
+  reader. Hold Dial, release it and press 3 for EOF. Raw readers receive
+  individual keys. Display owners keep their dedicated input device.
+
+See [termios.h](../include/pios/termios.h) and [user.h](../usr/user.h).
+The PiOS ABI implements TCGETS, TCSETS, TCSETSW, TCSETSF, TIOCGWINSZ,
+TIOCSWINSZ and TIOCGPGRP. The discipline handles ICRNL, OPOST/ONLCR,
+ICANON, ECHO, ISIG, erase, kill, EOF, interrupt, quit, suspension
+and VMIN. Nonzero VTIME is rejected. Try `stty size`, `stty -echo` and
+`stty sane`. Raw mode disables signal interpretation. With a raw shell,
+send LF to submit `stty sane`. Interactive top and ping use ARM timer
+waits. The legacy message API still provides individual samples.
 
 For comparison see [execve](https://man7.org/linux/man-pages/man2/execve.2.html),
 [process groups](https://man7.org/linux/man-pages/man2/setpgid.2.html) and

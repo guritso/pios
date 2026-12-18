@@ -50,13 +50,17 @@ local session. Restart discards RAM contents.
 
 ## Connect from an Arch terminal
 
-With the Bluetooth bridge running, enter `vita` in your regular terminal.
-The shortcut at `~/.local/bin/vita` points to `tools/console.py`. On another
-installation, run `make console` from the repository root. The prompt shows the
-remote working directory. Enter commands without a prefix. Use the arrow keys
-for the session history, Tab for completion, Ctrl+C to interrupt, and `exit` or
-Ctrl+D to return to the PC shell. The client uses Readline and the authenticated
-PiOS bridge. There is no SSH server or PTY on the phone.
+Run `make install-vita` on Arch to install the native Linux client in
+`~/.local/bin`. With the Bluetooth bridge running, enter `vita` in your
+terminal. Use `make console` to run from this tree or `vita --emu` for the
+emulator. The ARM shell provides history, arrow keys, command and path
+completion, and foreground job control. Use Ctrl+D on an empty line to
+exit. The bridge still runs on Linux. Older bridges and images use a
+limited command mode and print a warning.
+
+See [terminal setup](Documentation/terminals.md) for the optional
+`ssh vita` configuration through Arch and [the ARM shell
+guide](Documentation/sessions.md) for PTYs, signals and pipelines.
 
 `top` refreshes once per second and ranks processes by CPU usage. `ping` and `ping HOST` repeat at intervals of at
 least one second, waiting for the previous response. On the VITA, hold the
@@ -70,7 +74,7 @@ Run `tty` in the left pane to see `tty1`; the right pane shows private tabs.
 Each `vita` on Arch (or `make emu-console` against Unicorn) gets a
 **separate ARM shell**, named `pts1`, `pts2`, and so on, as RAM allows. `exit`, Ctrl+D, or closing
 the tab releases that shell and its children. One-off queries also release
-their terminal, e.g. `python3 tools/console.py --emu --once ps`.
+their terminal, e.g. `vita --emu --once ps`.
 [Terminal lifecycle, limits and compatibility](Documentation/terminals.md).
 
 The `remoted` service receives commands in the background. Each pane keeps its
@@ -82,8 +86,8 @@ protocol in memory.
 
 Opening a private terminal creates a user-mode `sh` immediately; the two
 permanent panes start theirs on first use. `procs`
-shows the PID, PPID, state, terminal, ticks, and process name. `ps` still lists
-cooperative kernel tasks. Commands normally run a real user process from PATH
+shows the PID, PPID, state, terminal, ticks, and process name. `ps` in a PTY or pipeline lists user processes. The older
+message view lists cooperative kernel tasks. See `cat /proc/tasks`. Commands normally run a real user process from PATH
 (default `/bin`); use `./APP` or an explicit path for local programs. `run PATH
 [ARG...]` retains its exit-status report and its legacy CWD-first lookup for
 bare names. The child inherits descriptors and the working directory.
@@ -91,7 +95,7 @@ See [the application guide](Documentation/apps.md) for the argument ABI.
 
 ### Reading top and lsblk
 
-The Arch client builds its tables from the VITA's responses. In `lsblk`, RM
+The PTY runs the ARM monitor and the disk applets on the VITA. In `lsblk`, RM
 indicates removable media, and RO reports the PiOS driver's write protection.
 The card's physical write protection is not checked. TYPE identifies the
 volume's backing storage, and FSTYPE comes from `mount`. The two NV views share
@@ -210,7 +214,7 @@ separate; it sends a packet incompatible with the new key. With USB free and
 the phone disconnected, run `make boot`. Connect the powered-off phone while
 holding 1 only when the loader prompts you. The Linux terminal that booted the
 device stays open as a Bluetooth bridge. Use `make console` in another terminal
-or run `python3 tools/console.py ps`.
+or run `vita --once ps`.
 
 On December 17, 2026, the VITA ran two USR shells, responded over L2CAP, and
 performed file operations in `/tmp`. The remote process's tick count advanced.
