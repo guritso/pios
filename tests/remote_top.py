@@ -58,10 +58,10 @@ class TopTests(unittest.TestCase):
         self.assertEqual(views._memory_rows(["ram 3231 100 2860"]), ["RAM     unavailable"])
 
     def test_busy_at_each_probe(self):
-        for collision in ("help", "help 2", "top", "cpu", "procs 0", "ps"):
+        for collision in ("help", "help 2", "top", "cpu", "procs 0", "ps", "cpu 0"):
             with self.subTest(collision=collision):
                 replies = {"help": "top\n[offset 2]", "help 2": "cpu", "top": "top 8000",
-                           "cpu": "CPU sampling", "procs 0": "PID PPID", "ps": "TID TASK"}
+                           "cpu": "CPU sampling", "cpu 0": "CPU ticks 8000", "procs 0": "PID PPID", "ps": "TID TASK"}
                 busy = True
                 calls = []
 
@@ -82,6 +82,30 @@ class TopTests(unittest.TestCase):
                 self.assertEqual(out.getvalue().count("top - up"), 1)
                 self.assertNotIn("EBUSY", out.getvalue())
                 self.assertFalse(any(cmd.startswith("@") for cmd in calls))
+
+    def test_cpu_ranking_refreshes_across_pages(self):
+        procs = "PID PPID STATE TTY TICKS NAME\n" + "\n".join(
+            f"{pid} 0 run remote 0 p{pid}" for pid in (31, 9, 4, 2, 3, 32)
+        )
+        def ordered(frame):
+            return [int(line.split()[0]) for line in frame.splitlines() if line.split() and line.split()[0].isdigit()]
+
+        first = views.cpu_counters({
+            "cpu 0": "CPU ticks 1000\n2 0 16\n3 0 16\n4 0 16\n9 0 16\n[offset 4]",
+            "cpu 4": "CPU ticks 1050\n31 0 16",
+        }.__getitem__)
+        second = views.cpu_counters({
+            "cpu 0": "CPU ticks 2000\n2 50 16\n3 50 16\n4 9 16\n9 100 16\n[offset 4]",
+            "cpu 4": "CPU ticks 2050\n31 730 16",
+        }.__getitem__)
+        third = dict(second, **{"2": (3000, 750, 16), "31": (3050, 930, 16)})
+        def rank(previous, current):
+            return ordered(views.top("top 1000", procs, "", "", counters=views.counter_usage(previous, current)))
+        self.assertEqual(rank({}, first), [2, 3, 4, 9, 31, 32])
+        self.assertEqual(rank(first, second), [31, 9, 2, 3, 4, 32])
+        self.assertEqual(rank(second, third), [2, 31, 3, 4, 9, 32])
+        legacy = "CPU proc 9.9% loop 90.1%\nPID CPU% MS KiB\n9 9.9 99 16\n4 0.0 0 16"
+        self.assertEqual(ordered(views.top("top 1000", procs, "", legacy)), [9, 4, 2, 3, 31, 32])
 
     def test_process_pages(self):
         head = "PID PPID STATE TTY TICKS NAME"

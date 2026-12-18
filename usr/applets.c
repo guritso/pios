@@ -617,7 +617,15 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
         cmd_cat(argc, argv); break;
     case APP_clear: put("\033[2J\033[H"); break;
     case APP_cp: case APP_mv: cmd_copy(argc, argv, app == APP_mv); break;
-    case APP_cpu: display(sys_cpu()); break;
+    case APP_cpu:
+        if (argc == 1) display(sys_cpu());
+        else {
+            unsigned page;
+            if (argc != 2 || !parse_u32(arg, &page) || page == 0xffffffffu)
+                fail(-EINVAL_);
+            else display((int)svc3(SYS_CPU, (uint32_t)(uintptr_t)cbuf, sizeof cbuf, page + 1));
+        }
+        break;
     case APP_df: case APP_lsblk:
         if (argc > 2 || (argc == 2 && (app == APP_lsblk || !str_eq(arg, "-h"))))
             fail(-EINVAL_);

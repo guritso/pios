@@ -58,7 +58,7 @@ for the session history, Tab for completion, Ctrl+C to interrupt, and `exit` or
 Ctrl+D to return to the PC shell. The client uses Readline and the authenticated
 PiOS bridge. There is no SSH server or PTY on the phone.
 
-`top` refreshes once per second. `ping` and `ping HOST` repeat at intervals of at
+`top` refreshes once per second and ranks processes by CPU usage. `ping` and `ping HOST` repeat at intervals of at
 least one second, waiting for the previous response. On the VITA, hold the
 green key for 600 ms, release it, and press 2 (C) to interrupt. A short press of
 the red key also interrupts. A request already sent may finish on the bridge.

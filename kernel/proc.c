@@ -129,6 +129,31 @@ static void cpu_report(int tty, char *out)
     sample->valid = 1;
 }
 
+/* Cumulative clocks are paged without disturbing the legacy sample window. */
+static void cpu_page(char *out, unsigned offset)
+{
+    if (platform != VITA_BOARD) {
+        strcpy(out, "CPU unavailable (emu)");
+        return;
+    }
+    unsigned now = cpu_now();
+    charge_cpu(now);
+    unsigned used = snprintf(out, MSG, "CPU ticks %u", now);
+    unsigned n = 0;
+    for (struct proc *p = procs; p; p = p->next, ++n) {
+        if (n < offset) continue;
+        char row[48];
+        unsigned len = snprintf(row, sizeof row, "\n%d %u %u", p->pid, p->cpu_ms,
+                                resident_pages(p) * (PAGE_SIZE / 1024));
+        if (used + len + sizeof "\n[offset 4294967295]" > MSG) {
+            snprintf(out + used, MSG - used, "\n[offset %u]", n);
+            return;
+        }
+        memcpy(out + used, row, len + 1);
+        used += len;
+    }
+}
+
 /* The keypad's monitor reads the process list directly instead of parsing a
  * 208-byte command reply. A single sampling window covers every live PID. */
 static void proc_list_page(char *out, unsigned cap, unsigned offset);
@@ -146,13 +171,26 @@ void proc_top_sample(int reset)
     for (struct proc *p = procs; p; p = p->next) {
         unsigned delta = p->cpu_ms - p->top_ms;
         p->top_pct = valid && p->top_sample == top_sample_id && delta <= dt
-                         ? (int)((delta * 100u + dt / 2) / dt) : -1;
+                         ? (int)((delta * 1000u + dt / 2) / dt) : -1;
         p->top_ms = p->cpu_ms;
         p->top_sample = top_sample_id + 1;
     }
     ++top_sample_id;
     top_when = now;
     top_total = process_ms;
+}
+
+/* Walk the display ranking without mutating the scheduler's process list. */
+static struct proc *top_next(const struct proc *previous)
+{
+    struct proc *best = NULL;
+    for (struct proc *p = procs; p; p = p->next) {
+        if (previous && (p->top_pct > previous->top_pct ||
+            (p->top_pct == previous->top_pct && p->pid <= previous->pid))) continue;
+        if (!best || p->top_pct > best->top_pct ||
+            (p->top_pct == best->top_pct && p->pid < best->pid)) best = p;
+    }
+    return best;
 }
 
 __attribute__((noinline, used)) unsigned proc_top_page(unsigned *offset, char *out, unsigned rows, unsigned stride)
@@ -195,7 +233,7 @@ __attribute__((noinline, used)) unsigned proc_top_page(unsigned *offset, char *o
         }
     }
     unsigned n = header;
-    for (struct proc *p = procs; p && n < start + rows; p = p->next, ++n) {
+    for (struct proc *p = top_next(NULL); p && n < start + rows; p = top_next(p), ++n) {
         if (n < start) continue;
         char *line = out + (n - start) * stride;
         char name[11], percent[6];
@@ -204,7 +242,7 @@ __attribute__((noinline, used)) unsigned proc_top_page(unsigned *offset, char *o
         unsigned len = strlen(p->name);
         memcpy(name, p->name, len < 10 ? len : 10);
         char state = p->state == PROC_ZOMBIE ? 'Z' : p->state == PROC_BLOCKED ? 'S' : 'R';
-        if (p->top_pct >= 0) snprintf(percent, sizeof percent, "%3u%%", (unsigned)p->top_pct);
+        if (p->top_pct >= 0) snprintf(percent, sizeof percent, "%3u%%", (unsigned)(p->top_pct + 5) / 10);
         else strcpy(percent, "   -");
         snprintf(line, stride, "%5d %s %c %s", p->pid, name, state, percent);
     }
@@ -1779,7 +1817,8 @@ static void handle_syscall(struct trapframe *tf)
         if (!find_tty(current->tty))
             tf->r[0] = (uint32_t)-EINVAL_;
         else {
-            cpu_report(current->tty, out);
+            if (tf->r[2]) cpu_page(out, tf->r[2] - 1);
+            else cpu_report(current->tty, out);
             tf->r[0] = (uint32_t)copy_reply(current, out, tf->r[0], tf->r[1]);
         }
         break;

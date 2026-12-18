@@ -128,7 +128,53 @@ def _memory_rows(lines):
     return rows
 
 
-def top(raw, procs, tasks, cpu, *, partial=None):
+def cpu_counters(read):
+    """Return per-PID (clock, CPU time, KiB), or None on legacy firmware."""
+    rows, offset = {}, 0
+    while True:
+        lines = read(f"cpu {offset}").splitlines()
+        stamp = re.fullmatch(r"CPU ticks (\d+)", lines[0]) if lines else None
+        if not stamp:
+            return None
+        clock = int(stamp[1])
+        cursor = re.fullmatch(r"\[offset (\d+)\]", lines[-1])
+        for line in (lines[1:-1] if cursor else lines[1:]):
+            row = line.split()
+            if len(row) == 3 and all(col.isdecimal() for col in row):
+                rows.setdefault(row[0], (clock, *map(int, row[1:])))
+        if not cursor:
+            return rows
+        following = int(cursor[1])
+        if following <= offset:
+            return None
+        offset = following
+
+
+def counter_usage(previous, current):
+    result = {}
+    for pid, (clock, ms, kib) in current.items():
+        prior = previous.get(pid)
+        percent = "-"
+        if prior:
+            elapsed = (clock - prior[0]) & 0xffffffff
+            delta = (ms - prior[1]) & 0xffffffff
+            if 100 <= elapsed <= 10000 and delta <= elapsed:
+                percent = f"{100 * delta / elapsed:.1f}"
+        result[pid] = (percent, str(ms), str(kib))
+    return result
+
+
+def cpu_order(row):
+    try:
+        value = float(row[5].removesuffix("%"))
+    except ValueError:
+        value = -1
+    if not 0 <= value <= 100:
+        value = -1
+    return -value, int(row[0]) if row[0].isdecimal() else float("inf")
+
+
+def top(raw, procs, tasks, cpu, *, partial=None, counters=None):
     lines = raw.splitlines()
     ms = int(lines[0].split()[1])
     days, seconds = divmod(ms // 1000, 86400)
@@ -142,6 +188,8 @@ def top(raw, procs, tasks, cpu, *, partial=None):
         parts = line.split()
         if len(parts) == 4:
             usage[parts[0]] = parts[1:]
+    if counters is not None:
+        usage = counters
     summary = stats[0] if stats else "CPU unavailable on this build"
     if summary.startswith("CPU proc "):
         _, _, proc, _, kernel = summary.split()
@@ -156,6 +204,7 @@ def top(raw, procs, tasks, cpu, *, partial=None):
         pid, ppid, state, tty, ticks, name = cols
         pct, time_ms, res = usage.get(pid, ("-", "-", "-"))
         rows.append((pid, ppid, tty, state, res, pct, time_ms, ticks, name))
+    rows.sort(key=cpu_order)
     if partial is None:
         partial = len(procs) >= 207
     desc = "Processes (partial list)" if partial else "Processes"

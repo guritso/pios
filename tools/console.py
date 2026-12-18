@@ -225,6 +225,8 @@ def run_top(control, once):
     """Observe the shared tty. Only a complete set of samples replaces a frame."""
     last_frame = ""
     has_cpu = None
+    paged_cpu = None
+    previous_cpu = {}
     paused = False
     screen = None
     with ExitStack() as restore:
@@ -240,7 +242,15 @@ def run_top(control, once):
                 cpu = monitor_query(control, "cpu") if has_cpu else ""
                 procs, partial = views.process_table(lambda cmd: monitor_query(control, cmd))
                 tasks = monitor_query(control, "ps")
-                frame = views.top(raw, procs, tasks, cpu, partial=partial)
+                counters = None
+                if cpu.startswith(("CPU sampling", "CPU proc ")):
+                    if paged_cpu is not False:
+                        current_cpu = views.cpu_counters(lambda cmd: monitor_query(control, cmd))
+                        paged_cpu = current_cpu is not None
+                        if paged_cpu:
+                            counters = views.counter_usage(previous_cpu, current_cpu)
+                            previous_cpu = current_cpu
+                frame = views.top(raw, procs, tasks, cpu, partial=partial, counters=counters)
                 last_frame = frame
                 paused = False
             except MonitorBusy:

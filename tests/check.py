@@ -174,6 +174,16 @@ class Tests(unittest.TestCase):
         self.assertGreaterEqual(len(result.splitlines()), 4)
         self.assertGreater(int(ms), 0)
         self.assertGreater(int(kib), 0)
+        from views import cpu_counters
+        ids = []
+        for _ in range(22):
+            reply = self.cmd("@open")
+            self.assertTrue(reply.startswith("tty "), reply)
+            ids.append(str(int(reply.split()[1], 16)))
+        self.assertIn("[offset ", self.cmd("cpu 0"))
+        counters = cpu_counters(self.cmd)
+        self.assertTrue(all(pid in counters for pid in ids), counters)
+        self.assertTrue(all(counters[pid][2] > 0 for pid in ids))
 
     def test_ram_swap_does_not_need_microsd(self):
         self.assertEqual(self.cmd("swapon ram 64kb"), "Swap RAM enabled")
