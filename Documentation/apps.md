@@ -142,8 +142,10 @@ host reads only files in a local manifest and checks length and BLAKE2b-256.
 The device accepts only matching live tickets, checks ordered chunks,
 size, full digest, and the ARM loader, then publishes atomically. On
 `pipeline-v1` the encrypted binary payload has an ACK flag, little-endian
-32-bit ticket, little-endian 16-bit byte offset and 1–80 data bytes.
-Each group of up to four frames ends in a cumulative byte acknowledgment.
+32-bit ticket, little-endian 16-bit byte offset and up to 80 data bytes
+on the initial pipeline. With `@burst`, the maximum is 448 data bytes
+within the negotiated outbound MTU minus 31 bytes. Cumulative ACKs at
+half-window intervals let packages refill the window before it empties.
 Slow responses reduce the group size. A failed transfer must be restarted.
 Legacy mode carries up to 40 bytes as hex per message.
 Invalid or interrupted updates leave a previously installed version intact.

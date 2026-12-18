@@ -582,7 +582,7 @@ class Tests(unittest.TestCase):
                 return len(packet)
 
             def recv(self, size):
-                for _ in range(4):
+                for _ in range(16):
                     vita.reply = b""
                     vita.call("remoted")
                     if vita.reply:
@@ -590,6 +590,16 @@ class Tests(unittest.TestCase):
                 raise TimeoutError("missing cumulative ACK")
 
         return Link()
+
+    def test_burst_transport(self):
+        from bt_bench import stream
+        link = self.arm_link()
+        self.assertEqual(self.cmd("@burst"), "32 448")
+        for window, size in [(1, 80), (8, 209), (16, 448), (32, 448)]:
+            count = size * (window + 1) + 17
+            result = stream(self.v.session, link, window, size, count)
+            self.assertTrue(result.startswith(f"bytes={count} "), result)
+        self.assertEqual(self.cmd("tty"), "remote")
 
     def test_sliding_window(self):
         vita = self.v

@@ -15,6 +15,10 @@ static struct {
     uint8_t peer[6];
     unsigned since, handle, remote, configured, last_rx;
     int peer_closed;
+    unsigned probe, probe_at, acl_size, credits, in_flight, completed, stalls;
+    unsigned local_modes, peer_modes, peer_query, mailbox_clear;
+    uint32_t credit_at, early;
+    int last_acl;
     uint8_t input[1030];
     unsigned used, expected;
     struct {
@@ -46,8 +50,25 @@ static void put16(uint8_t *p, unsigned value)
     p[1] = value >> 8;
 }
 
+/* LMP feature page zero, as returned by Read [Remote] Supported Features.
+ * Bit 4 distinguishes a successful BR-only result from an unanswered query. */
+static unsigned modes(const uint8_t *f)
+{
+    return 16 | ((f[3] >> 1) & 3) | ((f[4] >> 5) & 4) | ((f[5] & 1) << 3);
+}
+
+void channel_probe(void) { link.probe = 1; }
+
+void channel_report(char *out)
+{
+    snprintf(out, MSG, "local=%u peer=%u acl=%u credits=%u pending=%u completed=%u clear=%u stalls=%u early=%u",
+             link.local_modes, link.peer_modes, link.acl_size, link.credits,
+             link.in_flight, link.completed, link.mailbox_clear, link.stalls, link.early);
+}
+
 static void transmit(const uint8_t *p, unsigned n)
 {
+    link.last_acl = p[0] == 2;
     bt_transmit(p, n);
     link.sent = sys_timer_ms();
 }
@@ -71,6 +92,7 @@ static void clear_acl(void)
     link.count = link.head = link.configured = 0;
     link.handle = link.remote = 0;
     link.have_handle = 0;
+    link.in_flight = link.peer_query = link.peer_modes = 0;
 }
 
 static void wait_arch(int known_idle)
@@ -320,7 +342,7 @@ static void signaling(const uint8_t *p, unsigned n)
             return;
         }
         link.remote = get16(p);
-        uint8_t config[] = {4,2,8,0,0,0,0,0,1,2,LINK_MTU,0};
+        uint8_t config[] = {4,2,8,0,0,0,0,0,1,2,LINK_RX_MTU & 255,LINK_RX_MTU >> 8};
         put16(config+4, link.remote);
         queue_data(1, config, sizeof config);
         transition(CONFIG);
@@ -356,7 +378,7 @@ static void acl(const uint8_t *p, unsigned n)
     unsigned cid = get16(p+7);
     p += 9;
     n -= 9;
-    if (cid == LOCAL_CID && channel_ready() && n && n <= LINK_MTU) {
+    if (cid == LOCAL_CID && channel_ready() && n && n <= LINK_RX_MTU) {
         ++link.monitor_rx;
         link.last_rx = sys_timer_ms();
         link.rx_seen = 1;
@@ -376,6 +398,33 @@ static void acl(const uint8_t *p, unsigned n)
 
 static void event(const uint8_t *p)
 {
+    if (p[1] == 0x0e && p[2] >= 4) {
+        unsigned op = get16(p + 4);
+        if (op == 0x1003 && link.probe == 2) {
+            if (!p[6] && p[2] == 12) link.local_modes = modes(p + 7);
+            link.probe = 3;
+        } else if (op == 0x1005 && link.probe == 4) {
+            if (!p[6] && p[2] == 11) {
+                link.acl_size = get16(p + 7);
+                link.credits = get16(p + 10);
+            }
+            link.probe = 0;
+        }
+    }
+    if (link.have_handle && p[1] == 0x0b && p[2] == 11 && !p[3] &&
+        get16(p + 4) == link.handle)
+        link.peer_modes = modes(p + 6);
+    if (link.have_handle && p[1] == 0x13 && p[2] >= 1 && p[2] == 1 + 4 * p[3]) {
+        for (unsigned i = 0; i < p[3]; ++i) {
+            if (get16(p + 4 + 4*i) != link.handle) continue;
+            unsigned done = get16(p + 6 + 4*i);
+            if (done > link.in_flight) done = link.in_flight;
+            link.in_flight -= done;
+            link.completed += done;
+            if (done) link.credit_at = sys_timer_ms();
+        }
+        return;
+    }
     if (link.state == PAUSED) {
         inquiry_event(&discover, p);
         return;
@@ -420,6 +469,8 @@ static void event(const uint8_t *p)
         }
         link.handle = get16(p+4) & 0xfff;
         link.have_handle = 1;
+        link.in_flight = link.peer_modes = 0;
+        link.peer_query = link.local_modes != 0;
         link.configured = link.count = link.head = 0;
         uint8_t open[] = {2,1,4,0,PSM & 255,PSM >> 8,LOCAL_CID,0};
         queue_data(1, open, sizeof open);
@@ -485,6 +536,27 @@ void channel_poll(void)
         link.monitor_recent = 0;
     unsigned age = now - link.since;
     int tx_slot = now - link.sent >= TX_GAP_MS;
+    /* Probe before paging, with bounded waits on older controllers. */
+    if (link.probe && link.state == WAIT && !link.control_blocked) {
+        if (link.probe == 2 || link.probe == 4) {
+            if (now - link.probe_at < 300) return;
+            link.probe = link.probe == 2 ? 3 : 0;
+        }
+        if (link.probe && tx_slot) {
+            uint8_t cmd[] = {1, link.probe == 1 ? 3 : 5, 0x10, 0};
+            transmit(cmd, sizeof cmd);
+            ++link.probe;
+            link.probe_at = now;
+            return;
+        }
+    }
+    if (link.state == ONLINE && link.peer_query && tx_slot && !link.count) {
+        uint8_t cmd[] = {1,0x1b,4,2,0,0};
+        put16(cmd+4, link.handle);
+        transmit(cmd, sizeof cmd);
+        link.peer_query = 0;
+        return;
+    }
     if (link.state == PAUSED) {
         static const uint8_t scan[] = {1,1,4,5,0x33,0x8b,0x9e,6,0};
         static const uint8_t cancel[] = {1,2,4,0};
@@ -532,9 +604,28 @@ void channel_poll(void)
     } else if (link.state == CLOSING && age > 2000) {
         /* Retry once against the known ACL before considering it unknown. */
         start_drop(1);
-    } else if (link.count && tx_slot) {
+    } else if (link.count) {
+        /* The controller may leave TX_SIZE latched. A completion draining
+         * every ACL also proves it consumed the last ACL mailbox. It cannot
+         * release a subsequent HCI command. Otherwise keep legacy pacing. */
+        if (link.credits && link.in_flight >= link.credits) {
+            if (now - link.credit_at > 3000 && tx_slot) {
+                ++link.stalls;
+                klog("bt", "credits", "timeout");
+                close_link();
+            }
+            return;
+        }
+        if (link.credits && link.completed && link.acl_size >= LINK_MTU + 4 &&
+            link.state == ONLINE) {
+            int consumed = link.last_acl && !link.in_flight;
+            if (bt_tx_free()) link.mailbox_clear = 1;
+            else if (!consumed && (link.mailbox_clear || !tx_slot)) return;
+            if (!tx_slot) ++link.early;
+        } else if (!tx_slot) return;
         const uint8_t *p = link.out[link.head].bytes;
         transmit(p, link.out[link.head].size);
+        if (!link.in_flight++) link.credit_at = link.sent;
         if (channel_ready() && get16(p+7) == link.remote) {
             ++link.monitor_tx;
             link.monitor_at = link.sent;

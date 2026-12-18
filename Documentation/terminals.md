@@ -15,19 +15,15 @@ cannot supply an arbitrary route or privileged bridge command. On the wire a
 route wraps one original command of up to 111 printable ASCII characters.
 Working directory, shell PATH, console buffers, CPU sample and foreground
 ticket are per terminal. Storage, devices and kernel resources are shared.
-At connection time the Arch bridge negotiates the terminal request window
-with `@window`. On this image it sends up to four authenticated packets
-before waiting for a reply. Each reply releases a slot. Older images
-fall back to one request. The ARM inbox is FIFO. It runs one request per
-scheduler pass and retains a blocked reply without repeating the command.
-The bridge checks each sequence number and authentication tag in send
-order before routing replies. A broken exchange closes the link without
-replaying commands. Local clients still have one outstanding request per
-socket. With `pipeline-v1`, the window also carries clock synchronization,
-gateway polls and completions, and package traffic. The gateway uses
-`@next` to claim fresh tickets in FIFO order. Up to four workers can
-complete them independently. Every result is tied to its original ticket.
-Older peers use sequential gateway polling and hexadecimal package frames.
+The bridge probes `@window`, `@features` and `@burst` after authentication.
+The original window is four requests. The new ARM inbox accepts 32.
+The bridge starts with 16 in flight, limited by both the advertised
+window and the negotiated L2CAP MTU for outbound data. Older images
+continue to use their original one- or four-packet exchanges. Each local
+client has one pending request at a time. Responses carry the request
+sequence and an authentication tag. An invalid exchange closes the link
+without replaying commands. Gateway polls, clock sync and package chunks
+can share the window. Up to four gateway workers run concurrently.
 
 The Arch `top` view labels the heap and physical page allocator combined
 as managed RAM. Used bytes include allocator overhead and occupied pages.

@@ -170,6 +170,8 @@ class BinaryPump:
         self.ticket = None
         self.data = None
         self.offset = 0
+        self.pipeline = False
+        self.chunk = 80
         self.credit = 4
         self.control = None
 
@@ -185,7 +187,8 @@ class BinaryPump:
             self.control = error_code(e)
 
     def _done(self, reply):
-        self.__init__()
+        self.ticket = self.data = self.control = None
+        self.offset = self.due = 0
 
     def _started(self, reply):
         if reply != "OK":
@@ -203,10 +206,15 @@ class BinaryPump:
             return [(f"@pkg {self.ticket} {self.control}", self._started if self.data else self._done)]
         if self.offset == len(self.data):
             return [(f"@pkg {self.ticket} end", self._done)]
-        stop = min(len(self.data), self.offset + min(window, self.credit) * 80)
+        credit = min(window, self.credit)
+        # Multiple cumulative ACKs let the bridge refill the window without
+        # a full stop. Bound each dispatch so terminals still make progress.
+        packets = 3 * window if self.pipeline and credit == window else credit
+        interval = max(1, window // 2) if packets > window else packets
+        stop = min(len(self.data), self.offset + packets * self.chunk)
         started = time.monotonic()
         def ack(reply):
-            if reply == f"ack {stop}":
+            if self.ticket is not None and reply == f"ack {stop}":
                 self.offset = stop
                 # Yield more often if storage, the link or other work slows.
                 elapsed = time.monotonic() - started
@@ -216,9 +224,17 @@ class BinaryPump:
                     self.credit = min(window, self.credit + 1)
             else:
                 self._done(reply)
+        def check(expected, reply):
+            if reply != f"ack {expected}":
+                self._done(reply)
+
         frames = []
-        for pos in range(self.offset, stop, 80):
-            last = pos + 80 >= stop
-            header = bytes([last]) + int(self.ticket, 16).to_bytes(4, 'little') + pos.to_bytes(2, 'little')
-            frames.append((header + self.data[pos:pos + 80], ack if last else None))
+        for pos in range(self.offset, stop, self.chunk):
+            callback = None
+            if pos + self.chunk >= stop:
+                callback = ack
+            elif (len(frames) + 1) % interval == 0:
+                callback = lambda reply, end=pos + self.chunk: check(end, reply)
+            header = bytes([callback is not None]) + int(self.ticket, 16).to_bytes(4, 'little') + pos.to_bytes(2, 'little')
+            frames.append((header + self.data[pos:pos + self.chunk], callback))
         return frames

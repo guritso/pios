@@ -17,6 +17,8 @@ static void capture(const uint8_t *data, unsigned size)
     sent = data[0] == 1 ? data[1] | data[2] << 8 : 0;
     ++tx_count;
 }
+static int tx_free = 1;
+#define bt_tx_free() tx_free
 #define bt_transmit capture
 #define bt_receive_begin() rx_size
 #define bt_receive_byte(i) rx[i]
@@ -287,8 +289,50 @@ static void auto_drop_retry(void)
     check_page(1);
 }
 
+static void flow_control(void)
+{
+    reset();
+    channel_start(peer);
+    channel_probe();
+    tick(0);
+    assert(sent == 0x1003);
+    const uint8_t features[] = {4,14,12,1,3,16,0,0,0,0,6,128,1,0,0};
+    inject(features, sizeof features);
+    assert(link.local_modes == 31);
+    tick(TX_GAP_MS);
+    assert(sent == 0x1005);
+    const uint8_t buffers[] = {4,14,11,1,5,16,0,0xff,3,0,2,0,0,0};
+    inject(buffers, sizeof buffers);
+    assert(link.credits == 2 && link.acl_size == 1023);
+    online_as(7);
+    uint8_t b = 42;
+    for (int i = 0; i < 4; i++) assert(channel_send(&b, 1));
+    tick(TX_GAP_MS);
+    tick(TX_GAP_MS);
+    tick(TX_GAP_MS);
+    assert(link.in_flight == 2 && link.count == 2);
+    const uint8_t completed[] = {4,19,5,1,7,0,1,0};
+    inject(completed, sizeof completed);
+    assert(link.count == 1 && link.completed == 1);
+    tx_free = 0;
+    inject(completed, sizeof completed);
+    tick(20);
+    assert(link.count == 1);
+    tx_free = 1;
+    tick(0);
+    assert(!link.count);
+    tx_free = 0;
+    assert(channel_send(&b, 1));
+    inject(completed, sizeof completed);
+    assert(link.count == 1);
+    inject(completed, sizeof completed);
+    assert(!link.count && link.in_flight == 1 && link.early);
+    tx_free = 1;
+}
+
 int main(void)
 {
+    flow_control();
     watchdog();
     peer_close();
     rx_age();

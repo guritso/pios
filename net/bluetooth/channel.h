@@ -2,7 +2,10 @@
 #include <stdint.h>
 #include "net/bluetooth/bt_menu.h"
 
-enum { LINK_MTU = 240 };
+/* RX fits a full H4 frame in one 500-byte mailbox. TX is independent. */
+enum { LINK_MTU = 240, LINK_RX_MTU = 480 };
+void channel_probe(void);
+void channel_report(char *out);
 void channel_start(const uint8_t *peer);
 void channel_poll(void);
 int channel_ready(void);

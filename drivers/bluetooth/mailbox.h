@@ -14,6 +14,8 @@
 #define BT_MAPPING_SIZE BT_MMIO(0x8b0002b0)
 
 /* The two senders use fixed HCI commands or at most LINK_MTU+9 bytes. */
+static inline int bt_tx_free(void) { return BT_TX_SIZE == 0; }
+
 static inline void bt_transmit(const uint8_t *data, unsigned size)
 {
     for (unsigned i = 0; i < size; ++i)

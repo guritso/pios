@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 
+from bt_bench import stream
 from diagnostics import LOGGER, fault
 from packages import BinaryPump, PackagePump, listing
 from tty_wire import command_allowed
@@ -29,7 +30,7 @@ class Session:
 
     def pack(self, command):
         if isinstance(command, bytes):
-            if not 8 <= len(command) <= 87 or command[0] > 1:
+            if not 8 <= len(command) <= 455 or command[0] > 3:
                 raise ValueError("invalid package frame")
             data = command
         else:
@@ -52,7 +53,7 @@ class Session:
     def batch(self, link, commands, window=4):
         # Count packets, including unacknowledged binary fragments. A
         # cumulative ACK releases the whole prefix through its sequence.
-        if not 1 <= window <= 4:
+        if not 1 <= window <= 32:
             raise ValueError("invalid receive window")
         replies = [None] * len(commands)
         outstanding = []
@@ -72,7 +73,7 @@ class Session:
             packet = self.pack(cmd)
             if link.send(packet) != len(packet):
                 raise ConnectionError("incomplete send")
-            if not isinstance(cmd, bytes) or cmd[0]:
+            if not isinstance(cmd, bytes) or cmd[0] & 1:
                 outstanding.append((i, packet[:8]))
         while outstanding:
             receive()
@@ -248,6 +249,50 @@ class NetPump:
                 self.job = self.pool.submit(fetch, name)
 
 
+class Radio:
+    def __init__(self, session, link):
+        self.session, self.link = session, link
+        # SOL_L2CAP / L2CAP_OPTIONS starts with the negotiated outgoing MTU.
+        try:
+            self.mtu = int.from_bytes(link.getsockopt(6, 1, 12)[:2], "little")
+        except OSError:
+            self.mtu = 240
+        self.window, self.chunk = 4, 80
+        caps = session.request(link, "@burst")
+        if caps in ("16 448", "32 448"):
+            self.window = int(caps.split()[0])
+            self.chunk = min(448, self.mtu - 31)
+            if self.chunk < 80:
+                raise ConnectionError("insufficient outbound MTU")
+        LOGGER.info("Bluetooth mtu=%d window=%d payload=%d", self.mtu, self.window, self.chunk)
+
+        self.active_window = min(16, self.window)
+        self.active_chunk = self.chunk
+
+    def bench(self, raw):
+        if self.window < 16:
+            return "ENOSYS"
+        if raw == b"info":
+            return (f"mtu={self.mtu} window={self.active_window} payload={self.active_chunk} "
+                    + self.session.request(self.link, "@btinfo"))
+        apply = raw.startswith(b"apply ")
+        if apply:
+            raw = raw[6:]
+        if not re.fullmatch(rb"[0-9]{1,2} [0-9]{1,3} [0-9]{1,6} [0-9]{1,2}", raw):
+            return "EINVAL"
+        window, chunk, size, step = map(int, raw.split())
+        if not (1 <= window <= self.window and 32 <= chunk <= self.chunk
+                and step <= window and chunk <= size <= min(262144, chunk * min(1024, 48 * window))):
+            return "EINVAL"
+        if apply and (step or window < 4 or chunk < 80):
+            return "EINVAL"
+        result = stream(self.session, self.link, window, chunk, size, step)
+        if apply and result.startswith("bytes="):
+            self.active_window, self.active_chunk = window, chunk
+            LOGGER.info("Applied Bluetooth window=%d payload=%d", window, chunk)
+        return result
+
+
 class LinkPump:
     """Plan independent work for the shared authenticated connection."""
     def __init__(self, pool):
@@ -294,6 +339,7 @@ class LinkPump:
                 body = "EHOSTUNREACH"
             work.append((wire_reply(ticket, body), self._completed))
             self.poll_due = 0
+        window = min(4, window)  # Worker pool capacity is independent of radio credits.
         if now >= self.poll_due and len(self.jobs) < window:
             # Probe once when idle. Fill the remaining worker slots under load.
             count = window - len(self.jobs) if self.busy else 1
@@ -368,10 +414,21 @@ def serve(listener, key):
                     fast = window == 4 and session.request(link, "@features") == "pipeline-v1"
                     LOGGER.info("Bluetooth pipeline=%s", fast)
                     pipeline = LinkPump(pool) if fast else None
+                    if pipeline:
+                        radio = Radio(session, link)
+                        terminals.benchmark = radio.bench
+                        window = radio.active_window
+                        pipeline.packages.chunk = radio.chunk
+                        pipeline.packages.credit = window
+                        pipeline.packages.pipeline = radio.window >= 16
                     sync_at = 0
                     pump = NetPump(pool)
                     while True:
                         if pipeline:
+                            if window != radio.active_window or pipeline.packages.chunk != radio.active_chunk:
+                                window = radio.active_window
+                                pipeline.packages.chunk = radio.active_chunk
+                                pipeline.packages.credit = window
                             work = pipeline.plan(window)
                             pause = 0 if work else (0.01 if pipeline.jobs else 0.05)
                             terminals.poll(lambda cmd: session.request(link, cmd), pause,
@@ -390,4 +447,5 @@ def serve(listener, key):
                     fault("bluetooth", error)
                     print("Bluetooth disconnected", error, flush=True)
                 finally:
+                    terminals.benchmark = None
                     terminals.clear()

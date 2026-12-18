@@ -58,7 +58,7 @@ static int number(const char **s, unsigned *v)
 }
 int pkg_write(uint32_t ticket, unsigned offset, const uint8_t *data, unsigned len)
 {
-    if (!transfer.image || transfer.ticket != ticket || !len || len > 80 ||
+    if (!transfer.image || transfer.ticket != ticket || !len || len > PKG_FRAGMENT ||
         offset != transfer.offset || len > transfer.image->size - offset)
         return -EINVAL_;
     int rc = bin_write(transfer.image, offset, data, len);

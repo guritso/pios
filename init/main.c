@@ -46,6 +46,7 @@ static void provision(void)
             if (!strcmp(status, "BT 17.47.4")) {
                 remote_init(buf + size - 32);
                 channel_start(buf + sizeof(struct bt_packet));
+                channel_probe();
                 ready = 1;
             }
         }

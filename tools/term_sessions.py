@@ -32,6 +32,7 @@ class Terminals:
     def __init__(self, listener):
         self.listener = listener
         self.peers = {}
+        self.benchmark = None
         # poll(2) supports any open descriptor; unlike select(2) its range
         # does not depend on the descriptor's numeric value.
         self.io = selectors.PollSelector()
@@ -86,6 +87,9 @@ class Terminals:
             raw = b''
         if not raw:
             self.drop(sock, request)
+            return
+        if raw.startswith(b"@btbench ") and not client.sid and self.benchmark:
+            self.finish(sock, raw, self.benchmark(raw[9:]), request)
             return
         if raw == OPEN and not client.sid:
             command = '@open'

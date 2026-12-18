@@ -4,6 +4,11 @@
 #include "crypto/monocypher.h"
 #include "pios.h"
 #include "pios/net.h"
+#include "pios/pkg.h"
+#include "net/bluetooth/channel.h"
+#ifdef __arm__
+#include "syscode.h"
+#endif
 #include "pios/fd.h"
 #include "pios/storage.h"
 
@@ -23,7 +28,7 @@ __attribute__((noinline, used)) void remote_init(const uint8_t *secret)
 }
 
 /* "@s" + eight hex digits + ":" routes an unchanged 111-byte shell line. */
-enum { RX_WINDOW = 4, ROUTE = 11, WIRE_LINE = LINE + ROUTE };
+enum { RX_WINDOW = 32, ROUTE = 11, WIRE_LINE = PKG_FRAGMENT + 8 };
 
 #ifdef __arm__
 static void routed(const char *text, char *reply)
@@ -56,6 +61,16 @@ invalid:
 }
 #endif
 
+/* Count only contiguous authenticated payload. No FAT, ELF or heap activity. */
+static unsigned bench_bytes, decrypt_ms;
+static unsigned stamp(void)
+{
+#ifdef __arm__
+    if (platform == VITA_BOARD) return sys_timer_ms();
+#endif
+    return 0;
+}
+
 static unsigned remote(const uint8_t *in, unsigned n, uint8_t *out)
 {
     uint8_t nonce[24] = {0};
@@ -70,17 +85,31 @@ static unsigned remote(const uint8_t *in, unsigned n, uint8_t *out)
     }
     memcpy(nonce, in, 8);
     n -= 24;
+    unsigned began = stamp();
     if (crypto_aead_unlock((uint8_t *)text, in + 8 + n, key, nonce, NULL, 0, in + 8, n)) {
         klog("remoted", "auth", "rejected");
         return 0;
     }
+    unsigned cost = stamp() - began;
     last = seq;
     auth_rx++;
     if (platform != VITA_BOARD)
         online = 1;
+    if ((text[0] == 2 || text[0] == 3) && n >= 8) {
+        uint32_t offset;
+        memcpy(&offset, text + 1, sizeof offset);
+        if (!offset) bench_bytes = decrypt_ms = 0;
+        if (offset == bench_bytes && bench_bytes <= UINT32_MAX - n) {
+            bench_bytes += n - 7;
+            decrypt_ms += cost;
+        }
+        if (text[0] == 2) return 0;
+        snprintf(reply, MSG, "rx %u %u", bench_bytes, decrypt_ms);
+        goto respond;
+    }
     /* Binary package prefix: ACK flag, LE32 ticket, LE16 offset.
      * The final fragment in each group acknowledges the contiguous prefix. */
-    if ((text[0] == 0 || text[0] == 1) && n >= 8 && n <= 87) {
+    if ((text[0] == 0 || text[0] == 1) && n >= 8 && n <= 7 + PKG_FRAGMENT) {
         uint32_t ticket;
         uint16_t offset;
         memcpy(&ticket, text + 1, sizeof ticket);
@@ -89,6 +118,7 @@ static unsigned remote(const uint8_t *in, unsigned n, uint8_t *out)
         if (!text[0]) return 0;
         goto respond;
     }
+    if (n >= LINE + ROUTE) return 0;
     for (unsigned i = 0; i < n; i++)
         if (text[i] < 32 || text[i] > 126)
             return 0;
@@ -96,12 +126,16 @@ static unsigned remote(const uint8_t *in, unsigned n, uint8_t *out)
     if (n >= LINE && strncmp(text, "@s", 2)) {
         strcpy(reply, "EINVAL");
 #ifdef __arm__
+    } else if (!strcmp(text, "@btinfo")) {
+        channel_report(reply);
+    } else if (!strcmp(text, "@burst")) {
+        snprintf(reply, MSG, "%u %u", RX_WINDOW, PKG_FRAGMENT);
     } else if (!strcmp(text, "@features")) {
         strcpy(reply, "pipeline-v1");
     } else if (!strcmp(text, "@next")) {
         net_next(reply);
     } else if (!strcmp(text, "@window")) {
-        snprintf(reply, MSG, "%u", (unsigned)RX_WINDOW);
+        strcpy(reply, "4"); /* Legacy bridges negotiate @window only. */
     } else if (!strcmp(text, "@open")) {
         int pid = tty_session_open();
         if (pid > 0) snprintf(reply, MSG, "tty %08x", (unsigned)pid);

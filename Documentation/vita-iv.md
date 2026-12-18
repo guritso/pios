@@ -64,13 +64,13 @@ session keeps its key and counter across reconnects. Losing the bridge
 requires rebooting. Never reuse `live.bin`. There is no forward secrecy
 or protection against radio unavailability. The protocol has not been audited.
 
-The Bluetooth callback queues one packet at a time. The cooperative
+The Bluetooth callback copies incoming packets into a 32-entry FIFO. The cooperative
 `remoted` task verifies authentication and calls the interpreter with the
 remote session ID. The response goes only to the transport. The physical
 keyboard uses a separate input path, and the LCD history belongs exclusively
 to the local console. The names `tty1` and `remote` are identifiers for the
 `tty` command. There is no devpts, termios, process group, or POSIX PTY support.
-Each device has one remote session, shared among bridge clients.
+A legacy shared terminal coexists with per-client private sessions.
 
 The local socket at `~/.local/state/pios/console.sock` accepts the Linux
 user. The bridge resolves allowed destinations in `tools/bridge.py`.
@@ -411,3 +411,40 @@ A service started with a device already attached waits for a fresh
 connection rather than touching a device that may be in normal mode.
 
 Follow the service with `journalctl --user -u pios-usb -f`.
+
+### BR/EDR flow control and throughput
+
+The SC6531E datasheet section 1.2.4 lists Bluetooth 2.1 + EDR. At startup
+PiOS requests HCI Read Local Supported Features and Read Buffer Size.
+It requests the peer features on the connected ACL. Only Number Of
+Completed Packets events matching that handle release ACL credits.
+The mailbox length word can stay latched. A completed last ACL with
+no outstanding packets releases its mailbox even in that case. Command
+traffic retains pacing. The 480-byte receive MTU fits a single 500-byte
+mailbox with H4, ACL and L2CAP headers. The TX path still uses 240 bytes.
+The chip's ACL buffer length does not establish its over-the-air packet type.
+
+On the connected Arch host, use the following commands.
+
+```sh
+python3 tools/bt_bench.py --info
+python3 tools/bt_bench.py --window 12 --payload 448 --bytes 65536
+```
+
+The local diagnostic uses the same-UID bridge socket and measures one
+bounded stream at a time. It occupies the bridge during the sample.
+A random Arch payload is prepared before timing. Elapsed time includes
+encryption, transport, ARM decryption and cumulative acknowledgments.
+No file is created on the phone. The receiver checks tags and contiguous
+offsets. An interrupted run must be restarted. `decrypt_ms` sums coarse
+millisecond samples around authenticated decryption. Use `--ack N` for a
+different cumulative interval or `--apply` with the default interval to
+select the tested window and payload for this connection. Reconnect resets
+these settings. The standalone `speedtest` still measures the separate
+32 KiB package installation path.
+
+In `--info`, bit 4 of local and peer means a successful features query.
+Bits 0, 1, 2 and 3 indicate EDR ACL 2 Mb/s, 3 Mb/s, three slots and five
+slots respectively. `early` counts ACL handoffs before the old 15 ms gap.
+`stalls` counts credit timeouts. `clear` indicates that an empty mailbox
+word was observed on the fast path.

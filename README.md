@@ -142,7 +142,13 @@ To try the volatile catalog, run `make app-catalog` on Arch, then
 `pkg install hello` and `hello` in PiOS.
 [Application inventory and package guide](Documentation/apps.md).
 
-To measure the local Bluetooth bridge, publish the standalone apps with
+For authenticated Arch-to-VITA throughput without filesystem writes, run
+`python3 tools/bt_bench.py --info` and then
+`python3 tools/bt_bench.py --window 16 --payload 448 --bytes 262144`
+on Arch. The bridge serves the benchmark exclusively for the duration
+of that sample. See [Bluetooth diagnostics](Documentation/vita-iv.md#bredr-flow-control-and-throughput).
+
+For end-to-end package installation timing, publish the standalone apps with
 `make -C apps/speedtest publish` on Arch, then use `pkg install speedtest`
 and `speedtest` on PiOS. See [measurement modes](Documentation/apps.md#standalone-bridge-benchmark).
 

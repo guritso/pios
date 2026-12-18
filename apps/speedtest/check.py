@@ -20,7 +20,7 @@ class Link:
         return len(packet)
 
     def recv(self, size):
-        for _ in range(4):
+        for _ in range(32):
             self.vita.reply = b""
             self.vita.call("remoted")
             if self.vita.reply:
@@ -32,6 +32,9 @@ def check(pool):
     v = Vita()
     link = Link(v)
     pump = LinkPump(pool)
+    pump.packages.chunk = 448
+    pump.packages.credit = 12
+    pump.packages.pipeline = True
     ticks = 0
 
     def run(command):
@@ -43,8 +46,8 @@ def check(pool):
         for _ in range(500):
             ticks += 10
             v.call("schedule", ticks)
-            work = pump.plan(4)
-            replies = v.session.batch(link, [cmd for cmd, _ in work])
+            work = pump.plan(12)
+            replies = v.session.batch(link, [cmd for cmd, _ in work], 12)
             for (_, callback), reply in zip(work, replies, strict=True):
                 if callback:
                     callback(reply)
