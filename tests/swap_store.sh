@@ -8,7 +8,7 @@ cc=${CC:-clang}
     -ffunction-sections -fdata-sections -fsanitize=address,undefined \
     tests/swap_store.c kernel/swap.c fs/block.c fs/vfs.c tools/media.c \
     vendor/fatfs/ff.c vendor/fatfs/ffunicode.c \
-    -Wl,--gc-sections -Wl,--wrap=media_read -Wl,--wrap=media_open -o "$tmp/test"
+    -Wl,--gc-sections -Wl,--wrap=media_write -Wl,--wrap=media_read -Wl,--wrap=media_open -o "$tmp/test"
 PIOS_SD_IMAGE="$tmp/no-card.img" "$tmp/test" ram
 for test in ok collision full sd; do
     mkfs.fat -C -F 16 "$tmp/$test.img" 16384 >/dev/null
@@ -70,3 +70,6 @@ PY
     PIOS_SD_IMAGE="$img" "$tmp/test" "reject-$test"
     test "$before" = "$(dd if="$img" bs=512 skip="$first_data" status=none | sha256sum)"
 done
+
+mkfs.fat -C -F 32 "$tmp/mirror.img" 65536 >/dev/null
+PIOS_SD_IMAGE="$tmp/mirror.img" "$tmp/test" mirror

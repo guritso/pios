@@ -21,6 +21,31 @@ void klog(const char *p,const char *a,const char *b)
 DWORD get_fattime(void) { return 0x59a10000; }
 static int damage;
 static unsigned opens;
+static unsigned fail_sector, failed;
+int __real_media_write(unsigned sector, const unsigned char *data);
+int __wrap_media_write(unsigned sector, const unsigned char *data)
+{
+    if (fail_sector && sector == fail_sector) {
+        failed++;
+        return -1;
+    }
+    return __real_media_write(sector, data);
+}
+
+static void mirror_error(void)
+{
+    fs_init();
+    FIL f;
+    assert(f_open(&f,"1:/MIRROR.BIN",FA_WRITE|FA_CREATE_NEW)==FR_OK);
+    FATFS *fs=f.obj.fs;
+    assert(fs->n_fats==2);
+    fail_sector=fs->fatbase+fs->fsize;
+    UINT done=0;
+    assert(f_write(&f,"x",1,&done)==FR_OK && done==1);
+    assert(f_sync(&f)==FR_DISK_ERR && failed==1 && fs->wflag);
+    puts("FAT32 mirror write failure propagated, dirty window retained");
+}
+
 unsigned __real_media_open(void);
 unsigned __wrap_media_open(void)
 {
@@ -276,7 +301,8 @@ static void reject_late(int existing)
 int main(int argc,char **argv)
 {
     assert(argc==2);
-    if (!strcmp(argv[1],"ok")) roundtrip();
+    if (!strcmp(argv[1],"mirror")) mirror_error();
+    else if (!strcmp(argv[1],"ok")) roundtrip();
     else if (!strcmp(argv[1],"collision")) collision();
     else if (!strcmp(argv[1],"full")) full();
     else if (!strcmp(argv[1],"ram")) ram_only();
