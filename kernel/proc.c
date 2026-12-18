@@ -1327,11 +1327,17 @@ static void capture_foreground(struct proc *p, const char *id)
 {
     if (!controls_terminal(p)) return;
     struct ttybuf *t = find_tty(p->tty);
-    if (t->job_live) return;
+    if (t->job_live) {
+        if (t->job_pid == t->job_parent && !p->is_shell) {
+            t->job_pid = p->pid;
+            t->foreground_pgid = p->pgid;
+        }
+        return;
+    }
     strcpy(t->job, id);
     t->foreground_pgid = p->pgid;
     t->job_pid = p->pid;
-    t->job_parent = p->ppid;
+    t->job_parent = p->is_shell ? p->pid : p->ppid;
     t->job_live = 1;
     t->job_status = 0;
     t->job_len = t->out_len < sizeof t->job_out ? t->out_len : sizeof t->job_out - 1;
@@ -1342,7 +1348,7 @@ static void capture_foreground(struct proc *p, const char *id)
 static void capture_sliced_child(struct proc *p)
 {
     if (p->is_shell || !p->ppid || !controls_terminal(p) ||
-        find_tty(p->tty)->job_live || deferred_sequence >= 0x80000000u)
+        deferred_sequence >= 0x80000000u)
         return;
     char id[NET_TICKET + 1];
     snprintf(id, sizeof id, "%08x", (unsigned)(0x80000000u | deferred_sequence));
@@ -1615,6 +1621,11 @@ static void handle_syscall(struct trapframe *tf)
         int rc = wait_user(current, (int)tf->r[0], tf->r[1]);
         if (rc == -EAGAIN_) {
             block_current();
+            struct ttybuf *t = find_tty(current->tty);
+            if (current->is_shell && t && t->job_live && !t->foreground_pgid) {
+                t->job_pid = current->waiting_pid;
+                t->foreground_pgid = current->waiting_pid;
+            }
             capture_waiting_child(current);
             return;
         }
@@ -2135,15 +2146,23 @@ static void wake_writers(int tty)
             p->state = PROC_READY;
 }
 
+static struct proc *find_shell(int tty);
+
+static int reading_command(const struct proc *sh)
+{
+    return !sh || (sh->blocked && sh->tf->r[7] == SYS_READ && !sh->tf->r[0]);
+}
+
 static void progress_foreground(struct ttybuf *t)
 {
     if (!t->job_live) return;
     struct proc *p = proc_by_pid(t->job_pid);
-    if (p && p->state == PROC_READY) {
-        proc_run_tty(p->tty);
-        p = proc_by_pid(t->job_pid);
-    }
-    if (!p || p->state == PROC_ZOMBIE) {
+    struct proc *owner = proc_by_pid(t->job_parent);
+    int tty = owner ? owner->tty : p ? p->tty : -1;
+    struct proc *sh = find_shell(tty);
+    if ((p && p->state == PROC_READY) || (sh && sh->state == PROC_READY))
+        proc_run_tty(tty);
+    if (reading_command(find_shell(tty))) {
         t->job_live = 0;
         t->foreground_pgid = 0;
         if (!t->job_len && t->job_status >= 128) {
@@ -2339,6 +2358,14 @@ __attribute__((noinline, used)) void shell_service(int tty, const char *input, c
     sh = find_shell(tty);
     if (!t->job_live && sh && sh->state == PROC_READY)
         proc_run_tty(tty);
+    sh = find_shell(tty);
+    if (!t->job_live && !reading_command(sh)) {
+        char id[NET_TICKET + 1];
+        snprintf(id, sizeof id, "%08x", (unsigned)(0x80000000u | deferred_sequence++));
+        capture_foreground(sh, id);
+        t->foreground_pgid = 0;
+        capture_waiting_child(sh);
+    }
     if (!t->job_live && needs_encoding(t->out, t->out_len)) {
         /* The command can finish before its parent enters wait. */
         snprintf(t->job, sizeof t->job, "%08x", (unsigned)(0x80000000u | deferred_sequence++));
