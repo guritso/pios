@@ -131,11 +131,13 @@ static void interactive(void)
     unsigned char input[54];
     char cmd[112];
     int queued = 0, eof = 0, delay = 0, attached = 0;
+    struct winsize last = {0};
     while (!stopping) {
         if (resized) {
             resized = 0;
             struct winsize size = {0};
             ioctl(0, TIOCGWINSZ, &size);
+            last = size;
             snprintf(cmd, sizeof cmd, "@pty %04x%04x", size.ws_row ?: 24, size.ws_col ?: 80);
             char *reply = request(cmd);
             if (!attached && !strcmp(reply, "EINVAL")) {
@@ -158,6 +160,15 @@ static void interactive(void)
                 if (!queued) { eof = 1; input[queued++] = 4; }
             }
         } else if (delay) poll(NULL, 0, delay);
+        /* POLLIN can arrive in the same turn as SIGWINCH. Publish the
+         * dimensions before sending the keystrokes that triggered a read. */
+        if (queued && raw) {
+            struct winsize size;
+            if (!ioctl(0, TIOCGWINSZ, &size) &&
+                (size.ws_row != last.ws_row || size.ws_col != last.ws_col))
+                resized = 1;
+        }
+        if (resized) continue;
         memcpy(cmd, "@io", 3);
         for (int i = 0; i < queued; i++) {
             cmd[3+2*i] = hex[input[i] >> 4];
