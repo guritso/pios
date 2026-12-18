@@ -461,6 +461,7 @@ static void do_top(void)
 #include "cli.h"
 #include "applet_help.h"
 #include "filters.h"
+#include "monitor.h"
 
 static const char *basename(const char *s)
 {
@@ -740,8 +741,7 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
         break;
     case APP_ps:
         if (svc3(SYS_FDTYPE, 1, 0, 0) == FD_PIPE || sys_ioctl(1, TIOCGPTY, 0) == 1) {
-            display(sys_procs(cbuf, sizeof cbuf));
-            put("\n");
+            process_table(0);
         } else display(read_all("/proc/tasks", cbuf, sizeof cbuf));
         break;
     case APP_pwd: display(sys_getcwd(cbuf, sizeof cbuf)); break;
@@ -759,10 +759,7 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
     }
     case APP_top:
         if (sys_ioctl(1, TIOCGPTY, 0) == 1 && argc == 1) {
-            do {
-                put("\033[H\033[2J");
-                do_top();
-            } while (success && !svc3(SYS_SLEEP_MS, 1000, 0, 0));
+            monitor();
         } else do_top();
         break;
     case APP_touch: cmd_simple(FSLOG_TOUCH, 0, argc, arg); break;

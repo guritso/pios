@@ -2079,6 +2079,22 @@ static void handle_syscall(struct trapframe *tf)
         }
         break;
     }
+    case SYS_PROCSTAT: {
+        /* PID cursor avoids splitting rows or skipping a PID on removal. */
+        struct proc *p = procs;
+        while (p && (unsigned)p->pid <= tf->r[0]) p = p->next;
+        if (!p) { tf->r[0] = 0; break; }
+        unsigned now = cpu_now();
+        charge_cpu(now);
+        struct procstat row = {
+            p->pid, p->ppid, p->state, p->cpu_ticks, p->cpu_ms,
+            resident_pages(p) * (PAGE_SIZE / 1024), now, p->tty,
+            platform == VITA_BOARD, {0}
+        };
+        name_copy(row.name, p->name);
+        tf->r[0] = copy_to_user(current, tf->r[1], &row, sizeof row) ? -EFAULT_ : 1;
+        break;
+    }
     case SYS_PROCS: {
         char out[MSG];
         if (tf->r[2]) {
