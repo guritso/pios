@@ -1379,7 +1379,7 @@ static int net_service(struct proc *p, unsigned op, uint32_t in_va, uint32_t out
         int rc = copy_string_from_user(p, in_va, arg, sizeof arg);
         if (rc) return rc;
     }
-    if (op == NET_OP_ECHO || op == NET_OP_PING || op == NET_OP_GET || op == NET_OP_GSM || op == NET_OP_CANCEL || op == NET_OP_PKG_INSTALL || op == NET_OP_PKG_UPDATE || op == NET_OP_PKG_LIST) {
+    if (op == NET_OP_PKG_SYNC || op == NET_OP_ECHO || op == NET_OP_PING || op == NET_OP_GET || op == NET_OP_GSM || op == NET_OP_CANCEL || op == NET_OP_PKG_INSTALL || op == NET_OP_PKG_UPDATE || op == NET_OP_PKG_LIST) {
         unsigned n = op == NET_OP_CANCEL ? 3 : sizeof "queued 12345678";
         if (cap < n) return -ENOSPC_;
         if (!user_range_ok(p, out_va, n, 1)) return -EFAULT_;

@@ -117,6 +117,7 @@ enum {
     NET_OP_PKG_UPDATE,
     NET_OP_WAIT, /* Owner-only blocking wait for a submitted ID. */
     NET_OP_ECHO, /* Authenticated gateway payload echo. */
+    NET_OP_PKG_SYNC,
 };
 
 enum {

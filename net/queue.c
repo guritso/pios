@@ -26,7 +26,13 @@ static uint32_t sequence;
 
 static int package_op(unsigned op)
 {
-    return op == NET_OP_PKG_INSTALL || op == NET_OP_PKG_UPDATE;
+    return op == NET_OP_PKG_SYNC || op == NET_OP_PKG_INSTALL || op == NET_OP_PKG_UPDATE;
+}
+static const char *package_name(const struct request *r)
+{
+    if (r->op == NET_OP_PKG_SYNC) return "";
+    return r->value.name + (r->op == NET_OP_PKG_UPDATE ?
+                            sizeof "pkg:update:" - 1 : sizeof "pkg:install:" - 1);
 }
 static int active(const struct request *r)
 {
@@ -66,12 +72,10 @@ void net_foreground_status(int pid, const char *id, char *out)
     if (!r || r->pid != pid || !active(r) || !package_op(r->op))
         return;
     unsigned done, total;
-    const char *name = r->value.name + (r->op == NET_OP_PKG_UPDATE
-                                           ? sizeof "pkg:update:" - 1
-                                           : sizeof "pkg:install:" - 1);
+    const char *name = r->op == NET_OP_PKG_SYNC ? "index" : package_name(r);
     if (pkg_progress(r->id, &done, &total)) {
         snprintf(out, MSG, TTY_JOB_PROGRESS "Download %s\n%u/%u B (%u%%)",
-                 name, done, total, done * 100 / total);
+                 name, done, total, total < 42949673u ? done * 100 / total : done / (total / 100));
     } else
         snprintf(out, MSG, TTY_JOB_PROGRESS "Waiting for %s", name);
 }
@@ -138,20 +142,29 @@ void net_info(char *out)
 }
 static int name_for(unsigned op, const char *arg, char *name)
 {
-    if (op == NET_OP_ECHO) {
+    if (op == NET_OP_PKG_SYNC) {
+        if (*arg || !repo_enabled()) return -EINVAL_;
+        strcpy(name, "pkg:sync");
+    } else if (op == NET_OP_ECHO) {
         if (!*arg || strlen(arg) > 80) return -EINVAL_;
         for (const char *p = arg; *p; ++p)
             if (*p < 'a' || *p > 'z') return -EINVAL_;
         strcpy(name, "echo:");
         strcat(name, arg);
     } else if (op == NET_OP_PKG_LIST) {
-        if (*arg)
-            return -EINVAL_;
         strcpy(name, "pkg:list");
+        if (*arg) {
+            if (*arg == '0' || strlen(arg) > 3) return -EINVAL_;
+            for (const char *p = arg; *p; ++p)
+                if (*p < '0' || *p > '9') return -EINVAL_;
+            strcat(name, ":");
+            strcat(name, arg);
+        }
     } else if (package_op(op)) {
         int rc = bin_can_publish(arg, op == NET_OP_PKG_UPDATE);
         if (rc)
             return rc;
+        if (repo_enabled() && !repo_ready()) return -ENODATA_;
         strcpy(name, op == NET_OP_PKG_INSTALL ? "pkg:install:" : "pkg:update:");
         strcat(name, arg);
     } else if (op == NET_OP_PING) {
@@ -183,6 +196,8 @@ static int name_for(unsigned op, const char *arg, char *name)
 }
 int net_call(int pid, int notify_local, unsigned op, const char *arg, char *out)
 {
+    if (op == NET_OP_PKG_LIST && repo_enabled())
+        return repo_list(arg, out);
     if (op == NET_OP_INFO) {
         net_info(out);
         return 0;
@@ -266,6 +281,13 @@ static void poll_request(char *out, int packages, int fresh)
         if (head->state == QUEUED)
             head->progress = uptime_ms;
         head->state = SENT;
+        if (packages && repo_enabled()) {
+            char url[MSG];
+            int rc = repo_url(package_name(head), url);
+            if (rc) finish(head, errno_text(rc), 1);
+            else snprintf(out, MSG, "%08x %s", (unsigned)head->id, url);
+            return;
+        }
         snprintf(out, MSG, "%08x %s", (unsigned)head->id, head->value.name);
     }
 }
@@ -308,8 +330,7 @@ void net_complete(const char *packet, char *reply, int packages)
     }
     if (packages) {
         int update = r->op == NET_OP_PKG_UPDATE;
-        const char *name =
-            r->value.name + (update ? sizeof "pkg:update:" - 1 : sizeof "pkg:install:" - 1);
+        const char *name = package_name(r);
         int rc = pkg_receive(r->id, name, update, body);
         if (rc < 0) {
             strcpy(reply, errno_text(rc));
@@ -318,7 +339,8 @@ void net_complete(const char *packet, char *reply, int packages)
             strcpy(reply, "OK");
             r->progress = uptime_ms;
             if (rc > 0) {
-                snprintf(text, sizeof text, "%s /bin/%s", update ? "updated" : "installed", name);
+                if (!*name) strcpy(text, "catalog synchronized");
+                else snprintf(text, sizeof text, "%s /bin/%s", update ? "updated" : "installed", name);
                 finish(r, text, 1);
             }
         }

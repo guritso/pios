@@ -172,8 +172,9 @@ def ping(host):
 def fetch(name):
     if re.fullmatch(r"echo:[a-z]{1,80}", name):
         return name[5:]
-    if name == "pkg:list":
-        return listing()
+    page = re.fullmatch(r"pkg:list(?::([1-9][0-9]{0,2}))?", name)
+    if page:
+        return listing() if page[1] in (None, "1") else "(empty)"
     if name.startswith("ping:"):
         return ping(name[5:])
     if name == "gsm:status":
@@ -233,7 +234,7 @@ class NetPump:
     """Only the main loop uses the authenticated transport. Host I/O runs off-thread."""
     def __init__(self, pool):
         self.pool, self.ticket, self.job, self.due = pool, "", None, 0
-        self.packages = PackagePump()
+        self.packages = PackagePump(pool)
 
     def tick(self, command):
         self.packages.tick(command)
@@ -314,7 +315,7 @@ class LinkPump:
     def __init__(self, pool):
         self.pool = pool
         self.jobs = {}
-        self.packages = BinaryPump()
+        self.packages = BinaryPump(pool)
         self.clock_due = self.poll_due = 0
         self.busy = False
 

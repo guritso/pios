@@ -2,6 +2,13 @@
 #pragma once
 #include "user.h"
 
+static int pkg_queued(const char *s)
+{
+    const char *prefix = "queued ";
+    while (*prefix) if (*s++ != *prefix++) return 0;
+    return text_len(s) == 8;
+}
+
 static int pkg_help(const char *s)
 {
     return str_eq(s, "-h") || str_eq(s, "--help");
@@ -28,7 +35,8 @@ static int pkg_cli(int argc, char **argv, const char *version)
             "Install or update an app.\n"
             "  -l, --list  Show catalog\n"
             "Examples:\n"
-            "  pkg -Sl\n"
+            "  pkg -Sy  Refresh index\n"
+            "  pkg -Sl 2\n"
             "  pkg -S hello");
         return 0;
     }
@@ -49,10 +57,13 @@ static int pkg_cli(int argc, char **argv, const char *version)
         rc = (int)svc4(SYS_PKG, remove, (uintptr_t)name, (uintptr_t)reply, sizeof reply);
     } else {
         unsigned op;
-        if ((list && argc == 2) ||
+        if (argc == 2 && str_eq(verb, "-Sy")) {
+            op = NET_OP_PKG_SYNC;
+            name = "";
+        } else if ((list && (argc == 2 || target)) ||
             (sync && argc == 3 && (str_eq(name, "-l") || str_eq(name, "--list")))) {
             op = NET_OP_PKG_LIST;
-            name = "";
+            if (!list) name = "";
         } else if (target && (sync || install || update)) {
             op = update ? NET_OP_PKG_UPDATE : NET_OP_PKG_INSTALL;
         } else {
@@ -60,7 +71,7 @@ static int pkg_cli(int argc, char **argv, const char *version)
                 "  -Q, --query   Installed\n"
                 "  -R, --remove  Remove\n"
                 "  -S, --sync    Install\n"
-                "  -Sl           Catalog\n"
+                "  -Sl [PAGE]    Catalog\n"
                 "  -V, --version\n"
                 "  -h, --help\n"
                 "Try pkg -Sh for examples.");
@@ -69,7 +80,7 @@ static int pkg_cli(int argc, char **argv, const char *version)
         rc = sys_net(op, name, reply, sizeof reply);
         if (sync && op == NET_OP_PKG_INSTALL && rc == -EEXIST_)
             rc = sys_net(NET_OP_PKG_UPDATE, name, reply, sizeof reply);
-        if (!rc) {
+        if (!rc && (op != NET_OP_PKG_LIST || pkg_queued(reply))) {
             char id[9];
             if (text_len(reply) != sizeof "queued 00000000" - 1)
                 rc = -EIO_;
@@ -84,7 +95,8 @@ static int pkg_cli(int argc, char **argv, const char *version)
                     *s = '\n';
     }
     if (rc < 0) {
-        put_err(rc);
+        if (rc == -ENODATA_) put("No index. Run pkg -Sy");
+        else put_err(rc);
         return 1;
     }
     put(reply);

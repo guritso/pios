@@ -1,7 +1,7 @@
 BIN ?= $(HOME)/VITA-IV/projetos/02-monitor-pc/bin
 FPHELPER ?= $(HOME)/.local/libexec/pi-os/fphelper
 PY = uv run --no-project --with unicorn --with pynacl python -B
-CORE = mm/heap.c mm/page.c kernel/sched.c kernel/log.c kernel/swap.c usr/shell.c fs/time.c fs/block.c fs/bin.c fs/vfs.c fs/fstab.c fs/copy.c drivers/mtd/nv.c tools/media.c vendor/fatfs/ff.c vendor/fatfs/ffunicode.c net/remote.c net/queue.c net/package.c crypto/monocypher.c
+CORE = mm/heap.c mm/page.c kernel/sched.c kernel/log.c kernel/swap.c usr/shell.c fs/time.c fs/block.c fs/bin.c fs/vfs.c fs/fstab.c fs/copy.c drivers/mtd/nv.c tools/media.c vendor/fatfs/ff.c vendor/fatfs/ffunicode.c net/remote.c net/queue.c net/repository.c net/package.c crypto/monocypher.c
 FLAGS = -I. -Iinclude -std=c11 -Wall -Wextra -Werror -O2
 .PHONY: all arm check check-proc boot verify clean
 all: arm build/pios
@@ -24,6 +24,7 @@ check: all verify build/hello.elf build/bench.elf build/pkg.elf build/sky.elf bu
 	build/test-channel
 	$(PY) tests/check.py
 	$(PY) tests/pkg_cli.py
+	$(PY) tests/repository.py
 	$(PY) tests/file_cli.py
 	$(PY) tests/display.py
 	$(PY) tests/sessions_abi.py

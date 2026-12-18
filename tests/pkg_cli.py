@@ -36,6 +36,13 @@ class PackageCLI(unittest.TestCase):
         self.assertEqual(self.cmd(wire_reply(ticket, "hello@abcdef12 pkg@abcdef34")), "OK")
         self.assertEqual(self.cmd("@wait " + ticket), "done\nhello@abcdef12\npkg@abcdef34")
 
+    def test_page(self):
+        ticket = foreground_id(self.cmd("pkg -Sl 2"))
+        self.assertEqual(self.cmd("@poll"), f"{ticket} pkg:list:2")
+        self.assertEqual(self.cmd(wire_reply(ticket, "hello@1.0.0 next=3")), "OK")
+        self.assertEqual(self.cmd("@wait " + ticket), "done\nhello@1.0.0\nnext=3")
+        self.assertEqual(self.cmd("pkg -Sl 0"), "EINVAL")
+
     def test_remove_and_override(self):
         hello = Path("build/hello.elf").read_bytes()
         self.transfer("hello", "install", hello)

@@ -44,3 +44,12 @@ the size limit and are covered by the package digest. The kernel reads the
 record during verification without executing the program. A package without
 a valid record appears as `unknown`. Catalog digest prefixes remain build
 identifiers independent of the release number.
+
+## Signed HTTP repositories
+
+See [repository v1](repository-v1.md) for provisioning and the publisher
+contract. With a configured source, use `pkg -Sy` to refresh the signed
+index and `pkg -Sl [PAGE]` to browse it. With the SD-backed store mounted,
+the index and installed packages return after reboot; sync again only when
+you want a newer index. The development catalog operations above apply
+when no source is configured.

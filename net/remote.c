@@ -134,7 +134,7 @@ static unsigned remote(const uint8_t *in, unsigned n, uint8_t *out)
     } else if (!strcmp(text, "@btinfo")) {
         channel_report(reply);
     } else if (!strcmp(text, "@pkgmax")) {
-        snprintf(reply, MSG, "%u off32", BIN_MAX_BYTES);
+        snprintf(reply, MSG, "%u off32", repo_limit());
     } else if (!strcmp(text, "@burst")) {
         snprintf(reply, MSG, "%u %u", RX_WINDOW, PKG_FRAGMENT);
     } else if (!strcmp(text, "@features")) {

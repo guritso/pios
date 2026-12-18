@@ -1,4 +1,5 @@
 """Local, explicitly published PiOS packages. No network or package execution."""
+from http_bytes import GET, fetch_bytes
 import argparse
 import hashlib
 import json
@@ -28,8 +29,8 @@ def digest(data):
 
 
 def peer_limit(reply):
-    match = re.fullmatch(r"([1-9][0-9]{0,7}) off32", reply)
-    return min(int(match[1]), MAX_BYTES) if match else LEGACY_BYTES
+    match = re.fullmatch(r"([1-9][0-9]{0,9}) off32", reply)
+    return min(int(match[1]), 0x7fffffff) if match else LEGACY_BYTES
 
 
 def bounded(root, name, limit):
@@ -104,12 +105,23 @@ def packet_stream(ticket, data):
 
 class PackagePump:
     """One authenticated fragment per tick. Normal network polls and console still run."""
-    def __init__(self):
+    def __init__(self, pool=None):
+        self.pool, self.pending = pool, None
         self.stream = None
         self.due = 0
         self.limit = None
 
     def tick(self, command):
+        if self.pending:
+            ticket, job = self.pending
+            if not job.done():
+                return
+            self.pending = None
+            try:
+                self.stream = packet_stream(ticket, job.result())
+            except (OSError, ValueError) as e:
+                command(f"@pkg {ticket} {error_code(e)}")
+                return
         if self.stream is None:
             now = time.monotonic()
             if now < self.due:
@@ -117,6 +129,11 @@ class PackagePump:
             self.due = now + 1
             reply = command("@pkgpoll")
             if not reply:
+                return
+            request = GET.fullmatch(reply)
+            if request and self.pool:
+                self.limit = peer_limit(command("@pkgmax"))
+                self.pending = request[1], self.pool.submit(fetch_bytes, request[2], self.limit)
                 return
             match = re.fullmatch(r"([0-9a-f]{8}) pkg:(?:install|update):([a-z][a-z0-9-]{0,11})", reply)
             if not match:
@@ -175,7 +192,8 @@ if __name__ == "__main__":
 
 class BinaryPump:
     """One in-order download. Only the last packet of a group requests an ACK."""
-    def __init__(self):
+    def __init__(self, pool=None):
+        self.pool, self.job = pool, None
         self.due = 0
         self.ticket = None
         self.data = None
@@ -187,6 +205,11 @@ class BinaryPump:
         self.control = None
 
     def _polled(self, reply):
+        request = GET.fullmatch(reply)
+        if request and self.pool:
+            self.ticket = request[1]
+            self.job = self.pool.submit(fetch_bytes, request[2], self.limit)
+            return
         match = re.fullmatch(r"([0-9a-f]{8}) pkg:(?:install|update):([a-z][a-z0-9-]{0,11})", reply)
         if not match:
             return
@@ -213,6 +236,15 @@ class BinaryPump:
                 return []
             self.due = now + 1
             return [("@pkgpoll", self._polled)]
+        if self.job:
+            if not self.job.done():
+                return []
+            job, self.job = self.job, None
+            try:
+                self.data = job.result()
+                self.control = f"begin {len(self.data)} {digest(self.data)}"
+            except (OSError, ValueError) as e:
+                self.control = error_code(e)
         if self.control:
             return [(f"@pkg {self.ticket} {self.control}", self._started if self.data else self._done)]
         if self.offset == len(self.data):

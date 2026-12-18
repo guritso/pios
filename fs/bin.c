@@ -1,9 +1,11 @@
-/* Read-only /bin: a resident shell plus verified, volatile package images.
+/* Read-only /bin: a resident shell and authenticated package images.
  * An open descriptor keeps its original generation until the last close. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "pios/bin.h"
+#include "pios/pkg.h"
+#include "pios.h"
 #include "pios/proc.h"
 #include "pios/storage.h"
 #include "crypto/monocypher.h"
@@ -35,10 +37,14 @@ int bin_reserved(const char *name)
            !strcmp(name, "unset") || !strcmp(name, "cd") || !strcmp(name, "exit") ||
            !strcmp(name, "help") || !strcmp(name, "run");
 }
-static struct {
+struct binding {
     char name[BIN_NAME + 1];
     struct bin_image *image;
-} installed[BIN_SLOTS];
+};
+static struct binding *installed;
+static unsigned capacity;
+static int commit_bindings(void);
+static int restoring;
 
 int bin_path(const char *p)
 {
@@ -58,7 +64,7 @@ const char *bin_name(unsigned pos)
     if (pos < SYSTEM_COUNT)
         return system_names[pos];
     pos -= SYSTEM_COUNT;
-    for (unsigned i = 0; i < BIN_SLOTS; i++) {
+    for (unsigned i = 0; i < capacity; i++) {
         if (!installed[i].image)
             continue;
         if (!pos)
@@ -85,7 +91,7 @@ struct bin_image *bin_lookup(const char *path)
         applet_image.size = apps_elf_len;
         return &applet_image;
     }
-    for (unsigned i = 0; i < BIN_SLOTS; i++)
+    for (unsigned i = 0; i < capacity; i++)
         if (installed[i].image && !strcmp(n, installed[i].name))
             return installed[i].image;
     return NULL;
@@ -103,16 +109,16 @@ static int detaching;
 static int disk_current(const struct bin_image *p)
 {
     const char *base = tmp_sd_path();
-    return base && !strncmp(p->disk_path, base, strlen(base)) &&
-           p->disk_path[strlen(base)] == '/';
+    return base && (p->object_id || (!strncmp(p->disk_path, base, strlen(base)) &&
+           p->disk_path[strlen(base)] == '/'));
 }
 
 int bin_alloc(unsigned size, struct bin_image **out)
 {
-    if (size < 52 || size > BIN_MAX_BYTES)
+    if (size < 52 || size > repo_limit())
         return -EINVAL_;
     const char *base = tmp_sd_path();
-    unsigned bytes = base ? ((size + BIN_BLOCK - 1) / BIN_BLOCK) * BIN_DIGEST : size;
+    unsigned bytes = base ? 0 : size;
     struct bin_image *p = malloc(sizeof *p + bytes);
     if (!p)
         return -ENOMEM_;
@@ -209,12 +215,18 @@ int bin_verify(struct bin_image *p, const uint8_t expected[32])
         read_version(p, p->data, p->size);
         crypto_blake2b(hash, sizeof hash, p->data, p->size);
     } else {
-        if (staging != p || !disk_current(p) || f_tell(&stage_file) != p->size)
-            return -EIO_;
-        FRESULT fr = f_close(&stage_file);
-        if (fr)
-            return fs_errno(fr);
-        staging = NULL;
+        FRESULT fr;
+        if (!p->persistent) {
+            if (staging != p || !disk_current(p) || f_tell(&stage_file) != p->size)
+                return -EIO_;
+            fr = f_close(&stage_file);
+            if (fr) return fs_errno(fr);
+            staging = NULL;
+        }
+        if (!p->blocks) {
+            p->blocks = malloc(((p->size + BIN_BLOCK - 1) / BIN_BLOCK) * BIN_DIGEST);
+            if (!p->blocks) return -ENOMEM_;
+        }
         int rc = disk_open(p);
         if (rc)
             return rc;
@@ -227,7 +239,7 @@ int bin_verify(struct bin_image *p, const uint8_t expected[32])
             if (rc) break;
             read_version(p, disk_block, n);
             crypto_blake2b_update(&ctx, disk_block, n);
-            crypto_blake2b((uint8_t *)(p + 1) + off / BIN_BLOCK * BIN_DIGEST,
+            crypto_blake2b(p->blocks + off / BIN_BLOCK * BIN_DIGEST,
                            BIN_DIGEST, disk_block, n);
         }
         fr = f_close(&read_file);
@@ -237,6 +249,7 @@ int bin_verify(struct bin_image *p, const uint8_t expected[32])
     }
     if (crypto_verify32(expected, hash))
         return -EIO_;
+    memcpy(p->digest, hash, sizeof hash);
     p->verified = 1;
     return 0;
 }
@@ -251,8 +264,16 @@ int bin_read(struct bin_image *p, unsigned offset, void *data, unsigned length)
         memcpy(data, p->data + offset, length);
         return 0;
     }
-    if (!p->verified)
-        return -EIO_;
+    if (!p->verified) {
+        if (!p->persistent) return -EIO_;
+        int error = bin_verify(p, p->digest);
+        if (error) {
+            klog("pkg", "verify", errno_text(error));
+            free(p->blocks);
+            p->blocks = NULL;
+            return error;
+        }
+    }
     int rc = disk_open(p);
     if (rc)
         return rc;
@@ -265,7 +286,7 @@ int bin_read(struct bin_image *p, unsigned offset, void *data, unsigned length)
         if (rc) break;
         uint8_t digest[BIN_DIGEST];
         crypto_blake2b(digest, sizeof digest, disk_block, n);
-        if (crypto_verify16(digest, (const uint8_t *)(p + 1) + base / BIN_BLOCK * BIN_DIGEST)) {
+        if (crypto_verify16(digest, p->blocks + base / BIN_BLOCK * BIN_DIGEST)) {
             rc = -EIO_;
             break;
         }
@@ -294,8 +315,9 @@ void bin_release(struct bin_image *p)
             (void)f_close(&stage_file);
             staging = NULL;
         }
-        if (!detaching && disk_current(p))
+        if (!detaching && !p->persistent && disk_current(p))
             (void)f_unlink(p->disk_path);
+        free(p->blocks);
         --disk_images;
     }
     free(p);
@@ -313,7 +335,7 @@ int bin_tmp_detach(void)
             return 1;
         ++published;
     }
-    for (unsigned i = 0; i < BIN_SLOTS; ++i) {
+    for (unsigned i = 0; i < capacity; ++i) {
         struct bin_image *p = installed[i].image;
         if (p && p->disk_path[0]) {
             if (p->refs != 1)
@@ -328,7 +350,7 @@ int bin_tmp_detach(void)
         bin_release(pkg_override);
         pkg_override = NULL;
     }
-    for (unsigned i = 0; i < BIN_SLOTS; ++i) {
+    for (unsigned i = 0; i < capacity; ++i) {
         struct bin_image *p = installed[i].image;
         if (p && p->disk_path[0]) {
             installed[i].image = NULL;
@@ -346,13 +368,14 @@ static int bin_slot(const char *name, int update)
     if (bin_reserved(name))
         return -EROFS_;
     int empty = -1;
-    for (int i = 0; i < BIN_SLOTS; i++) {
+    for (unsigned i = 0; i < capacity; i++) {
         if (installed[i].image && !strcmp(installed[i].name, name))
             return update ? i : -EEXIST_;
         if (!installed[i].image && empty < 0)
             empty = i;
     }
-    return update ? -ENOENT_ : empty < 0 ? -ENOSPC_ : empty;
+    if (update) return -ENOENT_;
+    return empty < 0 ? (int)capacity : empty;
 }
 int bin_can_publish(const char *name, int update)
 {
@@ -363,38 +386,69 @@ int bin_can_publish(const char *name, int update)
 }
 int bin_publish(const char *name, int update, struct bin_image *p)
 {
-    if (!p || !p->verified)
+    if (!p || (!p->verified && !restoring))
         return -EINVAL_;
+    struct bin_image **slot;
     if (name && !strcmp(name, "pkg")) {
-        if (!update)
-            return -EEXIST_;
-        struct bin_image *old = pkg_override;
-        bin_hold(p);
-        pkg_override = p;
-        bin_release(old);
-        return 0;
+        if (!update) return -EEXIST_;
+        slot = &pkg_override;
+    } else {
+        int i = bin_slot(name, update);
+        if (i < 0) return i;
+        if ((unsigned)i == capacity) {
+            unsigned next = capacity + 8;
+            struct binding *grown = malloc(sizeof *grown * next);
+            if (!grown) return -ENOMEM_;
+            if (capacity) memcpy(grown, installed, capacity * sizeof *grown);
+            memset(grown + capacity, 0, (next - capacity) * sizeof *grown);
+            free(installed);
+            installed = grown;
+            capacity = next;
+        }
+        strcpy(installed[i].name, name);
+        slot = &installed[i].image;
     }
-    int i = bin_slot(name, update);
-    if (i < 0)
-        return i;
-    struct bin_image *old = installed[i].image;
+    struct bin_image *old = *slot;
+    if (!restoring && repo_enabled() && p->disk_path[0]) {
+        char dest[sizeof p->disk_path];
+        FRESULT fr;
+        do {
+            if (sequence == 0x0fffffff) return -ENOSPC_;
+            sprintf(dest, PKG_STORE "%08X.ELF", ++sequence);
+            fr = f_rename(p->disk_path, dest);
+        } while (fr == FR_EXIST);
+        if (fr) return fs_errno(fr);
+        strcpy(p->disk_path, dest);
+        p->object_id = sequence;
+        p->source_serial = repo_serial();
+        *slot = p;
+        int rc = commit_bindings();
+        if (rc) { *slot = old; return rc; }
+        p->persistent = 1;
+    }
     bin_hold(p);
-    strcpy(installed[i].name, name);
-    installed[i].image = p;
+    *slot = p;
+    if (old && old != p) old->persistent = 0;
     bin_release(old);
     return 0;
 }
 
-/* At most five lines of 12-byte names and nine-byte versions fit in MSG.
- * Only installed generations can be removed, including the pkg override. */
 int bin_manage(unsigned op, const char *name, char *out)
 {
+    unsigned skip = 0;
+    if (!op && *name == '+') {
+        for (++name; *name; name++) {
+            if (*name < '0' || *name > '9' || skip > 99999) return -EINVAL_;
+            skip = 10 * skip + *name - '0';
+        }
+    }
     if (op > 1 || ((op || *name) && !bin_name_valid(name)))
         return -EINVAL_;
     if (*name && bin_reserved(name) && strcmp(name, "pkg"))
         return op ? -EROFS_ : -ENOENT_;
+    unsigned seen = 0;
     char *end = out;
-    for (unsigned i = 0; i <= BIN_SLOTS; i++) {
+    for (unsigned i = 0; i <= capacity; i++) {
         const char *n = i ? installed[i - 1].name : "pkg";
         struct bin_image **slot = i ? &installed[i - 1].image : &pkg_override;
         struct bin_image *image = *slot;
@@ -404,12 +458,154 @@ int bin_manage(unsigned op, const char *name, char *out)
             if (!image)
                 return -EROFS_;
             *slot = NULL;
+            if (image->persistent) {
+                int rc = commit_bindings();
+                if (rc) { *slot = image; return rc; }
+                image->persistent = 0;
+            }
             bin_release(image);
             sprintf(out, "removed %s", n);
             return 0;
+        }
+        if (seen++ < skip) continue;
+        if ((unsigned)(end - out) + strlen(n) + 30 >= MSG) {
+            sprintf(end, "\nnext=+%u", seen - 1);
+            break;
         }
         const char *version = image ? image->version : "1.0.0";
         end += sprintf(end, "%s%s %s", end == out ? "" : "\n", n, *version ? version : "unknown");
     }
     return end == out ? -ENOENT_ : 0;
+}
+
+/* Two alternating manifests. The checksum detects torn writes. Trust for
+ * executable bytes comes exclusively from the signed catalog and ELF loader. */
+struct receipt {
+    uint32_t object, serial;
+    char name[BIN_NAME + 1];
+    uint8_t reserved[3];
+};
+struct registry {
+    uint32_t magic, generation, count;
+    struct receipt rows[];
+};
+enum { REG_MAGIC = 0x31474b50, CHECK_BYTES = 32 };
+static unsigned generation;
+static int registry_failed;
+
+static const char *registry_path(unsigned g)
+{
+    return g & 1 ? PKG_STORE "STATE1.DB" : PKG_STORE "STATE0.DB";
+}
+
+static int commit_bindings(void)
+{
+    if (registry_failed || generation == UINT32_MAX) return -EIO_;
+    unsigned bytes = sizeof(struct registry) + (capacity + 1) * sizeof(struct receipt);
+    struct registry *r = malloc(bytes + CHECK_BYTES);
+    if (!r) return -ENOMEM_;
+    memset(r, 0, bytes);
+    r->magic = REG_MAGIC;
+    r->generation = generation + 1;
+    for (unsigned i = 0; i <= capacity; i++) {
+        struct bin_image *p = i ? installed[i-1].image : pkg_override;
+        if (!p || !p->object_id) continue;
+        struct receipt *row = &r->rows[r->count++];
+        row->object = p->object_id;
+        row->serial = p->source_serial;
+        strcpy(row->name, i ? installed[i-1].name : "pkg");
+    }
+    bytes = sizeof *r + r->count * sizeof(struct receipt);
+    crypto_blake2b((uint8_t *)r + bytes, CHECK_BYTES, (uint8_t *)r, bytes);
+    int rc = store_write(registry_path(r->generation), r, bytes + CHECK_BYTES);
+    if (!rc) generation = r->generation;
+    free(r);
+    return rc;
+}
+
+static int read_registry(unsigned g, struct registry **result)
+{
+    uint8_t *data;
+    unsigned size;
+    int rc = store_load(registry_path(g), &data, &size);
+    if (rc) return rc;
+    struct registry *r = (struct registry *)data;
+    uint8_t check[CHECK_BYTES];
+    if (size >= sizeof *r + CHECK_BYTES) {
+        size -= CHECK_BYTES;
+        crypto_blake2b(check, CHECK_BYTES, data, size);
+        if (!crypto_verify32(check, data + size) && r->magic == REG_MAGIC &&
+            (r->generation & 1) == g && r->generation &&
+            !( (size - sizeof *r) % sizeof(struct receipt)) &&
+            r->count == (size - sizeof *r) / sizeof(struct receipt)) {
+            *result = r;
+            return 0;
+        }
+    }
+    free(data);
+    return -EINVAL_;
+}
+
+static int restore_one(const struct receipt *row)
+{
+    if (!row->object || row->object > 0x0fffffff || row->name[BIN_NAME] ||
+        !bin_name_valid(row->name)) return -EINVAL_;
+    if (row->object > sequence) sequence = row->object;
+    uint8_t digest[32];
+    unsigned size;
+    char version[10];
+    int rc = repo_proof(row->serial, row->name, &size, digest, version);
+    if (rc) return rc;
+    if (size > repo_limit()) return -ENOMEM_;
+    struct bin_image *p = malloc(sizeof *p);
+    if (!p) return -ENOMEM_;
+    memset(p, 0, sizeof *p);
+    p->size = size;
+    p->refs = p->persistent = 1;
+    p->object_id = row->object;
+    p->source_serial = row->serial;
+    sprintf(p->disk_path, PKG_STORE "%08X.ELF", row->object);
+    disk_images++;
+    /* Authenticate the record at boot. Defer full file verification until
+     * first read, before any ELF header or payload reaches the loader. */
+    memcpy(p->digest, digest, sizeof digest);
+    strcpy(p->version, version);
+    rc = disk_open(p);
+    if (!rc) rc = fs_errno(f_close(&read_file));
+    if (!rc) rc = bin_publish(row->name, !strcmp(row->name, "pkg"), p);
+    bin_release(p);
+    return rc;
+}
+
+void bin_restore(void)
+{
+    generation = 0;
+    registry_failed = 0;
+    struct registry *best = NULL;
+    for (unsigned i = 0; i < 2; ++i) {
+        struct registry *r;
+        int rc = read_registry(i, &r);
+        if (rc == -ENOENT_) continue;
+        if (rc) {
+            klog("pkg", "registry", errno_text(rc));
+            if (rc != -EINVAL_) registry_failed = 1;
+            continue;
+        }
+        if (!best || r->generation > best->generation) {
+            free(best);
+            best = r;
+        } else free(r);
+    }
+    if (!best) return;
+    generation = best->generation;
+    restoring = 1;
+    for (unsigned i = 0; i < best->count; ++i) {
+        int rc = restore_one(&best->rows[i]);
+        if (rc) {
+            klog("pkg", "restore", errno_text(rc));
+            if (rc == -ENOMEM_) registry_failed = 1;
+        }
+    }
+    restoring = 0;
+    free(best);
 }

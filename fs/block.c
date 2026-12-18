@@ -7,6 +7,7 @@
 #endif
 #include "pios/storage.h"
 #include "pios/bin.h"
+#include "pios/pkg.h"
 #include "pios/fd.h"
 #include "pios/layout.h"
 #include "pios/proc.h"
@@ -576,6 +577,7 @@ __attribute__((noinline,used)) int tmp_mount_sd(void)
     for (unsigned i=0;i<RAM_BLOCKS;++i) ram_release(i);
     f_mount(&volumes[RAM],"0:",0);
     klog("/tmp","SD",path+2);
+    if (repo_enabled()) { repo_restore(); bin_restore(); }
     return 0;
 
 fail_open:
@@ -591,6 +593,7 @@ int tmp_umount(void)
     if (!tmp_native[0]) return 0;
     if (copy_busy() || sd_volume_busy(SD)) return -EBUSY_;
     if (bin_tmp_detach()) return -EBUSY_;
+    repo_detach();
     (void)f_closedir(&tmp_session);
     (void)f_closedir(&tmp_container);
     tmp_native[0]=0;

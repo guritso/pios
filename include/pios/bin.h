@@ -8,13 +8,17 @@
         __attribute__((used, retain, aligned(16))) = "PIOSV:" v
 
 /* File bytes, not a reservation. RAM updates may hold two generations. */
-enum { BIN_MAX_BYTES = 128 * 1024, BIN_SLOTS = 4, BIN_NAME = 12 };
+enum { BIN_MAX_BYTES = 0x7fffffff, BIN_NAME = 60 };
 struct bin_image {
     const uint8_t *data;
     unsigned size, refs;
     char disk_path[36]; /* Empty for embedded or RAM images. */
     char version[10];
     int verified;
+    unsigned object_id, source_serial;
+    int persistent;
+    uint8_t digest[32];
+    uint8_t *blocks;
 };
 int bin_path(const char *path);
 int bin_name_valid(const char *name);

@@ -3,7 +3,7 @@ OBJDIR = arm
 vpath %.c ../drivers/input ../init ../kernel ../mm ../usr ../drivers ../drivers/mmc ../drivers/mtd ../vendor/fatfs ../drivers/bluetooth ../net/bluetooth ../net ../fs ../crypto ../arch/arm
 vpath %.s ../arch/arm
 TWO_STAGE = 0
-APP_OBJS1 = $(addprefix arm/app/,main.o heap.o page.o proc.o swap.o mmu.o trap.o update.o bluetooth.o channel.o sched.o log.o shell.o time.o block.o bin.o vfs.o fstab.o fd.o copy.o nv.o media.o sd_ro.o ff.o ffunicode.o remote.o queue.o package.o monocypher.o console.o events.o)
+APP_OBJS1 = $(addprefix arm/app/,main.o heap.o page.o proc.o swap.o mmu.o trap.o update.o bluetooth.o channel.o sched.o log.o shell.o time.o block.o bin.o vfs.o fstab.o fd.o copy.o nv.o media.o sd_ro.o ff.o ffunicode.o remote.o queue.o repository.o package.o monocypher.o console.o events.o)
 SH_ELF = arm/sh_user.elf
 APP_ELF = arm/applets.elf
 APP_OBJS1 += arm/app/sh_elf.o arm/app/apps_elf.o
