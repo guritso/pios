@@ -25,6 +25,51 @@ from term_sessions import Terminals
 
 
 class TopTests(unittest.TestCase):
+    def test_monitor_drains_deferred_output(self):
+        replies = ["\x1equeued 800001f0", "pending\n\x1elog to", "pending",
+                   "pending\nWaiting for data", "pending\n\x1elog p 8000 ms\n",
+                   "done\nram 3231 371 2860"]
+        with patch("console.query", side_effect=replies) as query, patch("console.time.sleep") as sleep:
+            result = console.monitor_query(None, "top")
+        self.assertEqual(result, "top 8000 ms\nram 3231 371 2860")
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual([c.args[1] for c in query.call_args_list],
+                         ["top"] + ["@wait 800001f0"] * 5)
+
+    def test_top_accepts_fragmented_sample(self):
+        waits = iter(["pending\n\x1elog top 8000 ms\n", "done\nram 3231 371 2860"])
+        def query(_, cmd):
+            if cmd == "@wait 800001f0":
+                return next(waits)
+            return {"help": "top", "top": "\x1equeued 800001f0",
+                    "procs 0": "PID PPID", "ps": "TID TASK"}[cmd]
+
+        output = io.StringIO()
+        with patch("console.query", side_effect=query), redirect_stdout(output):
+            self.assertIsNone(console.run(None, "top", True))
+        self.assertIn("top - up 00:00:08", output.getvalue())
+        self.assertIn("371 KiB used", output.getvalue())
+
+    def test_monitor_keeps_output_with_empty_tail(self):
+        for command in ("ps", "procs 0", "cpu", "help", "ls /", "mount", "pwd"):
+            with self.subTest(command=command), patch("console.query", side_effect=[
+                    "\x1equeued 80000001", "pending\n\x1elog first\n", "pending\n\x1elog last", "done\n"]):
+                self.assertEqual(console.monitor_query(None, command), "first\nlast")
+
+    def test_monitor_decodes_split_bytes_after_assembly(self):
+        with patch("console.query", side_effect=[
+                "\x1equeued 80000002", "pending\n\x1ehex c3", "pending\n\x1ehex a9", "done\n.txt"]):
+            self.assertEqual(console.monitor_query(None, "ls /"), "é.txt")
+
+    def test_monitor_interrupts_only_its_unfinished_ticket(self):
+        for part, error in (("x", TimeoutError), ("x" * 65537, console.MonitorSampleError)):
+            with self.subTest(error=error), patch("console.query", side_effect=[
+                    "\x1equeued 80000003", "pending\n\x1elog " + part, OSError()]) as query, \
+                    patch("console.time.monotonic", side_effect=[0, 13]):
+                with self.assertRaises(error):
+                    console.monitor_query(None, "top")
+                self.assertEqual(query.call_args.args[1], "@intr 80000003")
+
     def test_vita_top_shows_exact_swap_sample_and_legacy_absence(self):
         mem = "mem arm heap 528040 B free 500548 B pages 593/647"
         base = f"top 8000 ms\n{mem}"

@@ -122,21 +122,43 @@ class MonitorBusy(Exception):
     """The shared remote tty is serving a foreground job."""
 
 
+class MonitorSampleError(ValueError):
+    """A monitor probe returned an invalid or oversized reply."""
+
+
 def monitor_query(control, line):
     reply = query(control, line)
     ticket = foreground_id(reply)
     if ticket:
+        output = bytearray()
         try:
             deadline = time.monotonic() + 12
             while True:
                 reply = query(control, "@wait " + ticket)
-                if pending_status(reply) is None:
-                    reply = foreground_output(reply)
+                status = pending_status(reply)
+                # @wait consumes output. Progress messages are not stdout.
+                if status is None:
                     ticket = None
+                    output.extend(foreground_output(reply).encode())
+                elif status.startswith("\x1elog "):
+                    output.extend(status[5:].encode())
+                elif status.startswith("\x1ehex "):
+                    try:
+                        output.extend(bytes.fromhex(status[5:]))
+                    except ValueError:
+                        raise MonitorSampleError("invalid-encoding") from None
+                else:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("monitor sample timed out")
+                    time.sleep(0.02)
+                    continue
+                if len(output) > 65536:
+                    raise MonitorSampleError("reply-too-large")
+                if ticket is None:
+                    reply = output.decode()
                     break
                 if time.monotonic() >= deadline:
                     raise TimeoutError("monitor sample timed out")
-                time.sleep(0.02)
         finally:
             if ticket:
                 try:
@@ -250,10 +272,6 @@ def fullscreen():
         restore.callback(print, "\033[?25h\033[?1049l", end="", flush=True)
         print("\033[?1049h\033[?25l", end="", flush=True)
         yield Fullscreen(fd)
-
-
-class MonitorSampleError(Exception):
-    """The guest did not return a valid top sample."""
 
 
 def run_top(control, once):
