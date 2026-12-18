@@ -22,6 +22,7 @@ check: all verify
 	build/test-channel
 	$(PY) tests/check.py
 	$(PY) tests/proc.py
+	$(PY) tests/usb_watch.py
 check-proc: arm
 	$(PY) tests/proc.py -v
 boot: arm verify
@@ -62,3 +63,7 @@ check-storage: arm verify
 .PHONY: logs
 logs:
 	@for log in "$(HOME)/.local/state/pios/log/"*.log; do if test -f "$$log"; then echo "$$log"; tail -n 40 "$$log"; fi; done
+
+.PHONY: queue-usb
+queue-usb:
+	sh tools/queue-usb.sh build/pios.bin

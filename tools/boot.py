@@ -1,9 +1,10 @@
-"""Single-use loader. Never publish the private boot packet into another watcher."""
+"""One USB boot and its authenticated bridge. Managed by usb_watch.py if configured."""
 
 import argparse
 import fcntl
 import os
 import socket
+import shutil
 import struct
 import subprocess
 import tempfile
@@ -39,12 +40,20 @@ def devices():
     return result
 
 
-def load(tools, folder):
+def device_id(node):
+    return f"{node.name}:{(node / 'busnum').read_text().strip()}:{(node / 'devnum').read_text().strip()}"
+
+
+def load(tools, folder, image, expected=None):
     print("With the VITA powered off, hold 1 and connect USB", flush=True)
     while not (nodes := devices()):
+        if expected:
+            raise SystemExit("The selected USB device disconnected before loading")
         time.sleep(0.2)
     if len(nodes) != 1:
         raise SystemExit("More than one Spreadtrum device is connected")
+    if expected and device_id(nodes[0]) != expected:
+        raise SystemExit("The selected USB device changed before loading")
     # Enumeration in sysfs can precede the device node and udev permissions.
     bus = int((nodes[0] / "busnum").read_text())
     dev = int((nodes[0] / "devnum").read_text())
@@ -52,36 +61,31 @@ def load(tools, folder):
     deadline = time.monotonic() + 3
     while not os.access(usb, os.R_OK | os.W_OK):
         if time.monotonic() >= deadline:
-            raise SystemExit("USB device unavailable or permission denied")
+            print("USB device unavailable or permission denied", flush=True)
+            raise SystemExit(75 if expected else 1)
         time.sleep(0.05)
-    result = subprocess.run(
-        [
-            tools / "spd_dump",
-            "--wait",
-            "0",
-            "fdl",
-            tools / "nor_fdl1.bin",
-            "0x40004000",
-            "fdl",
-            Path("build/pios.bin").resolve(),
-            "ram",
-        ],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        timeout=45,
-        check=False,
-    )
-    print(result.stdout.decode(errors="replace"), flush=True)
-    if (
-        result.returncode
-        or b"SPRD3" not in result.stdout
-        or b"0x65620001" not in result.stdout
-    ):
-        raise SystemExit("Boot could not be confirmed")
+    command = [
+        tools / "spd_dump", "--wait", "0",
+        "fdl", tools / "nor_fdl1.bin", "0x40004000",
+        "fdl", image, "ram",
+    ]
+    try:
+        result = subprocess.run(command, stdout=subprocess.PIPE,
+                                stderr=subprocess.STDOUT, timeout=45, check=False)
+        output, failed = result.stdout, bool(result.returncode)
+    except subprocess.TimeoutExpired as error:
+        output, failed = error.stdout or b"", True
+        print("USB loader timed out", flush=True)
+    print(output.decode(errors="replace"), flush=True)
+    if failed or b"SPRD3" not in output or b"0x65620001" not in output:
+        if b"SPRD3" not in output and b"0x65620001" not in output:
+            print("USB handshake failed before FDL1; retryable", flush=True)
+            raise SystemExit(75)
+        raise SystemExit("Boot could not be confirmed; reconnect to retry")
     env = dict(os.environ, VITA_CAPTURAS=folder)
     with subprocess.Popen(
         [
-            "stdbuf",
+            "timeout", "--kill-after=2s", "25s", "stdbuf",
             "-oL",
             tools / "servidor",
             "--wait",
@@ -114,6 +118,8 @@ def main():
     parser.add_argument("fphelper", type=Path)
     parser.add_argument("--backup", type=Path, required=True)
     parser.add_argument("--bin", type=Path, required=True)
+    parser.add_argument("--image", type=Path, default=Path("build/pios.bin"))
+    parser.add_argument("--connected", metavar="DEVICE_ID")
     args = parser.parse_args()
     key = os.urandom(32)
     addr = subprocess.check_output(["bluetoothctl", "show"], text=True).split()[1]
@@ -134,13 +140,18 @@ def main():
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 raise SystemExit("USB is in use by another monitor")
-            if devices():
+            if devices() and not args.connected:
                 raise SystemExit("Disconnect the VITA before starting the boot loader")
             (Path(folder) / "live.bin").write_bytes(
                 packet(args, bytes.fromhex(addr.replace(":", "")), key)
             )
-            load(args.bin.resolve(), folder)
+            # The watched queue is replaced atomically. Pin the selected file
+            # for this entire attempt, independent of subsequent builds.
+            image = Path(folder) / "pios.bin"
+            shutil.copyfile(args.image, image)
+            load(args.bin.resolve(), folder, image, args.connected)
         LOGGER.info("USB boot confirmed")
+        print("PiOS USB boot confirmed", flush=True)
         serve(listener, key)
 
 
