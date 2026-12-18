@@ -2707,7 +2707,8 @@ void tty_master(int tty, const char *cmd, char *reply)
     unsigned consumed = 0;
     while (sh && consumed < len/2) {
         int sig;
-        if (!pty_receive(p, unhex(cmd + 2*consumed, 2), &sig)) break;
+        unsigned char byte = unhex(cmd + 2*consumed, 2);
+        if (!pty_receive(p, byte, &sig)) break;
         consumed++;
         if (sig && p->foreground != p->session) signal_group(tty, p->foreground, sig);
         else if (sig && sh->blocked && sh->tf->r[7] == SYS_READCMD) {
@@ -2715,6 +2716,9 @@ void tty_master(int tty, const char *cmd, char *reply)
             sh->tf->r[0] = -EINTR_;
             sh->state = PROC_READY;
         }
+        /* Give the shell a chance to restore cooked mode before a paste
+         * supplies stdin for the next process. */
+        if (p->foreground == p->session && (byte == '\r' || byte == '\n' || sig)) break;
     }
     if (consumed)
         for (struct proc *q = procs; q; q = q->next)

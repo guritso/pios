@@ -454,6 +454,8 @@ static void run_line(char *text)
     }
 }
 
+#include "line_edit.h"
+
 __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
 {
     env_init(envp);
@@ -463,10 +465,13 @@ __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
     for (;;) {
         int interactive = sys_ioctl(0, TIOCGPTY, 0) == 1;
         if (interactive) {
-            char cwd[PROC_PATH];
-            put("vita:");
-            if (sys_getcwd(cwd, sizeof cwd) >= 0) put(cwd);
-            put("$ ");
+            int n = edit_command();
+            if (n < 0) sys_exit(0);
+            if (n) {
+                run_line(line);
+                put("\n");
+            }
+            continue;
         }
         unsigned used = 0;
         int interrupted = 0;
@@ -483,6 +488,5 @@ __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
         if (interrupted || !used) continue;
         line[used] = 0;
         run_line(line);
-        if (interactive) put("\n");
     }
 }
