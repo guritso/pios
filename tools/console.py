@@ -374,6 +374,11 @@ def run(control, line, once):
     progress_seen = None
     progress_bucket = -2
     streamed = False
+    suspend = False
+    previous = None
+    def request_stop(*_):
+        nonlocal suspend
+        suspend = True
     try:
         while True:
             start = time.monotonic()
@@ -382,8 +387,12 @@ def run(control, line, once):
             if ticket:
                 # The guest runs the owning app while the bridge pumps data.
                 deadline = start + 910
+                if sys.stdin.isatty() and previous is None:
+                    previous = signal.signal(signal.SIGTSTP, request_stop)
                 while True:
-                    result = query(control, "@wait " + ticket)
+                    operation = "@stop " if suspend else "@wait "
+                    suspend = False
+                    result = query(control, operation + ticket)
                     status = pending_status(result)
                     if status is None:
                         result = foreground_output(result)
@@ -455,6 +464,8 @@ def run(control, line, once):
             print(result)
             return
     finally:
+        if previous is not None:
+            signal.signal(signal.SIGTSTP, previous)
         if progress_seen is not None and sys.stderr.isatty():
             print("\r\033[K", end="", file=sys.stderr, flush=True)
         if ticket:

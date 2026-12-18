@@ -51,8 +51,8 @@ static void routed(const char *text, char *reply)
         strcpy(reply, "OK");
     } else if (!strcmp(text, "@drain")) {
         tty_drain(tty, reply, 1);
-    } else if (!strncmp(text, "@wait ", 6) || !strncmp(text, "@intr ", 6)) {
-        tty_foreground(tty, text + 6, text[1] == 'i', reply);
+    } else if (!strncmp(text, "@wait ", 6) || !strncmp(text, "@intr ", 6) || !strncmp(text, "@stop ", 6)) {
+        tty_foreground(tty, text + 6, text[1] == 's' ? 2 : text[1] == 'i', reply);
     } else if (*text == '@') {
         goto invalid;
     } else {
@@ -152,7 +152,7 @@ static unsigned remote(const uint8_t *in, unsigned n, uint8_t *out)
     } else if (!strcmp(text, "@reset-ttys")) {
         tty_sessions_reset();
         strcpy(reply, "OK");
-    } else if (!strncmp(text, "@s", 2)) {
+    } else if (!strncmp(text, "@s", 2) && strncmp(text, "@stop ", 6)) {
         routed(text, reply);
 #endif
     } else if (!strncmp(text, "@time ", 6)) {
@@ -168,8 +168,8 @@ static unsigned remote(const uint8_t *in, unsigned n, uint8_t *out)
 #ifdef __arm__
     } else if (!strcmp(text, "@drain")) {
         tty_drain(TTY_REMOTE, reply, 1);
-    } else if (!strncmp(text, "@wait ", 6) || !strncmp(text, "@intr ", 6)) {
-        tty_foreground(TTY_REMOTE, text + 6, text[1] == 'i', reply);
+    } else if (!strncmp(text, "@wait ", 6) || !strncmp(text, "@intr ", 6) || !strncmp(text, "@stop ", 6)) {
+        tty_foreground(TTY_REMOTE, text + 6, text[1] == 's' ? 2 : text[1] == 'i', reply);
 #endif
     } else if (*text == '@') {
         strcpy(reply, "EINVAL");

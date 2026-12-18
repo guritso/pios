@@ -34,6 +34,7 @@ CTRL_CODES = {
     pg.K_a: 0x101,
     pg.K_HOME: 0x101,
     pg.K_c: 0x103,
+    pg.K_z: 0x11A,
     pg.K_e: 0x105,
     pg.K_END: 0x105,
     pg.K_k: 0x10B,
@@ -582,6 +583,8 @@ def main():
                         delta = {pg.K_UP: -1, pg.K_DOWN: 1, pg.K_PAGEUP: -PANE_ROWS,
                                  pg.K_PAGEDOWN: PANE_ROWS}[event.key]
                         scroll_live(tab, delta)
+                    elif ctrl_mod and event.key == pg.K_z and tab.foreground:
+                        rpc(tab, "@stop " + tab.foreground)
                     elif ctrl_mod and event.key == pg.K_c:
                         tab.live = ""
                         if tab.foreground:

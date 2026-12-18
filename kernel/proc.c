@@ -1161,24 +1161,44 @@ __attribute__((noinline, used)) int proc_kill(int pid, int sig)
     struct proc *p = proc_by_pid(pid);
     if (!p || p->state == PROC_ZOMBIE)
         return -3;
+    if (sig == SIGCONT || sig == SIGKILL) {
+        p->sig_pending &= ~((1u << SIGSTOP) | (1u << SIGTSTP) | (1u << SIGTTIN));
+        if (p->state == PROC_STOPPED) p->state = PROC_READY;
+        if (sig == SIGCONT && !p->sig_handler[sig]) return 0;
+    }
+    if (sig == SIGSTOP || ((sig == SIGTSTP || sig == SIGTTIN) && !p->sig_handler[sig])) {
+        p->state = PROC_STOPPED;
+        struct proc *parent = proc_by_pid(p->ppid);
+        if (parent) {
+            parent->sig_pending |= 1u << SIGCHLD;
+            if (parent->state == PROC_BLOCKED) parent->state = PROC_READY;
+        }
+        return 0;
+    }
     p->sig_pending |= 1u << sig;
     if (p->state == PROC_BLOCKED)
         p->state = PROC_READY;
     return 0;
 }
 
-static void interrupt_group(int tty, int pgid)
+static void signal_group(int tty, int pgid, int sig)
 {
     if (pgid <= 0) return;
     for (struct proc *p = procs; p; p = p->next)
         if (p->tty == tty && p->pgid == pgid)
-            proc_kill(p->pid, SIGINT);
+            proc_kill(p->pid, sig);
+}
+
+void proc_suspend_group(int pid)
+{
+    struct proc *p = proc_by_pid(pid);
+    if (p) signal_group(p->tty, p->pgid, SIGTSTP);
 }
 
 void proc_interrupt_group(int pid)
 {
     struct proc *p = proc_by_pid(pid);
-    if (p) interrupt_group(p->tty, p->pgid);
+    if (p) signal_group(p->tty, p->pgid, SIGINT);
 }
 
 __attribute__((noinline, used)) int proc_wait(int pid, int *status)
@@ -1511,6 +1531,11 @@ static int wait_user(struct proc *p, int pid, uint32_t status_va)
     }
     if (!child)
         return -ECHILD_;
+    if (child->state == PROC_STOPPED && p->is_shell) {
+        int status = -SIGTSTP;
+        if (status_va && copy_to_user(p, status_va, &status, 4)) return -EFAULT_;
+        return child->pid;
+    }
     if (child->state != PROC_ZOMBIE) {
         p->waiting_pid = child->pid;
         return -EAGAIN_;
@@ -1530,6 +1555,18 @@ static int job_control(int op, unsigned id, unsigned address)
     if (!current->is_shell) return -EPERM_;
     if (op == JOB_PREPARE) {
         current->launch_id = id;
+        return 0;
+    }
+    if (op != JOB_QUERY) {
+        struct proc *leader = proc_by_pid(id);
+        if (!leader || leader->ppid != current->pid) return -ECHILD_;
+        if (op == JOB_SIGNAL) return proc_kill(leader->pid, address);
+        if (op == JOB_TRACK) leader->job_id = address;
+        else if (op != JOB_FG && op != JOB_BG) return -EINVAL_;
+        for (struct proc *p = procs; p; p = p->next)
+            if (p->pgid == leader->pgid && p->tty == current->tty)
+                p->background = op != JOB_FG;
+        if (op != JOB_TRACK) signal_group(current->tty, leader->pgid, SIGCONT);
         return 0;
     }
     struct proc *job = NULL;
@@ -1594,6 +1631,7 @@ static void handle_syscall(struct trapframe *tf)
         }
         int is_pipe = fd >= 0 && fd < MAX_FDS && current->fds[fd].type == FD_PIPE;
         long rc = fd_read(current, fd, (void *)(uintptr_t)buf, len);
+        if (current->state == PROC_STOPPED) return;
         if (rc == -EAGAIN_) {
             if (current->fds[fd].type == FD_INPUT) capture_sliced_child(current);
             block_current();
@@ -1685,7 +1723,7 @@ static void handle_syscall(struct trapframe *tf)
     case SYS_SIGACTION: {
         int sig = (int)tf->r[0];
         uint32_t handler = tf->r[1], restorer = tf->r[2];
-        if (sig <= 0 || sig >= NSIG || sig == SIGKILL) {
+        if (sig <= 0 || sig >= NSIG || sig == SIGKILL || sig == SIGSTOP) {
             tf->r[0] = (uint32_t)-EINVAL_;
             break;
         }
@@ -2110,7 +2148,11 @@ int tty_console_read(int tty, void *buf, uint32_t len)
 {
     struct ttybuf *t = find_tty(tty);
     if (!t) return tty < 0 ? 0 : -EBADF_;
-    if (current && current->background) return -EIO_;
+    if (current && current->background) {
+        signal_group(tty, current->pgid, SIGTTIN);
+        if (current->state == PROC_STOPPED) current->blocked = 1;
+        return -EINTR_;
+    }
     if (!t->in_count)
         return -EAGAIN_;
     if (!len)
@@ -2239,7 +2281,7 @@ void tty_foreground(int tty, const char *id, int interrupt, char *reply)
     if (!t || !id) return;
     if (!*t->job || strcmp(t->job, id)) return;
     if (interrupt && t->job_live)
-        interrupt_group(tty, t->foreground_pgid);
+        signal_group(tty, t->foreground_pgid, interrupt == 2 ? SIGTSTP : SIGINT);
     progress_foreground(t);
     /* stdout and stderr share the terminal. Drain before resuming writers.
      * Keep the original single-reply fast path for short commands. */
@@ -2423,7 +2465,8 @@ __attribute__((noinline, used)) void shell_service(int tty, const char *input, c
         char id[NET_TICKET + 1];
         snprintf(id, sizeof id, "%08x", (unsigned)(0x80000000u | deferred_sequence++));
         capture_foreground(sh, id);
-        t->foreground_pgid = 0;
+        t->foreground_pgid = sh->waiting_pid;
+        if (sh->waiting_pid) t->job_pid = sh->waiting_pid;
         capture_waiting_child(sh);
     }
     if (!t->job_live && needs_encoding(t->out, t->out_len)) {
@@ -2456,6 +2499,7 @@ static const char *proc_state_name(enum proc_state st)
         return "run";
     case PROC_BLOCKED:
         return "block";
+    case PROC_STOPPED: return "stopped";
     case PROC_ZOMBIE:
         return "zombie";
     default:

@@ -22,7 +22,7 @@ enum {
     SIGKILL = 9,
     SIGSEGV = 11,
     SIGTERM = 15,
-    SIGCHLD = 17,
+    SIGCHLD = 17, SIGCONT = 18, SIGSTOP = 19, SIGTSTP = 20, SIGTTIN = 21,
 };
 
 enum {
@@ -196,7 +196,7 @@ enum proc_state {
     PROC_READY,
     PROC_RUNNING,
     PROC_BLOCKED,
-    PROC_ZOMBIE,
+    PROC_ZOMBIE, PROC_STOPPED,
 };
 
 struct pfd {
@@ -252,7 +252,7 @@ struct proc {
     int background;
 };
 
-enum { JOB_PREPARE, JOB_QUERY };
+enum { JOB_PREPARE, JOB_QUERY, JOB_TRACK, JOB_FG, JOB_BG, JOB_SIGNAL };
 struct job_info {
     unsigned id;
     int pid, state;
@@ -290,6 +290,7 @@ int proc_create_elf_mem(const void *elf, unsigned elf_size, unsigned stack_pages
 int proc_spawn_path(const char *path, unsigned stack_pages, int tty, int ppid);
 void proc_run(void);
 int proc_kill(int pid, int sig);
+void proc_suspend_group(int pid);
 void proc_interrupt_group(int pid);
 int tty_device_access(const struct proc *p);
 int proc_wait(int pid, int *status);

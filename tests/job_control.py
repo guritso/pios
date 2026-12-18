@@ -24,4 +24,17 @@ expect("pwd", "/tmp")
 assert cmd("echo bg &").startswith("[1] ")
 expect("@drain", "6267")
 expect("echo 'a&b'", "a&b")
+assert "Done echo" in cmd("jobs")
+assert cmd("cat &").startswith("[2] ")
+assert "Stopped cat" in cmd("jobs")
+expect("bg %2", "")
+assert "Stopped cat" in cmd("jobs")
+ticket = foreground_id(cmd("fg %2"))
+assert ticket
+stopped = cmd("@stop " + ticket)
+assert "Stopped" in stopped, stopped
+ticket = foreground_id(cmd("fg %2"))
+assert ticket
+assert cmd("@intr " + ticket).startswith("done")
+expect("pwd", "/tmp")
 v.close()

@@ -444,6 +444,7 @@ static int ctrl_code(int k)
     case VITA_SOFT_LEFT:
     case 0x16c:
         return 0x10c;
+    case '9': return 0x11a;
     case '2':
     case 0x163:
         return 0x103;
@@ -512,6 +513,17 @@ void keyboard(void)
     tty_drain(TTY_LOCAL, background, 0);
     if (*background) output(background);
     int event = sys_event(&k);
+    if (event == EVENT_KEYDOWN && ctrl_code(k) == 0x11a && (input_owner || *live_ticket)) {
+        ctrl = 0;
+        if (input_owner) proc_suspend_group(input_owner);
+        else {
+            char result[MSG];
+            tty_foreground(TTY_LOCAL, live_ticket, 2, result);
+            if (!strncmp(result, TTY_JOB_DONE, sizeof TTY_JOB_DONE - 1))
+                output(result + sizeof TTY_JOB_DONE - 1);
+        }
+        return;
+    }
     if (input_owner) {
         if (event == EVENT_KEYDOWN && k == VITA_DIAL) {
             held = k;

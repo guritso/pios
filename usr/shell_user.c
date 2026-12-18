@@ -210,8 +210,67 @@ static int assign(char *word, int publish, int remove)
     return rc;
 }
 
+static void wait_child(int pid, unsigned id, int legacy)
+{
+    int status = 0, rc;
+    do { rc = sys_wait(pid, &status); } while (rc == -EINTR_);
+    if (rc < 0) put_err(rc);
+    else if (status == -SIGTSTP) {
+        if (!id) id = ++last_job;
+        svc3(SYS_JOBCTL, JOB_TRACK, pid, id);
+        put("["); put_uint(id); put("] Stopped");
+    } else if (legacy) {
+        put("exit ");
+        put_status(status);
+    }
+}
+
+static int jobs(int argc, char **argv)
+{
+    const char *name = argv[0];
+    int list = str_eq(name, "jobs"), fg = str_eq(name, "fg"), bg = str_eq(name, "bg");
+    int kill = str_eq(name, "kill"), wait = str_eq(name, "wait");
+    if (!(list || fg || bg || kill || wait)) return 0;
+    if (argc == 2 && cli_info(name, argv[1],
+        "jobs | fg %N | bg %N\nkill PID | wait [PID|%N]", 1)) return 1;
+    unsigned target = 0, cursor = 0;
+    int by_id = argc > 1 && argv[1][0] == '%';
+    if (argc > 2 || (list && argc > 1) || (kill && argc == 1) ||
+        (argc == 2 && (!parse_u32(argv[1] + by_id, &target) || !target))) {
+        put_err(-EINVAL_); return 1;
+    }
+    if (kill && !by_id) {
+        put_err(svc3(SYS_KILL, target, SIGTERM, 0));
+        return 1;
+    }
+    struct job_info j, selected = {0};
+    while (svc3(SYS_JOBCTL, JOB_QUERY, cursor, (uintptr_t)&j) == 1) {
+        cursor = j.id;
+        if (list) {
+            if (selected.id) put("\n");
+            put("["); put_uint(j.id); put("] "); put_uint(j.pid);
+            put(j.state == PROC_STOPPED ? " Stopped " : j.state == PROC_ZOMBIE ? " Done " : " Running ");
+            put(j.name);
+            if (j.state == PROC_ZOMBIE) wait_child(j.pid, j.id, 0);
+        } else if (target && target != (by_id ? j.id : (unsigned)j.pid)) continue;
+        selected = j;
+        if (wait) wait_child(j.pid, j.id, 0);
+    }
+    if (list) return !!cursor; /* keep the file-copy applet available */
+    if (!selected.id) {
+        if (!wait || target) put_err(-ECHILD_);
+    } else if (kill) put_err(svc3(SYS_JOBCTL, JOB_SIGNAL, selected.pid, SIGTERM));
+    else if (!wait) {
+        int rc = svc3(SYS_JOBCTL, fg ? JOB_FG : JOB_BG, selected.pid, 0);
+        if (rc < 0) put_err(rc);
+        else if (fg) wait_child(selected.pid, selected.id, 0);
+    }
+    return 1;
+}
+
 static void dispatch(int argc, char **argv)
 {
+    if (jobs(argc, argv)) return;
     if (argc == 2) {
         static const struct { const char *name, *usage; } builtins[] = {
             {"export", "export NAME[=VALUE]\nPass a variable to apps."},
@@ -260,13 +319,7 @@ static void dispatch(int argc, char **argv)
         last_job++;
         return;
     }
-    int status = 0, rc;
-    do { rc = sys_wait(pid, &status); } while (rc == -EINTR_);
-    if (rc < 0) put_err(rc);
-    else if (legacy) {
-        put("exit ");
-        put_status(status);
-    }
+    wait_child(pid, 0, legacy);
 }
 
 static void execute(int argc, char **argv)

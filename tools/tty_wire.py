@@ -3,7 +3,7 @@ import re
 
 PENDING = "pending"
 STARTED = re.compile(r"\x1equeued ([0-9a-f]{8})\Z")
-CONTROL = re.compile(r"@(?:wait|intr) [0-9a-f]{8}\Z")
+CONTROL = re.compile(r"@(?:wait|intr|stop) [0-9a-f]{8}\Z")
 
 
 def command_allowed(text):
