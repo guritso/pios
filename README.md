@@ -129,6 +129,8 @@ to 96 printable ASCII bytes to the request's owning process. `get ip` queries
 api.ipify.org; `gsm status` queries NetworkManager on Arch. There is no internal
 GSM modem driver yet. Requests print their results in the foreground; Ctrl+C
 cancels that command. Each terminal can run one foreground independently.
+See [job control and redirection](Documentation/sessions.md) for `&`,
+Ctrl+Z, `jobs`, `fg`, `bg`, `kill`, `wait`, `disown` and `nohup`.
 
 The syscall supports three tickets per process. Normal network requests are
 FIFO and expire after 30 seconds. Late or duplicate replies cannot complete a
@@ -301,7 +303,7 @@ pages it actually allocates.
   destinations. To move a directory, stay within the same volume. To copy
   from card to RAM, use `cp`: `mv` refuses to delete a persistent source when
   the destination is volatile. Recursive copy and removal are not supported.
-- `jobs` shows copy progress. Wait for completion before restarting. After a
+- `/bin/jobs` shows copy progress. Wait for completion before restarting. After a
   card error, unmount with `umount /sd` and check the media.
 - `clear` clears only the active terminal. `dmesg` or `logs` displays recent
   kernel events in milliseconds since boot. Use `dmesg N` for earlier events.

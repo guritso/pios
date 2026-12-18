@@ -9,6 +9,9 @@ On the handset:
     breakout
 
 From a remote shell, use `DISPLAY=:0 breakout` for the handset display.
+The game is quiet by default. Add `--verbose` for device and exit diagnostics
+on stderr. Run `DISPLAY=:0 breakout >/dev/null 2>&1 &` to keep the prompt.
+
 Use 4 and 6 (press or hold) to move, OK to serve or advance, and the upper-right
 key to exit. The emulator's left/right arrows also work. The upper-left softkey
 toggles Auto. Manual and Auto use the same left/idle/right input, speed, bounce

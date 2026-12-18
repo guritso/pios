@@ -8,7 +8,7 @@ ARM binary is not an application for this ABI.
 | --- | --- | --- |
 | `/bin/sh` | `usr/shell_user.c` | Small ELF. Each terminal starts its own shell. Only `cd`, `exit`, `help`, `run`, and `PATH=…` are interpreted in it. |
 | System utilities | `usr/applets.c`, `include/pios/applets.def` | `build/arm/applets.elf`, embedded once. Each alias in `/bin` starts a real user process with its own PID, selecting the utility from the basename of `argv[0]`. |
-| Drivers and services | `kernel/`, `drivers/`, `net/`, `fs/` | Kernel tasks, not ELF apps. `ps` lists them; `procs` lists user processes; `jobs` reports file copies. |
+| Drivers and services | `kernel/`, `drivers/`, `net/`, `fs/` | Kernel tasks, not ELF apps. `ps` lists them; `procs` lists user processes; `/bin/jobs` reports file copies. |
 | Native simulator | `usr/shell.c` | Host smoke-test fallback. It does not run ARM programs or emulate their process and foreground ABI. |
 | CPU benchmark | `usr/app_bench.c` | Installable standalone ELF with a fixed integer workload and per-process CPU timing on the Vita. |
 | Hello and test ELFs | `usr/app_hello.c`, `tests/proc.py` | Hello is a standalone example that is not preinstalled. Test ELFs are not shipped. |
@@ -106,8 +106,8 @@ bench-process CPU time. Use `bench stress 1` for a shorter run, or
 `bench 128` for a fixed 128 × 1,024 iterations (1–16384 batches).
 Timed stress stops at a bounded instruction budget if the timer stalls.
 Use `bench stress forever` for an unpaced load until Ctrl+C (or the
-red key on the Vita). The continuous mode does not print a final score;
-observe it from another terminal with `top`. On the Vita, the report includes CPU time,
+red key on the Vita). Continuous mode reports completed iterations,
+elapsed uptime and checksum about once per second. On the Vita, the report includes CPU time,
 throughput and the peak measured process CPU share when a valid sample is
 available. Timer interrupts return to the board loop about every 4 ms,
 so it can still service the display, keypad and Bluetooth, then resume
@@ -137,8 +137,8 @@ reply may start with ASCII RS (0x1e), followed by `queued ID`. The host asks
 `@wait ID` and sees `pending`, `pending\nPROGRESS`, or `done\nOUTPUT`. `@intr ID` interrupts
 only that tty's job. A stale or unrelated ID returns `ENOENT`. These
 are terminal controls, not a transfer of ownership. The same-user host
-console can issue only those two controls; completion frames stay inside
-the bridge.
+console can also suspend and drain [shell jobs](sessions.md).
+Completion frames stay inside the bridge.
 
 ## Package trust
 
