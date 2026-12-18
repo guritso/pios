@@ -27,6 +27,7 @@ check: all verify build/hello.elf build/bench.elf build/pkg.elf build/sky.elf bu
 	$(PY) tests/repository.py
 	$(PY) tests/file_cli.py
 	$(PY) tests/job_control.py
+	$(PY) tests/pty_stream.py
 	$(PY) tests/display.py
 	$(PY) tests/sessions_abi.py
 	$(PY) tests/remote_top.py
