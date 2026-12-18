@@ -1,12 +1,19 @@
 #pragma once
 #include <stdint.h>
 
+/* One aligned record stays inside a verification block even after stripping. */
+#define PIOS_PACKAGE_VERSION(v) \
+    _Static_assert(sizeof("PIOSV:" v) <= 16, "package version too long"); \
+    static const char pios_version_record[16] \
+        __attribute__((used, retain, aligned(16))) = "PIOSV:" v
+
 /* File bytes, not a reservation. RAM updates may hold two generations. */
 enum { BIN_MAX_BYTES = 128 * 1024, BIN_SLOTS = 4, BIN_NAME = 12 };
 struct bin_image {
     const uint8_t *data;
     unsigned size, refs;
     char disk_path[36]; /* Empty for embedded or RAM images. */
+    char version[10];
     int verified;
 };
 int bin_path(const char *path);
@@ -23,3 +30,4 @@ int bin_verify(struct bin_image *image, const uint8_t expected[32]);
 int bin_tmp_detach(void);
 int bin_can_publish(const char *name, int update);
 int bin_publish(const char *name, int update, struct bin_image *image);
+int bin_manage(unsigned op, const char *name, char *out);

@@ -57,7 +57,14 @@ const char *bin_name(unsigned pos)
     if (pos < SYSTEM_COUNT)
         return system_names[pos];
     pos -= SYSTEM_COUNT;
-    return pos < BIN_SLOTS && installed[pos].image ? installed[pos].name : NULL;
+    for (unsigned i = 0; i < BIN_SLOTS; i++) {
+        if (!installed[i].image)
+            continue;
+        if (!pos)
+            return installed[i].name;
+        --pos;
+    }
+    return NULL;
 }
 struct bin_image *bin_lookup(const char *path)
 {
@@ -170,10 +177,35 @@ static int disk_read(unsigned off, unsigned length)
     return fr ? fs_errno(fr) : n == length ? 0 : -EIO_;
 }
 
+/* Read only bounded x.y.z metadata. Older binaries have no version record. */
+static void read_version(struct bin_image *p, const uint8_t *data, unsigned n)
+{
+    for (unsigned i = 0; !p->version[0] && i + 16 <= n; i += 16) {
+        if (memcmp(data + i, "PIOSV:", 6) || data[i + 15])
+            continue;
+        const char *v = (const char *)data + i + 6;
+        unsigned dots = 0, digits = 0;
+        for (unsigned j = 0; v[j]; j++) {
+            if (v[j] >= '0' && v[j] <= '9') {
+                digits++;
+            } else if (v[j] == '.' && digits) {
+                digits = 0;
+                dots++;
+            } else {
+                digits = 0;
+                break;
+            }
+        }
+        if (digits && dots == 2)
+            strcpy(p->version, v);
+    }
+}
+
 int bin_verify(struct bin_image *p, const uint8_t expected[32])
 {
     uint8_t hash[32];
     if (p->data) {
+        read_version(p, p->data, p->size);
         crypto_blake2b(hash, sizeof hash, p->data, p->size);
     } else {
         if (staging != p || !disk_current(p) || f_tell(&stage_file) != p->size)
@@ -192,6 +224,7 @@ int bin_verify(struct bin_image *p, const uint8_t expected[32])
             if (n > BIN_BLOCK) n = BIN_BLOCK;
             rc = disk_read(off, n);
             if (rc) break;
+            read_version(p, disk_block, n);
             crypto_blake2b_update(&ctx, disk_block, n);
             crypto_blake2b((uint8_t *)(p + 1) + off / BIN_BLOCK * BIN_DIGEST,
                            BIN_DIGEST, disk_block, n);
@@ -349,4 +382,33 @@ int bin_publish(const char *name, int update, struct bin_image *p)
     installed[i].image = p;
     bin_release(old);
     return 0;
+}
+
+/* At most five lines of 12-byte names and nine-byte versions fit in MSG.
+ * Only installed generations can be removed, including the pkg override. */
+int bin_manage(unsigned op, const char *name, char *out)
+{
+    if (op > 1 || ((op || *name) && !bin_name_valid(name)))
+        return -EINVAL_;
+    if (*name && bin_reserved(name) && strcmp(name, "pkg"))
+        return op ? -EROFS_ : -ENOENT_;
+    char *end = out;
+    for (unsigned i = 0; i <= BIN_SLOTS; i++) {
+        const char *n = i ? installed[i - 1].name : "pkg";
+        struct bin_image **slot = i ? &installed[i - 1].image : &pkg_override;
+        struct bin_image *image = *slot;
+        if ((i && !image) || (*name && strcmp(name, n)))
+            continue;
+        if (op) {
+            if (!image)
+                return -EROFS_;
+            *slot = NULL;
+            bin_release(image);
+            sprintf(out, "removed %s", n);
+            return 0;
+        }
+        const char *version = image ? image->version : "1.0.0";
+        end += sprintf(end, "%s%s %s", end == out ? "" : "\n", n, *version ? version : "unknown");
+    }
+    return end == out ? -ENOENT_ : 0;
 }
