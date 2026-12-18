@@ -19,7 +19,7 @@ enum {
 enum {
     SIGHUP = 1, SIGINT = 2, SIGQUIT = 3, SIGWINCH = 28,
     SIGILL = 4,
-    SIGKILL = 9,
+    SIGKILL = 9, SIGPIPE = 13,
     SIGSEGV = 11,
     SIGTERM = 15,
     SIGCHLD = 17, SIGCONT = 18, SIGSTOP = 19, SIGTSTP = 20, SIGTTIN = 21,
@@ -78,7 +78,7 @@ enum {
     SYS_PKG = 43,
     /* 44 retired with the display flag. */
     SYS_SPAWNVE = 45, SYS_EXECVE = 46, SYS_GETPGRP = 47, SYS_DUP = 48, SYS_JOBCTL = 49, SYS_ISATTY = 50, SYS_READCMD = 51,
-    SYS_IOCTL = 52, SYS_SLEEP_MS = 53,
+    SYS_IOCTL = 52, SYS_SLEEP_MS = 53, SYS_PIPE2 = 54, SYS_FDTYPE = 55,
 };
 
 enum { SWAP_OP_STATUS = 0, SWAP_OP_OFF = 2, SWAP_OP_RAM, SWAP_OP_SD, SWAP_OP_SHOW };
@@ -252,10 +252,10 @@ struct proc {
     unsigned job_id, launch_id;
     int background, disowned;
     unsigned wake_ms;
-    int sleeping;
+    int sleeping, join_pgid;
 };
 
-enum { JOB_PREPARE, JOB_QUERY, JOB_TRACK, JOB_FG, JOB_BG, JOB_SIGNAL, JOB_DISOWN };
+enum { JOB_PREPARE, JOB_QUERY, JOB_TRACK, JOB_FG, JOB_BG, JOB_SIGNAL, JOB_DISOWN, JOB_JOIN };
 struct job_info {
     unsigned id;
     int pid, state;

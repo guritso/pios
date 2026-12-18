@@ -568,7 +568,7 @@ long fd_write(struct proc *p, int fd, const void *buf, uint32_t len)
         if (!len)
             return 0;
         unsigned free = PIPE_CAPACITY - pipe->count;
-        if (!free)
+        if (!free || (len <= PIPE_CAPACITY && free < len))
             return -EAGAIN_;
         uint32_t n = len < free ? len : free;
         const uint8_t *src = (const uint8_t *)buf;

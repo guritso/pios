@@ -17,6 +17,7 @@ struct redirect { int fd, flags; char *path; };
 static struct redirect redirects[LINE_CAP];
 static unsigned nredirect, last_job;
 static int background;
+static int pipeline, stage_pid;
 
 static int split(char *s, char **argv)
 {
@@ -275,6 +276,11 @@ static int jobs(int argc, char **argv)
 
 static void dispatch(int argc, char **argv)
 {
+    if (pipeline) {
+        stage_pid = exec_name(argc, argv, 0);
+        if (stage_pid < 0) put_err(stage_pid);
+        return;
+    }
     if (jobs(argc, argv)) return;
     if (argc == 2) {
         static const struct { const char *name, *usage; } builtins[] = {
@@ -356,14 +362,22 @@ static int duplicate(int src, int dst)
     return svc3(SYS_DUP, src, dst, 0);
 }
 
-static void run_line(char *text)
+static void stage(char *text, int in, int out)
 {
     char *argv[PROC_ARGC + 1];
     int argc = split(text, argv);
     if (argc < 0) { put_err(argc); return; }
     int saved[3] = {-1, -1, -1};
     int rc = 0;
-    for (unsigned i = 0; i < nredirect; i++) {
+    if (pipeline && (!argc || background)) { put_err(-EINVAL_); return; }
+    for (int i = 0; i < 2; i++) {
+        int fd = i ? out : in;
+        if (fd < 0) continue;
+        saved[i] = duplicate(i, -1);
+        rc = saved[i] < 0 ? saved[i] : duplicate(fd, i);
+        if (rc < 0) break;
+    }
+    for (unsigned i = 0; rc >= 0 && i < nredirect; i++) {
         struct redirect *r = &redirects[i];
         int *old = &saved[r->fd];
         if (*old < 0 && (*old = duplicate(r->fd, -1)) < 0) { rc = *old; break; }
@@ -381,6 +395,62 @@ static void run_line(char *text)
     }
     if (background > 1) {
         put("["); put_uint(last_job); put("] "); put_uint(background);
+    }
+}
+
+static void run_line(char *text)
+{
+    char *parts[MAX_PIPES + 1] = {text};
+    unsigned stages = 1;
+    char quote = 0;
+    int bg = 0;
+    for (char *s = text; *s; s++) {
+        if (quote) { if (*s == quote) quote = 0; continue; }
+        if (*s == 39 || *s == '"') { quote = *s; continue; }
+        if (*s == '|') {
+            if (stages == MAX_PIPES + 1) { put_err(-E2BIG_); return; }
+            *s = 0;
+            parts[stages++] = s + 1;
+        } else if (*s == '&' && stages > 1 && s[-1] != '>') {
+            *s++ = 0;
+            while (*s == ' ' || *s == '\t') s++;
+            if (*s) { put_err(-EINVAL_); return; }
+            bg = 1;
+            break;
+        }
+    }
+    if (quote) { put_err(-EINVAL_); return; }
+    if (stages == 1) { stage(text, -1, -1); return; }
+    int leader = 0, prev = -1;
+    pipeline = 1;
+    for (unsigned i = 0; i < stages; i++) {
+        int fds[2] = {-1,-1};
+        int rc = i + 1 == stages ? 0 : svc3(SYS_PIPE2, (uintptr_t)fds, 0, 0);
+        if (!rc && leader) rc = svc3(SYS_JOBCTL, JOB_JOIN, leader, 0);
+        if (!rc && !leader && bg) rc = svc3(SYS_JOBCTL, JOB_PREPARE, last_job + 1, 0);
+        stage_pid = 0;
+        if (rc < 0) put_err(rc);
+        else stage(parts[i], prev, fds[1]);
+        if (prev >= 0) sys_close(prev);
+        if (fds[1] >= 0) sys_close(fds[1]);
+        prev = fds[0];
+        if (stage_pid <= 0) {
+            if (prev >= 0) sys_close(prev);
+            svc3(SYS_JOBCTL, JOB_JOIN, 0, 0);
+            svc3(SYS_JOBCTL, JOB_PREPARE, 0, 0);
+            if (leader) {
+                svc3(SYS_JOBCTL, JOB_SIGNAL, leader, SIGKILL);
+                sys_wait(leader, 0);
+            }
+            pipeline = 0;
+            return;
+        }
+        if (!leader) leader = stage_pid;
+    }
+    pipeline = 0;
+    if (!bg) wait_child(leader, 0, 0);
+    else {
+        put("["); put_uint(++last_job); put("] "); put_uint(leader);
     }
 }
 

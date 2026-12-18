@@ -990,6 +990,14 @@ static int spawn_image(struct elf_image *img, int tty, int ppid, const char *nam
     p->pgid = parent && !parent->is_shell ? parent->pgid : p->pid;
     if (parent) {
         p->background = parent->background;
+        if (parent->is_shell && parent->join_pgid) {
+            struct proc *leader = proc_by_pid(parent->join_pgid);
+            if (leader && leader->ppid == parent->pid) {
+                p->pgid = leader->pgid;
+                p->background = leader->background;
+            }
+            parent->join_pgid = 0;
+        }
         p->disowned = parent->disowned;
         for (unsigned i = 1; i < NSIG; i++)
             if (parent->sig_handler[i] == 1) p->sig_handler[i] = 1;
@@ -1553,6 +1561,20 @@ static void block_current(void)
     }
 }
 
+/* Pipeline members are siblings. Retain the leader until the last stage
+ * exits so the job id and terminal group remain stable even for echo | cat. */
+static int group_state(const struct proc *leader)
+{
+    if (leader->pgid != leader->pid) return leader->state;
+    int state = PROC_ZOMBIE;
+    for (struct proc *p = procs; p; p = p->next) {
+        if (p->ppid != leader->ppid || p->pgid != leader->pgid) continue;
+        if (p->state == PROC_STOPPED) state = PROC_STOPPED;
+        else if (p->state != PROC_ZOMBIE) return p->state;
+    }
+    return state;
+}
+
 static int wait_user(struct proc *p, int pid, uint32_t status_va)
 {
     struct proc *child = NULL;
@@ -1566,21 +1588,30 @@ static int wait_user(struct proc *p, int pid, uint32_t status_va)
     }
     if (!child)
         return -ECHILD_;
-    if (child->state == PROC_STOPPED && p->is_shell) {
+    int state = p->is_shell ? group_state(child) : (int)child->state;
+    if (state == PROC_STOPPED && p->is_shell) {
         int status = -SIGTSTP;
         if (status_va && copy_to_user(p, status_va, &status, 4)) return -EFAULT_;
         return child->pid;
     }
-    if (child->state != PROC_ZOMBIE) {
+    if (state != PROC_ZOMBIE) {
         p->waiting_pid = child->pid;
         return -EAGAIN_;
     }
     if (status_va) {
         int status = child->exit_status;
+        if (p->is_shell)
+            for (struct proc *m = child->next; m; m = m->next)
+                if (m->ppid == p->pid && m->pgid == child->pid) status = m->exit_status;
         if (copy_to_user(p, status_va, &status, 4))
             return -EFAULT_;
     }
     int cpid = child->pid;
+    if (p->is_shell)
+        for (struct proc *m = child->next, *next; m; m = next) {
+            next = m->next;
+            if (m->ppid == p->pid && m->pgid == cpid) proc_reap(m);
+        }
     proc_reap(child);
     return cpid;
 }
@@ -1588,6 +1619,13 @@ static int wait_user(struct proc *p, int pid, uint32_t status_va)
 static int job_control(int op, unsigned id, unsigned address)
 {
     if (!current->is_shell) return -EPERM_;
+    if (op == JOB_JOIN) {
+        struct proc *leader = proc_by_pid(id);
+        if (id && (!leader || leader->ppid != current->pid || leader->pgid != leader->pid))
+            return -ECHILD_;
+        current->join_pgid = id;
+        return 0;
+    }
     if (op == JOB_PREPARE) {
         current->launch_id = id;
         return 0;
@@ -1619,7 +1657,7 @@ static int job_control(int op, unsigned id, unsigned address)
         if (p->ppid == current->pid && p->job_id > id &&
             (!job || p->job_id < job->job_id)) job = p;
     if (!job) return 0;
-    struct job_info info = {job->job_id, job->pid, job->state, {0}};
+    struct job_info info = {job->job_id, job->pid, group_state(job), {0}};
     name_copy(info.name, job->name);
     return copy_to_user(current, address, &info, sizeof info) ? -EFAULT_ : 1;
 }
@@ -1698,6 +1736,7 @@ static void handle_syscall(struct trapframe *tf)
             block_current();
             return;
         }
+        if (is_pipe && rc == -EPIPE_) proc_kill(current->pid, SIGPIPE);
         if (is_pipe && rc >= 0)
             proc_wake_blocked();
         tf->r[0] = (uint32_t)(int)rc;
@@ -1760,10 +1799,18 @@ static void handle_syscall(struct trapframe *tf)
         tf->r[0] = (uint32_t)fd_close(current, (int)tf->r[0]);
         proc_wake_blocked();
         break;
+    case SYS_FDTYPE:
+        tf->r[0] = tf->r[0] < MAX_FDS ? current->fds[tf->r[0]].type : FD_NONE;
+        break;
+    case SYS_PIPE2:
     case SYS_PIPE: {
         uint32_t out_va = tf->r[0];
         int fds[2];
         int rc = fd_pipe(current, fds);
+        if (!rc && num == SYS_PIPE2) {
+            current->fds[fds[0]].flags |= FD_CLOEXEC;
+            current->fds[fds[1]].flags |= FD_CLOEXEC;
+        }
         if (!rc && copy_to_user(current, out_va, fds, sizeof fds)) {
             fd_close(current, fds[0]);
             fd_close(current, fds[1]);
@@ -2393,7 +2440,7 @@ static void progress_foreground(struct ttybuf *t)
     struct proc *owner = proc_by_pid(t->job_parent);
     int tty = owner ? owner->tty : p ? p->tty : -1;
     struct proc *sh = find_shell(tty);
-    if ((p && p->state == PROC_READY) || (sh && sh->state == PROC_READY))
+    if ((p && group_state(p) == PROC_READY) || (sh && sh->state == PROC_READY))
         proc_run_tty(tty);
     if (reading_command(find_shell(tty))) {
         reap_orphans();
