@@ -92,6 +92,8 @@ check-storage: arm verify
 logs:
 	@for log in "$(HOME)/.local/state/pios/log/"*.log; do if test -f "$$log"; then echo "$$log"; tail -n 40 "$$log"; fi; done
 
-.PHONY: queue-usb
-queue-usb:
-	sh tools/queue-usb.sh build/pios.bin
+.PHONY: usb-image queue-usb
+usb-image: arm
+	python3 tools/usb_image.py
+queue-usb: usb-image
+	sh tools/queue-usb.sh build/pios-usb.bin
