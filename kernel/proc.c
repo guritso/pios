@@ -300,7 +300,9 @@ static struct ttybuf *find_tty(int tty)
 
 static struct cpu_sample *tty_sample(int tty)
 {
-    return &find_tty(tty)->sample;
+    static struct cpu_sample detached;
+    struct ttybuf *t = find_tty(tty);
+    return t ? &t->sample : &detached;
 }
 
 static struct proc *proc_alloc(void)
@@ -591,6 +593,24 @@ static void proc_terminate(struct proc *p, int status)
 {
     /* A nested foreground is not detached. Walk iteratively now that the
      * number of processes is bounded by memory rather than a tiny table. */
+    if (p && p->is_shell && p->tty >= 0) {
+        /* A recycled tab must never inherit the old session's processes. */
+        p->waiting_pid = 0;
+        for (struct proc *q = procs; q; q = q->next) {
+            if (p == q || q->tty != p->tty) continue;
+            q->tty = -2;
+            if (q->ppid == p->pid) q->ppid = 0;
+            for (unsigned i = 0; i < MAX_FDS; i++)
+                if (q->fds[i].type == FD_CONSOLE) q->fds[i].type = FD_NULL;
+            if (!q->disowned && q->state != PROC_ZOMBIE) {
+                if (!q->sig_handler[SIGHUP]) terminate_one(q, 128 + SIGHUP);
+                else {
+                    proc_kill(q->pid, SIGHUP);
+                    if (q->state == PROC_STOPPED) proc_kill(q->pid, SIGCONT);
+                }
+            }
+        }
+    }
     struct proc *child = terminate_one(p, status);
     while (child) {
         struct proc *next = terminate_one(child, 128 + SIGINT);
@@ -965,6 +985,9 @@ static int spawn_image(struct elf_image *img, int tty, int ppid, const char *nam
     p->pgid = parent && !parent->is_shell ? parent->pgid : p->pid;
     if (parent) {
         p->background = parent->background;
+        p->disowned = parent->disowned;
+        for (unsigned i = 1; i < NSIG; i++)
+            if (parent->sig_handler[i] == 1) p->sig_handler[i] = 1;
         if (parent->is_shell && parent->launch_id) {
             p->job_id = parent->launch_id;
             p->background = 1;
@@ -1073,7 +1096,8 @@ static int exec_elf_path(struct proc *p, const char *path)
     p->sig_pending = 0;
     p->blocked = p->waiting_ticket[0] = 0;
     p->waiting_pid = 0;
-    memset(p->sig_handler, 0, sizeof p->sig_handler);
+    for (unsigned i = 1; i < NSIG; i++)
+        if (p->sig_handler[i] != 1) p->sig_handler[i] = 0;
     memset(p->sig_restorer, 0, sizeof p->sig_restorer);
     mmu_switch_user(p->l2_table);
     return 0;
@@ -1175,6 +1199,7 @@ __attribute__((noinline, used)) int proc_kill(int pid, int sig)
         }
         return 0;
     }
+    if (p->sig_handler[sig] == 1) return 0;
     p->sig_pending |= 1u << sig;
     if (p->state == PROC_BLOCKED)
         p->state = PROC_READY;
@@ -1239,6 +1264,7 @@ static void deliver_signals(struct proc *p)
         if (!sig)
             break;
         p->sig_pending &= ~(1u << sig);
+        if (p->sig_handler[sig] == 1) continue;
         if (sig != SIGKILL && p->sig_handler[sig]) {
             uint32_t sp = (p->tf->sp_usr - (uint32_t)sizeof(struct sigframe)) & ~7u;
             if (!user_range_ok(p, sp, (uint32_t)sizeof(struct sigframe), 1)) {
@@ -1560,6 +1586,12 @@ static int job_control(int op, unsigned id, unsigned address)
     if (op != JOB_QUERY) {
         struct proc *leader = proc_by_pid(id);
         if (!leader || leader->ppid != current->pid) return -ECHILD_;
+        if (op == JOB_DISOWN) {
+            leader->job_id = 0;
+            for (struct proc *p = procs; p; p = p->next)
+                if (p->pgid == leader->pgid) p->disowned = 1;
+            return 0;
+        }
         if (op == JOB_SIGNAL) return proc_kill(leader->pid, address);
         if (op == JOB_TRACK) leader->job_id = address;
         else if (op != JOB_FG && op != JOB_BG) return -EINVAL_;
@@ -1642,6 +1674,9 @@ static void handle_syscall(struct trapframe *tf)
         tf->r[0] = (uint32_t)(int)rc;
         break;
     }
+    case SYS_ISATTY:
+        tf->r[0] = tf->r[0] < MAX_FDS && current->fds[tf->r[0]].type == FD_CONSOLE;
+        break;
     case SYS_JOBCTL:
         tf->r[0] = job_control(tf->r[0], tf->r[1], tf->r[2]);
         break;
@@ -1727,7 +1762,7 @@ static void handle_syscall(struct trapframe *tf)
             tf->r[0] = (uint32_t)-EINVAL_;
             break;
         }
-        if (handler && (!user_range_ok(current, handler & ~1u, 2, 0) ||
+        if (handler > 1 && (!user_range_ok(current, handler & ~1u, 2, 0) ||
                         !user_range_ok(current, restorer & ~1u, 2, 0))) {
             tf->r[0] = (uint32_t)-EFAULT_;
             break;
@@ -2092,8 +2127,20 @@ struct trapframe *trap_dispatch(struct trapframe *tf)
     }
 }
 
+static void reap_orphans(void)
+{
+    for (struct proc *p = procs, *next; p; p = next) {
+        next = p->next;
+        if (p != current && p->state == PROC_ZOMBIE &&
+            (p->tty == -2 || p->disowned) && !proc_by_pid(p->waiting_pid) &&
+            (!p->ppid || !proc_by_pid(p->ppid) || proc_by_pid(p->ppid)->is_shell))
+            proc_reap(p);
+    }
+}
+
 static void proc_dispatch(void)
 {
+    reap_orphans();
     for (;;) {
         struct proc *next = pick_next();
         if (!next) {
@@ -2366,6 +2413,9 @@ void tty_session_close(int tty)
     while (*link && (*link)->tty < tty) link = &(*link)->next;
     if (!*link || (*link)->tty != tty) return;
     struct tab *tab = *link;
+    struct proc *sh = find_shell(tty);
+    if (sh) proc_terminate(sh, 128 + SIGHUP);
+    reap_orphans();
     /* Terminating a parent may reap children, so restart the walk. */
     for (;;) {
         struct proc *p = procs;

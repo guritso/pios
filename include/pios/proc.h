@@ -17,7 +17,7 @@ enum {
 };
 
 enum {
-    SIGINT = 2,
+    SIGHUP = 1, SIGINT = 2,
     SIGILL = 4,
     SIGKILL = 9,
     SIGSEGV = 11,
@@ -77,7 +77,7 @@ enum {
     SYS_FSTAB = 42,
     SYS_PKG = 43,
     /* 44 retired with the display flag. */
-    SYS_SPAWNVE = 45, SYS_EXECVE = 46, SYS_GETPGRP = 47, SYS_DUP = 48, SYS_JOBCTL = 49,
+    SYS_SPAWNVE = 45, SYS_EXECVE = 46, SYS_GETPGRP = 47, SYS_DUP = 48, SYS_JOBCTL = 49, SYS_ISATTY = 50,
 };
 
 enum { SWAP_OP_STATUS = 0, SWAP_OP_OFF = 2, SWAP_OP_RAM, SWAP_OP_SD, SWAP_OP_SHOW };
@@ -249,10 +249,10 @@ struct proc {
     char cwd[PROC_PATH];
     struct pfd fds[MAX_FDS];
     unsigned job_id, launch_id;
-    int background;
+    int background, disowned;
 };
 
-enum { JOB_PREPARE, JOB_QUERY, JOB_TRACK, JOB_FG, JOB_BG, JOB_SIGNAL };
+enum { JOB_PREPARE, JOB_QUERY, JOB_TRACK, JOB_FG, JOB_BG, JOB_SIGNAL, JOB_DISOWN };
 struct job_info {
     unsigned id;
     int pid, state;

@@ -37,4 +37,17 @@ ticket = foreground_id(cmd("fg %2"))
 assert ticket
 assert cmd("@intr " + ticket).startswith("done")
 expect("pwd", "/tmp")
+expect("nohup env X=ok echo hello", "")
+expect("cat nohup.out", "hello")
+expect("nohup env echo hello >/dev/null 2>&1", "")
+sid = cmd("@open").split()[1]
+def remote(line):
+    return cmd(f"@s{sid}:" + line)
+assert remote("get example &").startswith("[1] ")
+assert remote("nohup get example >/dev/null 2>&1 &").startswith("[2] ")
+assert remote("get example &").startswith("[3] ")
+assert remote("disown %3") == ""
+assert remote("@close") == "OK"
+survivors = [line for line in cmd("procs").splitlines() if line.endswith(" get")]
+assert len(survivors) == 2 and all(s.split()[1] == "0" for s in survivors), survivors
 v.close()

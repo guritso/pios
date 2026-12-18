@@ -229,10 +229,11 @@ static int jobs(int argc, char **argv)
 {
     const char *name = argv[0];
     int list = str_eq(name, "jobs"), fg = str_eq(name, "fg"), bg = str_eq(name, "bg");
+    int disown = str_eq(name, "disown");
     int kill = str_eq(name, "kill"), wait = str_eq(name, "wait");
-    if (!(list || fg || bg || kill || wait)) return 0;
+    if (!(disown || list || fg || bg || kill || wait)) return 0;
     if (argc == 2 && cli_info(name, argv[1],
-        "jobs | fg %N | bg %N\nkill PID | wait [PID|%N]", 1)) return 1;
+        "jobs | fg %N | bg %N\nkill PID | wait [PID|%N]\ndisown %N", 1)) return 1;
     unsigned target = 0, cursor = 0;
     int by_id = argc > 1 && argv[1][0] == '%';
     if (argc > 2 || (list && argc > 1) || (kill && argc == 1) ||
@@ -259,7 +260,8 @@ static int jobs(int argc, char **argv)
     if (list) return !!cursor; /* keep the file-copy applet available */
     if (!selected.id) {
         if (!wait || target) put_err(-ECHILD_);
-    } else if (kill) put_err(svc3(SYS_JOBCTL, JOB_SIGNAL, selected.pid, SIGTERM));
+    } else if (disown) put_err(svc3(SYS_JOBCTL, JOB_DISOWN, selected.pid, 0));
+    else if (kill) put_err(svc3(SYS_JOBCTL, JOB_SIGNAL, selected.pid, SIGTERM));
     else if (!wait) {
         int rc = svc3(SYS_JOBCTL, fg ? JOB_FG : JOB_BG, selected.pid, 0);
         if (rc < 0) put_err(rc);

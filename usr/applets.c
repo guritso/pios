@@ -1,5 +1,6 @@
 /* The resident applet ELF. Every name runs in its own USR-mode process. */
 #include "pkg_cli.h"
+#include "env.h"
 
 static char cbuf[OUT_CAP], pbuf[PROC_PATH], abuf[PROC_PATH];
 static char top_out[OUT_CAP], top_tmp[OUT_CAP];
@@ -606,6 +607,38 @@ static void cmd_swap(enum applet app, int argc, char **argv)
 
 #include "file_cli.h"
 
+static int exec_path(char **args)
+{
+    const char *name = args[0];
+    for (const char *p = name; *p; p++)
+        if (*p == '/') return execve(name, args, environ);
+    const char *dir = getenv("PATH");
+    while (dir && *dir) {
+        unsigned n = 0;
+        while (dir[n] && dir[n] != ':') n++;
+        if (n && n + text_len(name) + 2 <= sizeof pbuf) {
+            for (unsigned i = 0; i < n; i++) pbuf[i] = dir[i];
+            pbuf[n] = '/';
+            copy_str(pbuf + n + 1, name);
+            int rc = execve(pbuf, args, environ);
+            if (rc != -ENOENT_ && rc != -ENOTDIR_) return rc;
+        }
+        dir += n;
+        if (*dir) dir++;
+    }
+    return -ENOENT_;
+}
+
+static int nohup_redirect(int fd, const char *path, int flags)
+{
+    if (!svc3(SYS_ISATTY, fd, 0, 0)) return 0;
+    int src = sys_open(path, flags);
+    if (src < 0) return src;
+    int rc = svc3(SYS_DUP, src, fd, 0);
+    sys_close(src);
+    return rc < 0 ? rc : 0;
+}
+
 static void dispatch(enum applet app, int argc, char **argv, char **envp)
 {
     const char *arg = argc > 1 ? argv[1] : "";
@@ -613,9 +646,31 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
         cli_info(names[app], argc == 1 ? "--help" : arg, usage[app],
                  app != APP_ls && app != APP_df)) return;
     switch (app) {
-    case APP_env:
-        while (envp && *envp) { put(*envp++); put("\n"); }
+    case APP_nohup: {
+        if (argc < 2) { fail(-EINVAL_); break; }
+        env_init(envp);
+        int rc = svc3(SYS_SIGACTION, SIGHUP, 1, 0);
+        if (!rc) rc = nohup_redirect(0, "/dev/null", O_RDONLY);
+        if (!rc) rc = nohup_redirect(1, "nohup.out", O_WRONLY | O_CREAT | O_APPEND);
+        if (!rc && svc3(SYS_ISATTY, 2, 0, 0)) rc = svc3(SYS_DUP, 1, 2, 0);
+        fail(rc < 0 ? rc : exec_path(argv + 1));
         break;
+    }
+    case APP_env: {
+        env_init(envp);
+        int i = 1;
+        for (; i < argc; i++) {
+            char *eq = argv[i];
+            while (*eq && *eq != '=') eq++;
+            if (!*eq) break;
+            *eq++ = 0;
+            int rc = setenv(argv[i], eq, 1);
+            if (rc) { fail(rc); return; }
+        }
+        if (i < argc) fail(exec_path(argv + i));
+        else for (char **v = environ; *v; v++) { put(*v); put("\n"); }
+        break;
+    }
     case APP_file: cmd_file(argc, argv); break;
     case APP_bt: cmd_bt(argc, arg); break;
     case APP_swapon: case APP_swapoff: cmd_swap(app, argc, argv); break;
