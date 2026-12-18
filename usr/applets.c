@@ -187,16 +187,6 @@ static void cmd_ls(int argc, char **argv)
 
 static void cmd_cat(int argc, char **argv)
 {
-    if (argc == 1 || (argc == 2 && str_eq(argv[1], "-"))) {
-        char buf[128];
-        int n;
-        while ((n = sys_read(0, buf, sizeof buf)) > 0) {
-            int rc = sys_write(1, buf, n);
-            if (rc != n) { fail(rc < 0 ? rc : -EIO_); return; }
-        }
-        if (n < 0) fail(n);
-        return;
-    }
     const char *first = argc > 1 ? argv[1] : "";
     const char *offset_arg = argc > 2 ? argv[2] : "";
     if (argc > 3 || !*first) {
@@ -437,7 +427,7 @@ static void do_top(void)
     append_text(top_out, &used, OUT_CAP, "top ");
     append_text(top_out, &used, OUT_CAP, top_tmp);
     append_char(top_out, &used, OUT_CAP, '\n');
-    if (sys_tty() == 0 && sys_cpu() >= 0) {
+    if ((sys_tty() == 0 || sys_ioctl(1, TIOCGPTY, 0) == 1) && sys_cpu() >= 0) {
         for (char *p = cbuf; *p && *p != '\n'; ++p)
             append_char(top_out, &used, OUT_CAP, *p);
         append_char(top_out, &used, OUT_CAP, '\n');
@@ -470,6 +460,7 @@ static void do_top(void)
 
 #include "cli.h"
 #include "applet_help.h"
+#include "filters.h"
 
 static const char *basename(const char *s)
 {
@@ -671,10 +662,22 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
         else for (char **v = environ; *v; v++) { put(*v); put("\n"); }
         break;
     }
+    case APP_head: case APP_tail: case APP_grep: case APP_wc:
+        cmd_filter(app, argc, argv); break;
+    case APP_stty: cmd_stty(argc, argv); break;
     case APP_file: cmd_file(argc, argv); break;
     case APP_bt: cmd_bt(argc, arg); break;
     case APP_swapon: case APP_swapoff: cmd_swap(app, argc, argv); break;
     case APP_cat:
+        if (argc <= 2 && (argc == 1 || str_eq(arg, "-") ||
+            svc3(SYS_FDTYPE, 1, 0, 0) == FD_PIPE || sys_ioctl(1, TIOCGPTY, 0) == 1 ||
+            sys_ioctl(0, TIOCGPTY, 0) == 1)) {
+            int fd = argc == 1 || str_eq(arg, "-") ? 0 : sys_open(arg, O_RDONLY);
+            int rc = fd < 0 ? fd : stream_copy(fd);
+            if (fd > 0) sys_close(fd);
+            if (rc < 0) fail(rc);
+            break;
+        }
         if (argc == 2 && str_eq(arg, "/proc/kmsg")) {
             display(sys_klog("", cbuf, sizeof cbuf));
             break;
@@ -707,11 +710,20 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
         break;
     case APP_echo:
         for (int i = 1; i < argc; i++) { if (i > 1) put(" "); put(argv[i]); }
+        if (svc3(SYS_FDTYPE, 1, 0, 0) == FD_PIPE || sys_ioctl(0, TIOCGPTY, 0) == 1) put("\n");
         break;
     case APP_free: display(read_all("/proc/meminfo", cbuf, sizeof cbuf)); break;
     case APP_pkg: success = !pkg_cli(argc, argv, CLI_VERSION); break;
     case APP_get: case APP_gsm: case APP_net: case APP_ping:
-        cmd_network(app, argc, argv); break;
+        if (app == APP_ping && sys_ioctl(1, TIOCGPTY, 0) == 1) {
+            unsigned seq = 0;
+            do {
+                put("["); put_uint(++seq); put("] ");
+                cmd_network(app, argc, argv);
+                put("\n");
+            } while (success && !svc3(SYS_SLEEP_MS, 1000, 0, 0));
+        } else cmd_network(app, argc, argv);
+        break;
     case APP_jobs: display(sys_job(cbuf, sizeof cbuf)); break;
     case APP_light: if (argc == 2) cmd_light(arg); else fail(-EINVAL_); break;
     case APP_ls: cmd_ls(argc, argv); break;
@@ -726,7 +738,12 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
             else display((int)svc3(SYS_PROCS, (uint32_t)(uintptr_t)cbuf, sizeof cbuf, page + 1));
         }
         break;
-    case APP_ps: display(read_all("/proc/tasks", cbuf, sizeof cbuf)); break;
+    case APP_ps:
+        if (svc3(SYS_FDTYPE, 1, 0, 0) == FD_PIPE || sys_ioctl(1, TIOCGPTY, 0) == 1) {
+            display(sys_procs(cbuf, sizeof cbuf));
+            put("\n");
+        } else display(read_all("/proc/tasks", cbuf, sizeof cbuf));
+        break;
     case APP_pwd: display(sys_getcwd(cbuf, sizeof cbuf)); break;
     case APP_rm: cmd_simple(FSLOG_RM, 2, argc, arg); break;
     case APP_rmdir: cmd_simple(FSLOG_RMDIR, 3, argc, arg); break;
@@ -740,7 +757,14 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
         if (rc < 0) fail(rc); else put("OK");
         break;
     }
-    case APP_top: do_top(); break;
+    case APP_top:
+        if (sys_ioctl(1, TIOCGPTY, 0) == 1 && argc == 1) {
+            do {
+                put("\033[H\033[2J");
+                do_top();
+            } while (success && !svc3(SYS_SLEEP_MS, 1000, 0, 0));
+        } else do_top();
+        break;
     case APP_touch: cmd_simple(FSLOG_TOUCH, 0, argc, arg); break;
     case APP_tty: {
         int tty = sys_tty();

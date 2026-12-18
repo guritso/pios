@@ -14,6 +14,11 @@ static const char *const names[] = {
 /* Keep individual lines within the 26-column hardware terminal. */
 static const char *const usage[APP_COUNT] = {
     [APP_bt] = "bt [status]\n  bt reconnect\n  bt pause\n  bt resume\nControl from tty1.",
+    [APP_grep] = "grep [-F] TEXT [FILE]\nMatch literal text.",
+    [APP_head] = "head [-n N] [FILE]\nPrint the first N lines.",
+    [APP_tail] = "tail [-n N] [FILE]\nPrint the last N lines.",
+    [APP_wc] = "wc [-l|-w|-c] [FILE]\nCount lines, words, bytes.",
+    [APP_stty] = "stty [size|raw|sane]\nSet echo, icanon or isig.\nUse - to disable a flag.",
     [APP_cat] = "cat FILE [OFFSET]\nRead from a byte offset.\n\n  cat /proc/version",
     [APP_clear] = "clear\nClear this terminal.",
     [APP_cp] = "cp SOURCE DEST\nCopy to a new file.\n\n  cp /tmp/a /sd/a",
