@@ -146,7 +146,8 @@ void refresh(void)
     }
     static int previous = -1;
     static int was_visible;
-    int visible = !*live && !reading && (uptime_ms - edited_at) % 1000 < 500;
+    int accepting = *live && tty_local_reading();
+    int visible = (!*live || accepting) && !reading && (uptime_ms - edited_at) % 1000 < 500;
     if (!dirty && previous == online && was_visible == visible)
         return;
     was_visible = visible;
@@ -180,7 +181,7 @@ void refresh(void)
         }
         line_at(left, 4 + (i + 1) * CELL_H, row, color);
     }
-    if (*live) {
+    if (*live && !accepting) {
         char status[COLS + 1];
         if (ctrl) strcpy(status, "Ctrl + 2: exit");
         else if (overlay && view_rows > ROWS)
@@ -195,7 +196,7 @@ void refresh(void)
         present();
         return;
     }
-    line_at(left, prompt, "$", 0x4fc0);
+    line_at(left, prompt, accepting ? ">" : "$", 0x4fc0);
     line_at(left + 2 * CELL_W, prompt, input + skip, 0x4fc0);
     if (visible) {
         // The right margin leaves two pixels even at the end of a full line.
@@ -574,7 +575,20 @@ void keyboard(void)
         if (*live) live_tick();
         return;
     }
+    int accepting = *live ? tty_local_reading() : 0;
+    if (accepting == 2 && event == EVENT_KEYDOWN && k != VITA_DIAL) {
+        int c = k == VITA_OK || k == '#' ? '\n' : k == '*' ? 127 :
+                k >= 0x100 && k < 0x180 ? k - 0x100 : k;
+        if (c > 0 && c < 128) tty_local_input("", c);
+        live_tick();
+        return;
+    }
     if (*live) {
+        if (accepting && event == EVENT_KEYDOWN && (k == 0x104 || (ctrl && k == '3'))) {
+            tty_local_input(input, 4);
+            clear_line();
+            return;
+        }
         if (event == EVENT_KEYDOWN && (k == 0x103 || (ctrl && ctrl_code(k) == 0x103))) {
             stop_live();
             return;
@@ -593,7 +607,7 @@ void keyboard(void)
             repeated_at = uptime_ms;
             scroll_overlay(held == VITA_UP);
         }
-        if (k != VITA_DIAL) event = EVENT_END;
+        if (!accepting && k != VITA_DIAL) event = EVENT_END;
         live_tick();
         if (held == VITA_UP || held == VITA_DOWN) return;
     }
@@ -633,7 +647,7 @@ void keyboard(void)
         return;
     }
     edited_at = uptime_ms;
-    if (*live)
+    if (*live && !accepting)
         return;
     if (ctrl) {
         apply_ctrl(ctrl_code(k));
@@ -681,6 +695,11 @@ void keyboard(void)
             if (cursor)
                 erase_to_cursor(cursor - 1);
         } else if (k == '#' || k == VITA_OK) {
+            if (accepting) {
+                tty_local_input(input, '\n');
+                clear_line();
+                return;
+            }
             char reply[MSG];
             if (!used)
                 return;

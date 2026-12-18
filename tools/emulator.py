@@ -34,6 +34,7 @@ CTRL_CODES = {
     pg.K_a: 0x101,
     pg.K_HOME: 0x101,
     pg.K_c: 0x103,
+    pg.K_d: 0x104,
     pg.K_z: 0x11A,
     pg.K_e: 0x105,
     pg.K_END: 0x105,

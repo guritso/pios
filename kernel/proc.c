@@ -289,6 +289,7 @@ struct tab {
     int tty;
     struct ttybuf buf;
 };
+static struct pty keypad;
 static struct ttybuf builtin_ttys[TTY_FIRST_TAB];
 static struct tab *tabs;
 
@@ -368,10 +369,12 @@ void proc_init(void)
     }
     while (tabs) {
         struct tab *next = tabs->next;
+        free(tabs->buf.pty);
         free(tabs);
         tabs = next;
     }
     memset(builtin_ttys, 0, sizeof builtin_ttys);
+    pty_init(&keypad, 0, (struct winsize){10,26,0,0});
     next_pid = 1;
     net_drop(0);
     dispatch_after = 0;
@@ -1666,8 +1669,10 @@ static int terminal_ioctl(unsigned fd, unsigned op, uint32_t va)
 {
     if (fd >= MAX_FDS || !current->fds[fd].type) return -EBADF_;
     struct ttybuf *t = find_tty(current->tty);
-    if (!t || current->fds[fd].type != FD_CONSOLE || !t->pty) return -25; /* ENOTTY */
-    struct pty *p = t->pty;
+    if (!t || current->fds[fd].type != FD_CONSOLE) return -25;
+    if (op == TIOCGPTY && !t->pty) return 0;
+    struct pty *p = current->tty == TTY_LOCAL ? &keypad : t->pty;
+    if (!p) return -25; /* ENOTTY */
     struct termios attr;
     struct winsize size;
     switch (op) {
@@ -1838,6 +1843,10 @@ static void handle_syscall(struct trapframe *tf)
         if (rc == -EAGAIN_) {
             block_current();
             struct ttybuf *t = find_tty(current->tty);
+            if (current->is_shell && current->tty == TTY_LOCAL) {
+                struct proc *child = proc_by_pid(current->waiting_pid);
+                if (child && !child->background) keypad.foreground = child->pgid;
+            }
             if (current->is_shell && t && t->pty) {
                 struct proc *child = proc_by_pid(current->waiting_pid);
                 if (child && !child->background) t->pty->foreground = child->pgid;
@@ -2309,6 +2318,31 @@ void tty_console_input(int tty, const char *line)
     proc_wake_blocked();
 }
 
+/* The handset edits multi-tap input before submitting canonical lines. */
+int tty_local_reading(void)
+{
+    for (struct proc *p = procs; p; p = p->next) {
+        if (p->tty != TTY_LOCAL || p->background || !p->blocked ||
+            p->state == PROC_STOPPED || p->tf->r[7] != SYS_READ) continue;
+        unsigned fd = p->tf->r[0];
+        if (fd < MAX_FDS && p->fds[fd].type == FD_CONSOLE)
+            return (keypad.attr.c_lflag & ICANON) ? 1 : 2;
+    }
+    return 0;
+}
+
+void tty_local_input(const char *text, unsigned char end)
+{
+    unsigned flags = keypad.attr.c_lflag;
+    keypad.attr.c_lflag &= ~ECHO; /* already displayed by the keypad editor */
+    int sig;
+    while (*text) pty_receive(&keypad, *text++, &sig);
+    pty_receive(&keypad, end, &sig);
+    keypad.attr.c_lflag = flags;
+    if (sig) signal_group(TTY_LOCAL, keypad.foreground, sig);
+    proc_wake_blocked();
+}
+
 int tty_console_read(int tty, void *buf, uint32_t len)
 {
     struct ttybuf *t = find_tty(tty);
@@ -2318,6 +2352,8 @@ int tty_console_read(int tty, void *buf, uint32_t len)
         if (current->state == PROC_STOPPED) current->blocked = 1;
         return -EINTR_;
     }
+    if (tty == TTY_LOCAL && current && current->tf->r[7] == SYS_READ)
+        return pty_slave_read(&keypad, buf, len);
     if (t->pty) {
         if (current && current->is_shell) t->pty->foreground = current->pgid;
         return pty_slave_read(t->pty, buf, len);

@@ -305,6 +305,8 @@ int tty_session_open(void);
 int tty_session_lookup(unsigned id);
 void tty_session_close(int tty);
 void tty_sessions_reset(void);
+int tty_local_reading(void);
+void tty_local_input(const char *text, unsigned char end);
 void tty_master(int tty, const char *command, char *reply);
 void tty_drain(int tty, char *out, int hex);
 void tty_foreground(int tty, const char *ticket, int interrupt, char *reply);
