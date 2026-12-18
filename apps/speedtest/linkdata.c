@@ -1,8 +1,12 @@
 /* Optional manual verification of the 24 KiB calibration pattern. */
-#include "user.h"
+#include "cli.h"
+#include "pios/bin.h"
+PIOS_PACKAGE_VERSION(CLI_VERSION);
 
-__attribute__((noreturn)) void _start(void)
+__attribute__((noreturn)) void _start(int argc, char **argv)
 {
+    if (argc == 2 && cli_info("linkdata", argv[1], "linkdata\nCheck calibration bytes.", 1))
+        sys_exit(0);
     unsigned char buf[256];
     int fd = sys_open("/bin/linkdata", O_RDONLY);
     int ok = fd >= 0 && sys_lseek(fd, 8192, SEEK_SET_) == 8192;

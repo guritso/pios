@@ -1,5 +1,5 @@
 /* PiOS command lexer, foreground launcher, and directory state. */
-#include "user.h"
+#include "cli.h"
 
 static char line[LINE_CAP];
 static char path_env[PROC_PATH] = "/bin";
@@ -115,6 +115,17 @@ static void run_line(char *text)
     char *argv[PROC_ARGC + 1];
     int argc = split(text, argv);
     if (argc <= 0) { put_err(argc); return; }
+    if (argc == 2) {
+        static const struct { const char *name, *usage; } builtins[] = {
+            {"cd", "cd DIR\nChange directory.\n\n  cd /sd"},
+            {"exit", "exit\nEnd this shell."},
+            {"help", "help [OFFSET]\nList commands.\n\n  cat --help"},
+            {"run", "run APP [ARG ...]\nReport exit status.\n\n  run uname"},
+        };
+        for (unsigned i = 0; i < sizeof builtins / sizeof *builtins; ++i)
+            if (str_eq(argv[0], builtins[i].name) &&
+                cli_info(argv[0], argv[1], builtins[i].usage, 1)) return;
+    }
     if (str_eq(argv[0], "exit") && argc == 1) sys_exit(0);
     if (str_eq(argv[0], "help")) {
         help(argc, argv);
@@ -149,8 +160,10 @@ static void run_line(char *text)
     }
 }
 
-__attribute__((noreturn)) void _start(void)
+__attribute__((noreturn)) void _start(int argc, char **argv)
 {
+    if (argc == 2 && cli_info("sh", argv[1], "sh\nRead commands from stdin.\nType help for commands.", 1))
+        sys_exit(0);
     for (;;) {
         unsigned used = 0;
         for (;;) {

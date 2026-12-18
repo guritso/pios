@@ -73,6 +73,8 @@ enum {
     SYS_SWAP = 39,
     SYS_RAM = 40,
     SYS_TMP_SD = 41,
+    SYS_FSTAB = 42,
+    SYS_PKG = 43,
 };
 
 enum { SWAP_OP_STATUS = 0, SWAP_OP_OFF = 2, SWAP_OP_RAM, SWAP_OP_SD, SWAP_OP_SHOW };

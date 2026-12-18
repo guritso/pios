@@ -60,10 +60,14 @@ def check(pool):
         raise TimeoutError(command)
 
     assert run("pkg install speedtest") == "installed /bin/speedtest"
+    assert run("speedtest --version") == "speedtest 1.0.0"
+    assert "Usage" in run("speedtest -h")
     assert "12 replies" in run("speedtest catalog")
     assert "12 replies, 960 B" in run("speedtest echo")
     for _ in range(2):
         assert "Download 100%" in run("speedtest")
+        assert run("linkdata -V") == "linkdata 1.0.0"
+        assert "Usage" in run("linkdata --help")
         assert "Pattern OK" in run("linkdata")
     print("ARM download, update, calibration data, catalog and echo OK")
 

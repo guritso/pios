@@ -5,6 +5,7 @@
 #include "pios/bin.h"
 #include "pios/storage.h"
 #ifndef __arm__
+#include "applet_help.h"
 /* Portable simulator only. All commands on ARM enter /bin/sh in user mode. */
 __attribute__((noinline, used)) void shell(enum terminal tty, const char *input, char *out)
 {
@@ -19,6 +20,22 @@ __attribute__((noinline, used)) void shell(enum terminal tty, const char *input,
     if (*arg)
         *arg++ = 0;
 #define IS(x) (!strcmp(cmd, x))
+    int short_help = !IS("ls") && !IS("df");
+    int info = !strcmp(arg, "--help") || (short_help && !strcmp(arg, "-h"));
+    int version = !strcmp(arg, "--version") || !strcmp(arg, "-V");
+    if (info || version) {
+        const char *doc = IS("help") ? "help [OFFSET]\nList commands." :
+                          IS("cd") ? "cd DIR\nChange directory." :
+                          IS("pkg") ? "pkg list\n  pkg install NAME\n  pkg update NAME\n  pkg query [NAME]\n  pkg remove NAME" : NULL;
+        for (unsigned i = 0; !doc && i < APP_COUNT; ++i)
+            if (IS(names[i])) doc = usage[i];
+        if (doc) {
+            if (version) snprintf(out, MSG, "%s 1.0.0", cmd);
+            else snprintf(out, MSG, "Usage\n  %s\n\n  %s--help\n  -V, --version",
+                          doc, short_help ? "-h, " : "");
+            return;
+        }
+    }
     if (IS("help")) {
         unsigned pos = 0;
         out[0] = 0;
@@ -54,12 +71,17 @@ __attribute__((noinline, used)) void shell(enum terminal tty, const char *input,
         char *name = strchr(arg, ' ');
         if (name) *name++ = 0; else name = arg + strlen(arg);
         unsigned op;
-        if (!strcmp(arg, "list")) op = NET_OP_PKG_LIST;
+        if (!strcmp(arg, "query") || !strcmp(arg, "-Q") || !strcmp(arg, "remove") || !strcmp(arg, "-R")) {
+            int rc = bin_manage(!strcmp(arg, "remove") || !strcmp(arg, "-R"), name, out);
+            if (rc) strcpy(out, errno_text(rc));
+            return;
+        }
+        if (!strcmp(arg, "list") || !strcmp(arg, "-Sl")) op = NET_OP_PKG_LIST;
         else if (!strcmp(arg, "install")) op = NET_OP_PKG_INSTALL;
         else if (!strcmp(arg, "update")) op = NET_OP_PKG_UPDATE;
         else if (!strcmp(arg, "status")) op = NET_OP_RESULT;
         else if (!strcmp(arg, "cancel")) op = NET_OP_CANCEL;
-        else { strcpy(out, "pkg list|install NAME|update NAME|status ID|cancel ID"); return; }
+        else { strcpy(out, "Use pkg --help"); return; }
         int rc = net_call((int)tty + 1, tty == TTY_LOCAL, op, name, out);
         if (rc) strcpy(out, errno_text(rc));
     }

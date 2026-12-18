@@ -1,4 +1,6 @@
-#include "user.h"
+#include "cli.h"
+#include "pios/bin.h"
+PIOS_PACKAGE_VERSION(CLI_VERSION);
 
 enum { BATCH = 3, ROUNDS = 4, PAYLOAD = 80 };
 
@@ -106,6 +108,8 @@ static int download(void)
 
 __attribute__((noreturn)) void _start(int argc, char **argv)
 {
+    if (argc == 2 && cli_info("speedtest", argv[1], "speedtest [download]\n  speedtest catalog\n  speedtest echo\nMeasure bridge transfers.", 1))
+        sys_exit(0);
     int rc;
     if (argc == 1 || (argc == 2 && str_eq(argv[1], "download")))
         rc = download();

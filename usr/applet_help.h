@@ -1,0 +1,55 @@
+#pragma once
+enum applet {
+#define APP(name) APP_##name,
+#include "pios/applets.def"
+#undef APP
+    APP_COUNT
+};
+static const char *const names[] = {
+#define APP(name) #name,
+#include "pios/applets.def"
+#undef APP
+};
+
+/* Keep individual lines within the 26-column hardware terminal. */
+static const char *const usage[APP_COUNT] = {
+    [APP_bt] = "bt [status]\n  bt reconnect\n  bt pause\n  bt resume\nControl from tty1.",
+    [APP_cat] = "cat FILE [OFFSET]\nRead from a byte offset.\n\n  cat /proc/version",
+    [APP_clear] = "clear\nClear this terminal.",
+    [APP_cp] = "cp SOURCE DEST\nCopy to a new file.\n\n  cp /tmp/a /sd/a",
+    [APP_cpu] = "cpu\nShow CPU measurements.",
+    [APP_df] = "df [-h]\nShow volume usage.\n  -h  readable sizes",
+    [APP_dmesg] = "dmesg [OFFSET]\nRead kernel messages.\n\n  dmesg 5",
+    [APP_echo] = "echo [TEXT ...]\nPrint arguments.\n\n  echo hello",
+    [APP_file] = "file [-b] [--] FILE\nIdentify file contents.\n  -b, --brief  type only\n\n  file /bin/sh",
+    [APP_free] = "free\nShow memory usage.",
+    [APP_get] = "get NAME\nFetch via the gateway.\n\n  get example",
+    [APP_gsm] = "gsm status\nQuery the Arch modem.",
+    [APP_jobs] = "jobs\nShow copy progress.",
+    [APP_light] = "light LEVEL\nSet display brightness.\n\n  light 45",
+    [APP_logs] = "logs [OFFSET]\nRead kernel messages.\n\n  logs 5",
+    [APP_ls] = "ls [DIR [OFFSET]]\nList directory entries.\n\n  ls /bin 10",
+    [APP_lsblk] = "lsblk\nList storage devices.",
+    [APP_mkdir] = "mkdir DIR\nCreate a directory.\n\n  mkdir /tmp/work",
+    [APP_mount] = "mount [PATH]\n  mount /tmp sd\n  mount -a\nList or mount volumes.\n  -a, --all  use fstab",
+    [APP_mv] = "mv SOURCE DEST\nMove to a new path.\n\n  mv a.txt b.txt",
+    [APP_net] = "net\nShow gateway status.",
+    [APP_ping] = "ping [HOST]\nTest the bridge or send\nICMP via Arch. Ctrl+C\nstops repeated probes.\n\n  ping 127.0.0.1",
+    [APP_procs] = "procs [PAGE]\nList user processes.",
+    [APP_ps] = "ps\nList kernel tasks.",
+    [APP_pwd] = "pwd\nPrint working directory.",
+    [APP_rm] = "rm FILE\nRemove one file.\n\n  rm /tmp/note",
+    [APP_rmdir] = "rmdir DIR\nRemove an empty folder.\n\n  rmdir /tmp/work",
+    [APP_shutdown] = "shutdown\nPower off the device.",
+    [APP_start] = "start TASK\nStart a kernel task.\n\n  start net",
+    [APP_stop] = "stop TASK\nStop a kernel task.\n\n  stop net",
+    [APP_swapoff] = "swapoff [-a]\nDisable active swap.",
+    [APP_swapon] = "swapon ram SIZE\n  swapon /sd/FILE SIZE\n  swapon --show\n  swapon status\n  -a, --all  use fstab\n\n  swapon /sd/swap 8M",
+    [APP_top] = "top\nMonitor CPU and memory.\nPress Ctrl+C to stop.",
+    [APP_touch] = "touch FILE\nCreate or update time.\n\n  touch /tmp/note",
+    [APP_tty] = "tty\nPrint terminal name.",
+    [APP_umount] = "umount PATH\nUnmount a volume.\n\n  umount /sd",
+    [APP_uname] = "uname\nPrint kernel version.",
+    [APP_uptime] = "uptime\nShow time since boot.",
+    [APP_write] = "write FILE TEXT ...\nReplace file contents.\n\n  write /tmp/note hello",
+};

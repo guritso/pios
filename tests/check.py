@@ -61,6 +61,19 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.cmd(wire_reply(ticket, data)), "OK")
         return ticket
 
+    def test_command_info(self):
+        commands = self.list_bin() + ["cd", "exit", "help", "run"]
+        self.assertIn("file", commands)
+        for name in commands:
+            with self.subTest(command=name):
+                self.assertEqual(self.cmd(name + " --version"), name + " 1.0.0")
+                usage = self.cmd(name + " --help")
+                self.assertTrue(usage.startswith("Usage"), usage)
+                self.assertIn("--version", usage)
+                self.assertLessEqual(max(map(len, usage.splitlines())), 26)
+                if name not in ("ls", "df"):
+                    self.assertEqual(self.cmd(name + " -h"), usage)
+
     def test_bridge_local_disconnect(self):
         from unittest.mock import Mock
 
@@ -1048,6 +1061,8 @@ class Tests(unittest.TestCase):
                     break
             self.assertEqual(self.result(ticket), "installed /bin/bench")
             self.assertIn("bench", self.list_bin())
+            self.assertEqual(self.cmd("bench -V"), "bench 1.0.0")
+            self.assertIn("Usage", self.cmd("bench --help"))
             result = self.cmd("run bench 4")
             self.assertIn("CPU bench: 4096 iterations", result)
             self.assertIn("checksum: 3497634869", result)
@@ -1080,7 +1095,7 @@ class Tests(unittest.TestCase):
 
     def test_pkg_self_update_and_progress(self):
         image = Path("build/pkg.elf").read_bytes()
-        self.assertEqual(self.cmd("pkg version"), "pkg 1 (built-in)")
+        self.assertEqual(self.cmd("pkg version"), "pkg 1.0.0")
         self.assertEqual(self.cmd("pkg install pkg"), "EEXIST")
         self.assertEqual(self.cmd("pkg update ls"), "EROFS")
         self.assertEqual(self.cmd("pkg update sh"), "EROFS")
@@ -1106,25 +1121,25 @@ class Tests(unittest.TestCase):
                 return ticket, frames
 
             ticket, frames = begin(catalog("pkg"))
-            self.assertEqual(self.local("pkg version"), "pkg 1 (built-in)")
+            self.assertEqual(self.local("pkg version"), "pkg 1.0.0")
             for frame in frames:
                 self.assertEqual(self.cmd(frame), "OK")
             self.assertEqual(self.result(ticket), "updated /bin/pkg")
-            self.assertEqual(self.cmd("pkg version"), "pkg 2 (package)")
+            self.assertEqual(self.cmd("pkg version"), "pkg 1.0.1")
             self.assertEqual(self.list_bin().count("pkg"), 1)
 
-            changed = image.replace(b"pkg 2 (package)", b"pkg 3 (package)")
+            changed = image.replace(b"1.0.1", b"1.0.2")
             self.assertNotEqual(changed, image)
             ticket, frames = begin(changed)
             self.assertEqual(self.cmd("@intr " + ticket), "done\nECANCELED")
             self.assertEqual(self.cmd(next(frames)), "ENOENT")
-            self.assertEqual(self.cmd("pkg version"), "pkg 2 (package)")
+            self.assertEqual(self.cmd("pkg version"), "pkg 1.0.1")
             ticket, frames = begin(changed)
             for frame in frames:
                 self.assertEqual(self.cmd(frame), "OK")
             self.assertEqual(self.result(ticket), "updated /bin/pkg")
-            self.assertEqual(self.cmd("pkg version"), "pkg 3 (package)")
-            self.assertEqual(Vita().command("pkg version"), "pkg 1 (built-in)")
+            self.assertEqual(self.cmd("pkg version"), "pkg 1.0.2")
+            self.assertEqual(Vita().command("pkg version"), "pkg 1.0.0")
 
     def test_pkg_keypad_progress(self):
         self.key(*"pkg update pkg", 13)
@@ -1141,7 +1156,7 @@ class Tests(unittest.TestCase):
         self.key(0x103)
         self.step(100)
         self.assertEqual(self.cmd(next(frames)), "ENOENT")
-        self.assertEqual(self.cmd("pkg version"), "pkg 1 (built-in)")
+        self.assertEqual(self.cmd("pkg version"), "pkg 1.0.0")
 
     def test_pkg_cancellation(self):
         image = Path("build/hello.elf").read_bytes()
@@ -1244,7 +1259,7 @@ class Tests(unittest.TestCase):
 
     def test_host(self):
         session = Session(os.urandom(32))
-        cmds = ["echo parity", "write x hello", "cat x", "shutdown"]
+        cmds = ["shutdown --help", "cat -V", "pkg -Q", "echo parity", "write x hello", "cat x", "shutdown"]
         data = bytearray(session.key)
         for c in cmds:
             msg = session.pack(c)

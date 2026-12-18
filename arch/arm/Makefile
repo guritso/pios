@@ -3,7 +3,7 @@ OBJDIR = arm
 vpath %.c ../init ../kernel ../mm ../usr ../drivers ../drivers/mmc ../drivers/mtd ../vendor/fatfs ../drivers/bluetooth ../net/bluetooth ../net ../fs ../crypto ../arch/arm
 vpath %.s ../arch/arm
 TWO_STAGE = 0
-APP_OBJS1 = $(addprefix arm/app/,main.o heap.o page.o proc.o swap.o mmu.o trap.o update.o bluetooth.o channel.o sched.o log.o shell.o time.o block.o bin.o vfs.o fd.o copy.o nv.o media.o sd_ro.o ff.o ffunicode.o remote.o queue.o package.o monocypher.o console.o)
+APP_OBJS1 = $(addprefix arm/app/,main.o heap.o page.o proc.o swap.o mmu.o trap.o update.o bluetooth.o channel.o sched.o log.o shell.o time.o block.o bin.o vfs.o fstab.o fd.o copy.o nv.o media.o sd_ro.o ff.o ffunicode.o remote.o queue.o package.o monocypher.o console.o)
 SH_ELF = arm/sh_user.elf
 APP_ELF = arm/applets.elf
 APP_OBJS1 += arm/app/sh_elf.o arm/app/apps_elf.o
@@ -18,10 +18,10 @@ USER_FLAGS = -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-s
     -Wl,-T,../arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-n -Wl,--strip-all
 USER_DEPS = ../arch/arm/Makefile ../usr/user.h ../usr/user_rt.c ../include/pios/proc.h ../arch/arm/user.ld
 
-$(SH_ELF): ../usr/shell_user.c $(USER_DEPS) | objdir
+$(SH_ELF): ../usr/shell_user.c ../usr/cli.h $(USER_DEPS) | objdir
 	$(CC) $(USER_FLAGS) $< ../usr/user_rt.c -o $@
 
-$(APP_ELF): ../usr/applets.c ../usr/pkg_cli.h ../include/pios/applets.def $(USER_DEPS) | objdir
+$(APP_ELF): ../usr/applets.c ../usr/pkg_cli.h ../usr/file_cli.h ../usr/applet_help.h ../usr/cli.h ../include/pios/applets.def $(USER_DEPS) | objdir
 	$(CC) $(USER_FLAGS) $< ../usr/user_rt.c -o $@
 
 arm/app/sh_elf.o: $(SH_ELF) ../tools/embed.py | objdir

@@ -1,7 +1,7 @@
 BIN ?= $(HOME)/VITA-IV/projetos/02-monitor-pc/bin
 FPHELPER ?= $(HOME)/.local/libexec/pi-os/fphelper
 PY = uv run --no-project --with unicorn --with pynacl python -B
-CORE = mm/heap.c mm/page.c kernel/sched.c kernel/log.c kernel/swap.c usr/shell.c fs/time.c fs/block.c fs/bin.c fs/vfs.c fs/copy.c drivers/mtd/nv.c tools/media.c vendor/fatfs/ff.c vendor/fatfs/ffunicode.c net/remote.c net/queue.c net/package.c crypto/monocypher.c
+CORE = mm/heap.c mm/page.c kernel/sched.c kernel/log.c kernel/swap.c usr/shell.c fs/time.c fs/block.c fs/bin.c fs/vfs.c fs/fstab.c fs/copy.c drivers/mtd/nv.c tools/media.c vendor/fatfs/ff.c vendor/fatfs/ffunicode.c net/remote.c net/queue.c net/package.c crypto/monocypher.c
 FLAGS = -I. -Iinclude -std=c11 -Wall -Wextra -Werror -O2
 .PHONY: all arm check check-proc boot verify clean
 all: arm build/pios
@@ -15,7 +15,7 @@ arm: build/pack_reloc
 	llvm-size build/arm/pios.elf
 build/arm/sh_elf.c build/arm/apps_elf.c: | arm
 	@test -s $@
-build/pios: build/arm/sh_elf.c build/arm/apps_elf.c include/pios/applets.def $(CORE) tools/sim.c include/pios.h include/pios/bin.h include/pios/net.h include/pios/pkg.h include/pios/storage.h include/pios/layout.h include/pios/proc.h vendor/fatfs/ffconf.h | build
+build/pios: build/arm/sh_elf.c build/arm/apps_elf.c usr/applet_help.h include/pios/applets.def $(CORE) tools/sim.c include/pios.h include/pios/bin.h include/pios/net.h include/pios/pkg.h include/pios/storage.h include/pios/layout.h include/pios/proc.h vendor/fatfs/ffconf.h | build
 	clang $(FLAGS) $(CORE) build/arm/sh_elf.c build/arm/apps_elf.c tools/sim.c -o $@
 verify:
 	cd backup && sha256sum -c SHA256SUMS
@@ -23,6 +23,8 @@ check: all verify build/hello.elf build/bench.elf build/pkg.elf
 	clang $(FLAGS) -Ivendor/fpdoom/fpdoom tests/channel.c -o build/test-channel
 	build/test-channel
 	$(PY) tests/check.py
+	$(PY) tests/pkg_cli.py
+	$(PY) tests/file_cli.py
 	$(PY) tests/remote_top.py
 	$(PY) tests/console_reconnect.py
 	$(PY) tests/terminal_sessions.py
@@ -37,11 +39,11 @@ clean:
 	rm -rf build
 
 .PHONY: app-catalog
-build/hello.elf: usr/app_hello.c include/pios/proc.h arch/arm/user.ld | build
+build/hello.elf: usr/app_hello.c usr/user.h include/pios/proc.h include/pios/bin.h usr/cli.h arch/arm/user.ld | build
 	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Iinclude -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-z,max-page-size=4096 -Wl,--strip-all $< -o $@
-build/bench.elf: usr/app_bench.c usr/user_rt.c usr/user.h include/pios/proc.h arch/arm/user.ld | build
+build/bench.elf: usr/app_bench.c usr/user_rt.c usr/user.h include/pios/proc.h include/pios/bin.h usr/cli.h arch/arm/user.ld | build
 	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-z,max-page-size=4096 -Wl,--strip-all usr/app_bench.c usr/user_rt.c -o $@
-build/pkg.elf: usr/app_pkg.c usr/pkg_cli.h usr/user_rt.c usr/user.h include/pios/proc.h arch/arm/user.ld | build
+build/pkg.elf: usr/app_pkg.c usr/pkg_cli.h usr/user_rt.c usr/user.h include/pios/proc.h include/pios/bin.h usr/cli.h arch/arm/user.ld | build
 	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-z,max-page-size=4096 -Wl,--strip-all usr/app_pkg.c usr/user_rt.c -o $@
 app-catalog: build/hello.elf build/bench.elf build/pkg.elf
 	python3 tools/packages.py --out build/catalog hello=build/hello.elf bench=build/bench.elf pkg=build/pkg.elf
@@ -76,6 +78,7 @@ check-storage: arm verify
 	sh tests/mmc/run.sh
 	sh tests/mtd/check.sh
 	sh tests/swap_store.sh
+	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/fstab.py
 	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/disks.py
 
 .PHONY: logs

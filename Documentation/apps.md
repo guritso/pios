@@ -56,26 +56,29 @@ from the launcher.
 
 ## Install and test on Arch
 
+See [package operations](pkg.md) for query, removal, manager rollback,
+version metadata and compatibility aliases.
+
 From the PiOS checkout, run `make app-catalog` and `make emulator`. Then,
 in either PiOS terminal:
 
 ```text
-pkg list
-pkg install hello
+pkg -Sl
+pkg -S hello
+pkg -Q hello
 hello
 ```
 
-Install waits for verification and prints `installed /bin/hello`. It does not
-start the app. `hello` prints `Hello from /bin/hello!`. After rebuilding and
-republishing locally, use `pkg update NAME`. Install refuses to replace a
-name; update requires it to be installed. System utilities and reserved shell names cannot be replaced, except for
-`pkg update pkg`. On a compatible PiOS build, this downloads the separate
+`pkg -S` installs or replaces a package after verification. A new install
+prints `installed /bin/hello`. Run `hello` to print `Hello from /bin/hello!`.
+Use `pkg install NAME` to require a new name and `pkg update NAME` to
+require an existing package. Only the manager can override a built-in
+command. Run `pkg -S pkg` to update it. On a compatible PiOS build, this downloads the separate
 `build/pkg.elf`, replacing only `/bin/pkg` for future invocations. It does
 not use an app slot. `pkg version` identifies the active version. An
 invalid, interrupted, or canceled download leaves the current version
 active. A reboot restores the built-in manager. The compatible kernel and
-bridge must be loaded once before using self-update. List displays the first eight hex digits of
-each digest; verification uses all 32 bytes.
+bridge must be loaded once before using self-update. Verification uses all 32 bytes of each digest.
 
 Each invocation of `python3 tools/packages.py --out build/catalog
 hello=build/hello.elf` specifies the entire catalog. Set `PIOS_APP_CATALOG`

@@ -135,11 +135,38 @@ FIFO and expire after 30 seconds. Late or duplicate replies cannot complete a
 different request; process exit clears its tickets. Update the ARM image and
 host tools together so the authenticated foreground controls match.
 
+### Command help and storage
+
+Use `COMMAND --help` and `COMMAND --version` in either ARM terminal.
+Short forms are `-h` and `-V`. Use `ls --help` and `df --help` because
+`ls` accepts a path and `df -h` prints human-readable sizes.
+
+- [file](Documentation/file.md) identifies a directory or samples file
+  contents. Try `file /bin/sh` or `file -b /proc/version`.
+- [fstab](Documentation/fstab.md) maps `/etc/fstab` to `/sd/etc/fstab`.
+  Use `mount -a` for the temporary filesystem and `swapon -a` for swap.
+  Boot reads the table automatically. Check the result with `swapon --show`.
+  Programs and swapped memory do not resume across boots.
+
 ### Applications
 
 `ls /bin` lists the bundled shell, real system applets, and installed packages.
-To try the volatile catalog, run `make app-catalog` on Arch, then
-`pkg install hello` and `hello` in PiOS.
+Run `make app-catalog` on Arch. Then try these commands in PiOS.
+
+```sh
+pkg -h
+pkg -Sl
+pkg -S hello
+pkg -Q
+hello --version
+pkg -R hello
+```
+
+[Package operations and versions](Documentation/pkg.md) covers the four
+session-local package slots, the separate manager update and the 128 KiB
+limit per package. The catalog shows digest prefixes. Query installed
+versions with `pkg -Q`.
+
 [Application inventory and package guide](Documentation/apps.md).
 
 For authenticated Arch-to-VITA throughput without filesystem writes, run

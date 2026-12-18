@@ -184,6 +184,26 @@ class Disks(unittest.TestCase):
         self.assertEqual(self.cmd("cat /sd/PIOS-TMP/T0000000/work/log"), "old")
         self.ok("umount /tmp", "umount /sd")
 
+    def test_pkg_sd_remove_with_reader(self):
+        from packages import packet_stream
+
+        self.format_image(16)
+        self.boot(auto_tmp=True)
+        ticket = self.cmd("pkg -S hello").split()[1]
+        self.assertEqual(self.cmd("@pkgpoll"), f"{ticket} pkg:install:hello")
+        for frame in packet_stream(ticket, Path("build/hello.elf").read_bytes()):
+            self.assertEqual(self.cmd(frame), "OK")
+        self.assertEqual(self.cmd("@wait " + ticket), "done\ninstalled /bin/hello")
+        self.assertEqual(self.cmd("pkg -Q hello"), "hello 1.0.0")
+        reader = self.hold_tmp("/bin/hello")
+        self.assertEqual(self.cmd("pkg -R hello"), "removed hello")
+        self.assertEqual(self.cmd("run /bin/hello"), "ENOENT")
+        self.assertIn("P0000001", self.cmd("ls /tmp"))
+        self.assertEqual(self.cmd("umount /tmp"), "EBUSY")
+        self.release_tmp(reader)
+        self.assertNotIn("P0000001", self.cmd("ls /tmp"))
+        self.ok("umount /tmp", "umount /sd")
+
     def test_pkg_sd_generations_and_session_detach(self):
         from packages import packet_stream
 
@@ -230,7 +250,7 @@ class Disks(unittest.TestCase):
         self.assertEqual(self.cmd("run /bin/hello"), "EIO")
         self.ok("umount /tmp", "mount /tmp sd")
         self.assertEqual(self.cmd("run /bin/hello"), "ENOENT")
-        self.assertEqual(self.cmd("pkg version"), "pkg 1 (built-in)")
+        self.assertEqual(self.cmd("pkg version"), "pkg 1.0.0")
         self.boot(auto_tmp=True)
         self.assertEqual(self.cmd("run /bin/hello"), "ENOENT")
 

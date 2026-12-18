@@ -1610,6 +1610,19 @@ static void handle_syscall(struct trapframe *tf)
         tf->r[0] = (uint32_t)rc;
         break;
     }
+    case SYS_FSTAB:
+        tf->r[0] = tf->r[0] <= 1 ? (uint32_t)fstab_apply((int)tf->r[0]) : (uint32_t)-EINVAL_;
+        break;
+    case SYS_PKG: {
+        char name[BIN_NAME + 1], out[MSG];
+        int rc = copy_string_from_user(current, tf->r[1], name, sizeof name);
+        if (!rc && tf->r[3] < MSG) rc = -ENOSPC_;
+        if (!rc && !user_range_ok(current, tf->r[2], MSG, 1)) rc = -EFAULT_;
+        if (!rc) rc = bin_manage(tf->r[0], name, out);
+        if (!rc) rc = copy_reply(current, out, tf->r[2], tf->r[3]);
+        tf->r[0] = (uint32_t)rc;
+        break;
+    }
     case SYS_TMP_SD:
         tf->r[0]=(uint32_t)tmp_mount_sd();
         break;
@@ -2108,6 +2121,12 @@ __attribute__((noinline, used)) void shell_service(int tty, const char *input, c
     t->out[0] = 0;
     tty_console_input(tty, input);
     proc_run_tty(tty);
+    /* An IRQ during shell input or spawn can end dispatch before there
+     * is a child to own a foreground ticket. Give the ready shell one
+     * more slice, keeping the bound for CPU-heavy applications. */
+    sh = find_shell(tty);
+    if (!t->job_live && sh && sh->state == PROC_READY)
+        proc_run_tty(tty);
     if (t->job_live) {
         strcpy(reply, TTY_JOB_PREFIX);
         strcat(reply, t->job);

@@ -120,7 +120,7 @@ static void cmd_ls(int argc, char **argv)
         return;
     }
     if (str_eq(abuf, "/")) {
-        put("/tmp /sd /internal /stock /proc /bin");
+        put("/tmp /sd /internal /stock /proc /bin /etc");
         return;
     }
     if (str_eq(abuf, "/proc")) {
@@ -324,6 +324,12 @@ static void cmd_mount(int argc, const char *first, const char *second)
             put(cbuf);
         return;
     }
+    if (argc == 2 && (str_eq(first, "-a") || str_eq(first, "--all"))) {
+        int rc = (int)svc3(SYS_FSTAB, 0, 0, 0);
+        sys_fslog(FSLOG_MOUNT, rc);
+        if (rc < 0) fail(rc); else put("OK");
+        return;
+    }
     if (argc == 3 && str_eq(first,"/tmp") && str_eq(second,"sd")) {
         int rc=(int)svc3(SYS_TMP_SD,0,0,0);
         sys_fslog(FSLOG_MOUNT,rc);
@@ -451,17 +457,8 @@ static void do_top(void)
 }
 
 
-enum applet {
-#define APP(name) APP_##name,
-#include "pios/applets.def"
-#undef APP
-    APP_COUNT
-};
-static const char *const names[] = {
-#define APP(name) #name,
-#include "pios/applets.def"
-#undef APP
-};
+#include "cli.h"
+#include "applet_help.h"
 
 static const char *basename(const char *s)
 {
@@ -575,8 +572,9 @@ static void cmd_swap(enum applet app, int argc, char **argv)
         display((int)svc3(SYS_SWAP, op, (uint32_t)(uintptr_t)cbuf, sizeof cbuf));
         return;
     }
-    if (argc == 1 || (argc == 2 && str_eq(arg, "--help"))) {
-        put("swapon ram SIZE | swapon /sd/FILE SIZE | swapon --show");
+    if (argc == 2 && (str_eq(arg, "-a") || str_eq(arg, "--all"))) {
+        rc = (int)svc3(SYS_FSTAB, 1, 0, 0);
+        if (rc < 0) fail(rc); else put("OK");
         return;
     }
     unsigned kib;
@@ -596,10 +594,16 @@ static void cmd_swap(enum applet app, int argc, char **argv)
     else put("Swap SD enabled");
 }
 
+#include "file_cli.h"
+
 static void dispatch(enum applet app, int argc, char **argv)
 {
     const char *arg = argc > 1 ? argv[1] : "";
+    if (app != APP_pkg && (argc == 2 || (app == APP_swapon && argc == 1)) &&
+        cli_info(names[app], argc == 1 ? "--help" : arg, usage[app],
+                 app != APP_ls && app != APP_df)) return;
     switch (app) {
+    case APP_file: cmd_file(argc, argv); break;
     case APP_bt: cmd_bt(argc, arg); break;
     case APP_swapon: case APP_swapoff: cmd_swap(app, argc, argv); break;
     case APP_cat:
@@ -625,7 +629,7 @@ static void dispatch(enum applet app, int argc, char **argv)
         for (int i = 1; i < argc; i++) { if (i > 1) put(" "); put(argv[i]); }
         break;
     case APP_free: display(read_all("/proc/meminfo", cbuf, sizeof cbuf)); break;
-    case APP_pkg: success = !pkg_cli(argc, argv, "pkg 1 (built-in)"); break;
+    case APP_pkg: success = !pkg_cli(argc, argv, CLI_VERSION); break;
     case APP_get: case APP_gsm: case APP_net: case APP_ping:
         cmd_network(app, argc, argv); break;
     case APP_jobs: display(sys_job(cbuf, sizeof cbuf)); break;

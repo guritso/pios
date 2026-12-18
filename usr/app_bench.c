@@ -1,5 +1,7 @@
 /* Standalone PiOS benchmark: fixed work, timed stress, or continuous stress. */
-#include "user.h"
+#include "cli.h"
+#include "pios/bin.h"
+PIOS_PACKAGE_VERSION(CLI_VERSION);
 
 enum { MAX_KI = 16384, DEFAULT_SECONDS = 5, MAX_SECONDS = 5,
        STRESS_BATCH = 1u << 18, EMU_BATCH = 1u << 18, STRESS_MAX = 1u << 27 };
@@ -68,6 +70,8 @@ static uint32_t mix(uint32_t x, unsigned begin, unsigned end)
 
 __attribute__((noreturn)) void _start(int argc, char **argv)
 {
+    if (argc == 2 && cli_info("bench", argv[1], "bench [KI]\n  bench stress [SECONDS]\n  bench stress forever\nKI ranges from 1 to 16384.\nUse 1 to 5 seconds.", 1))
+        sys_exit(0);
     unsigned seconds = DEFAULT_SECONDS, ki = 0;
     int stress = argc == 1 || (argc >= 2 && str_eq(argv[1], "stress"));
     int forever = stress && argc == 3 && str_eq(argv[2], "forever");
