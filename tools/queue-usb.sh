@@ -9,5 +9,9 @@ mkdir -p "$dir"
 pending=$(mktemp "$dir/.queued.XXXXXXXX")
 trap 'rm -f "$pending"' EXIT
 cp -- "$input" "$pending"
+if [ "${2:-}" = "--direct" ]; then
+    digest=$(sha256sum "$pending")
+    touch "$dir/${digest%% *}.direct"
+fi
 mv -fT -- "$pending" "$dir/queued.bin"
 sha256sum "$dir/queued.bin"

@@ -61,3 +61,8 @@ checks /root, pings the gateway, sends Ctrl+C and fetches a chunked HTTP
 response. Use `PIOS_LIVE_TEST=1 make check-pan` to also fetch example.com.
 The radio transport, pairing, Android routing and physical performance
 require a device test. The virtual network does not exercise those layers.
+
+For the running USB watcher, use `make queue-pan` instead of manual boot.
+The loader checks a SHA-256-specific .direct marker before opening Bluetooth.
+Prepare the microSD before connecting the phone. Without etc/nap.mac the PAN
+boot cannot initialize the network.

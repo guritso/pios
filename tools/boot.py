@@ -5,7 +5,7 @@ from contextlib import ExitStack
 import fcntl
 import os
 import socket
-import shutil
+import hashlib
 import struct
 import subprocess
 import tempfile
@@ -113,6 +113,10 @@ def load(tools, folder, image, expected=None):
     raise SystemExit("Bluetooth could not be confirmed")
 
 
+def queued_direct(path, image):
+    return path.with_name(hashlib.sha256(image).hexdigest() + ".direct").is_file()
+
+
 def main():
     configure("bridge")
     parser = argparse.ArgumentParser()
@@ -123,6 +127,9 @@ def main():
     parser.add_argument("--connected", metavar="DEVICE_ID")
     parser.add_argument("--direct", action="store_true")
     args = parser.parse_args()
+    # Pin both the payload and its transport across atomic queue replacements.
+    payload = args.image.read_bytes()
+    args.direct = args.direct or queued_direct(args.image, payload)
     key = os.urandom(32)
     addr = "00:00:00:00:00:00"
     with ExitStack() as stack:
@@ -152,7 +159,7 @@ def main():
             # The watched queue is replaced atomically. Pin the selected file
             # for this entire attempt, independent of subsequent builds.
             image = Path(folder) / "pios.bin"
-            shutil.copyfile(args.image, image)
+            image.write_bytes(payload)
             load(args.bin.resolve(), folder, image, args.connected)
         LOGGER.info("USB boot confirmed")
         print("PiOS USB boot confirmed", flush=True)

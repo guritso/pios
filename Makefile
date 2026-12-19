@@ -137,3 +137,7 @@ check-pan: pan-deps build/pack_reloc
 	$(MAKE) -C build-pan-test $(PAN_ARM) PAN_TEST=1 all
 	$(CC) -Wall -Wextra tests/pan_gateway.c -o build-pan-test/gateway $$(pkg-config --cflags --libs slirp)
 	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_ssh.py
+
+.PHONY: queue-pan
+queue-pan: pan
+	sh tools/queue-usb.sh build-pan/pios.bin --direct
