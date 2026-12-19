@@ -1,0 +1,13 @@
+#pragma once
+#define ENABLE_CLASSIC
+#define HAVE_EMBEDDED_TIME_MS
+#define HAVE_MALLOC
+#define HCI_ACL_PAYLOAD_SIZE 1695
+#define MAX_NR_HCI_CONNECTIONS 1
+#define MAX_NR_L2CAP_CHANNELS 3
+#define MAX_NR_L2CAP_SERVICES 2
+#define MAX_NR_BNEP_CHANNELS 1
+#define MAX_NR_BNEP_SERVICES 1
+#define MAX_NR_BTSTACK_LINK_KEY_DB_MEMORY_ENTRIES 1
+#define NVM_NUM_LINK_KEYS 1
+void abort(void) __attribute__((noreturn));

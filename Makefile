@@ -116,3 +116,24 @@ install-vita: build/vita
 check-direct: arm build/vita
 	$(CC) -I. -std=gnu11 -O2 -Wall -Wextra -Werror tests/direct.c -o build/test-direct -lbluetooth -lsodium
 	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/direct.py
+
+.PHONY: pan-deps pan check-pan boot-pan
+pan-deps:
+	python3 tools/pan_deps.py
+
+PAN_ARM = -f ../arch/arm/Makefile PAN=1 SDK=$(CURDIR)/vendor/fpdoom SYSDIR=$(CURDIR)/vendor/fpdoom/fpdoom CHIP=1 CC="clang --target=arm-none-eabi -fuse-ld=lld" OBJCOPY=llvm-objcopy EXTRA_CFLAGS="-DAPP_MEM_RESERVE -idirafter $(CURDIR)/vendor/fpdoom/newlib"
+pan: pan-deps build/pack_reloc
+	install -D build/pack_reloc build-pan/pack_reloc
+	$(MAKE) -C build-pan $(PAN_ARM) all
+	python3 tools/check_ram.py build-pan/pios.bin build-pan/arm/pios.elf
+	llvm-size build-pan/arm/pios.elf
+	wc -c build-pan/pios.bin
+
+boot-pan: pan verify
+	uv run --no-project --python /usr/bin/python3 --with unicorn --with pynacl python -B tools/boot.py "$(FPHELPER)" --backup backup --bin "$(BIN)" --direct --image build-pan/pios.bin
+
+check-pan: pan-deps build/pack_reloc
+	install -D build/pack_reloc build-pan-test/pack_reloc
+	$(MAKE) -C build-pan-test $(PAN_ARM) PAN_TEST=1 all
+	$(CC) -Wall -Wextra tests/pan_gateway.c -o build-pan-test/gateway $$(pkg-config --cflags --libs slirp)
+	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_ssh.py

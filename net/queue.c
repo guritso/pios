@@ -1,3 +1,6 @@
+#ifdef PIOS_PAN
+#include "pan.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -127,6 +130,10 @@ void net_drop(int pid)
 }
 void net_info(char *out)
 {
+#ifdef PIOS_PAN
+    pan_info(out);
+    return;
+#endif
 #ifdef __arm__
     if (direct_login()) {
         snprintf(out, MSG, "BT terminal %s\nGateway offline\nauth rx %u tx %u",
@@ -192,6 +199,14 @@ static int name_for(unsigned op, const char *arg, char *name)
             arg = "status";
         if (!*arg || strlen(arg) >= 60)
             return -EINVAL_;
+#ifdef PIOS_PAN
+        if (op==NET_OP_GET) {
+            for (const char *q=arg;*q;q++) if (*q<33 || *q>126) return -EINVAL_;
+            strcpy(name,"get:");
+            strcat(name,arg);
+            return 0;
+        }
+#endif
         for (const char *q = arg; *q; ++q)
             if ((*q < 'a' || *q > 'z') && (*q < '0' || *q > '9'))
                 return -EINVAL_;
@@ -242,6 +257,9 @@ int net_call(int pid, int notify_local, unsigned op, const char *arg, char *out)
         return rc;
 #ifdef __arm__
     if (direct_login()) return -ENETDOWN_;
+#endif
+#ifdef PIOS_PAN
+    if (op!=NET_OP_PING && op!=NET_OP_GET) return -ENOSYS_;
 #endif
     if (!online || tasks[TASK_NET].paused)
         return -ENETDOWN_;

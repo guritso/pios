@@ -7,6 +7,24 @@ APP_OBJS1 = $(addprefix arm/app/,main.o heap.o page.o proc.o pty.o swap.o mmu.o 
 SH_ELF = arm/sh_user.elf
 APP_ELF = arm/applets.elf
 APP_OBJS1 += arm/app/sh_elf.o arm/app/apps_elf.o
+ifeq ($(PAN),1)
+include ../net/pan/sources.mk
+APP_CFLAGS += -DPIOS_PAN -I../net/pan
+vpath %.c ../net/pan
+ifeq ($(PAN_TEST),1)
+vpath %.c ../tests
+APP_OBJS1 += arm/app/pan_loop.o
+arm/app/pan_loop.o: APP_CFLAGS += $(PAN_FLAGS)
+endif
+APP_OBJS1 += arm/app/pan_abi.o $(PAN_OBJS) arm/app/pan.o arm/app/sshd.o arm/app/ip_requests.o
+arm/app/pan.o arm/app/sshd.o arm/app/ip_requests.o: APP_CFLAGS += $(PAN_FLAGS)
+PAN_OBJS = $(addprefix arm/pan/,$(addsuffix .o,$(PAN_FILES)))
+arm/pan/%.o: ../build-pan-src/%.c ../net/pan/user_settings.h ../net/pan/lwipopts.h ../net/pan/btstack_config.h
+	@mkdir -p $(@D)
+	$(call compile_cc,$(APP_CFLAGS) $(PAN_FLAGS))
+.PHONY: pan-objects
+pan-objects: $(PAN_OBJS)
+endif
 include $(SDK)/build_sc6531.make
 PACK_RELOC = ./pack_reloc
 LDSCRIPT = ../arch/arm/vita.ld
@@ -40,3 +58,8 @@ arm/app/fd.o: ../include/pios/display.h ../include/pios/proc.h
 
 arm/app/console.o arm/app/fd.o arm/app/events.o: ../include/pios/input.h
 $(filter-out arm/app/apps_elf.o arm/app/sh_elf.o,$(APP_OBJS1)): ../include/pios/proc.h
+
+ifeq ($(PAN_TEST),1)
+APP_CFLAGS += -DPAN_TEST
+LFLAGS += -Wl,-u,loop_start,-u,loop_io
+endif

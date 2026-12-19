@@ -1,3 +1,6 @@
+#ifdef PIOS_PAN
+#include "pan.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,6 +47,9 @@ static void provision(void)
             bt_test((struct bt_packet *)buf, status);
             output(status);
             if (!strcmp(status, "BT 17.47.4")) {
+#ifdef PIOS_PAN
+                ready=pan_start(buf+size-32);
+#else
                 if (!memcmp(buf + sizeof(struct bt_packet), (uint8_t[6]){0}, 6)) {
                     if (!remote_direct(buf + size - 32)) {
                         output("Check /etc/vita.key");
@@ -53,10 +59,13 @@ static void provision(void)
                 channel_start(buf + sizeof(struct bt_packet));
                 channel_probe();
                 ready = 1;
+#endif
             }
         }
     }
+#ifndef PIOS_PAN
 done:
+#endif
     crypto_wipe(buf, size);
     free(buf);
 }
@@ -69,8 +78,12 @@ __attribute__((noinline, used)) int remote_send(const uint8_t *data, unsigned n)
 __attribute__((noinline, used)) void radio(void)
 {
     if (ready) {
+#ifdef PIOS_PAN
+        pan_poll();
+#else
         channel_poll();
         online = channel_ready();
+#endif
     }
 }
 extern void board_off(void);

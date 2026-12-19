@@ -1,0 +1,9 @@
+IP_FILES = core/init core/def core/dns core/inet_chksum core/ip core/mem core/memp core/netif core/pbuf core/raw core/stats core/sys core/tcp core/tcp_in core/tcp_out core/timeouts core/udp core/ipv4/dhcp core/ipv4/etharp core/ipv4/icmp core/ipv4/ip4 core/ipv4/ip4_addr netif/ethernet
+PAN_FILES = $(addprefix lwip/src/,$(IP_FILES))
+PAN_FLAGS = -I../net/pan -I../build-pan-src/lwip/src/include
+PAN_FILES += $(addprefix wolfssl/wolfcrypt/src/,aes asn ecc hash hmac kdf memory random sha256 sp_c32 sp_int wc_port wc_encrypt wolfmath pwdbased coding sha512) $(addprefix wolfssh/src/,ssh internal io log port)
+PAN_FLAGS += -I../build-pan-src/wolfssl -I../build-pan-src/wolfssh -DWOLFSSL_USER_SETTINGS
+PAN_FILES += $(addprefix btstack/src/,btstack_linked_list btstack_memory btstack_memory_pool btstack_run_loop btstack_run_loop_base btstack_util btstack_tlv hci hci_cmd hci_dump hci_event hci_event_builder l2cap l2cap_signaling classic/bnep classic/btstack_link_key_db_memory) btstack/platform/embedded/btstack_run_loop_embedded btstack/platform/lwip/bnep_lwip
+PAN_FLAGS += -I../build-pan-src/btstack/src -I../build-pan-src/btstack/platform/embedded -I../build-pan-src/btstack/platform/lwip
+PAN_FILES += lwip/src/core/ipv4/acd btstack/src/ad_parser btstack/src/btstack_ring_buffer wolfssl/wolfcrypt/src/signature wolfssh/src/ossh
+PAN_FILES += lwip/src/apps/http/http_client

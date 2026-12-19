@@ -1,3 +1,6 @@
+#ifdef PIOS_PAN
+#include "pan.h"
+#endif
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1516,6 +1519,10 @@ static int bt_service(struct proc *p, unsigned op, uint32_t out_va, unsigned cap
     struct bt_menu_status s = channel_bt_status();
     if (op == BT_OP_STATUS) {
         char out[MSG];
+#ifdef PIOS_PAN
+        pan_info(out);
+        return copy_reply(p,out,out_va,cap);
+#endif
         if (channel_listener(out, sizeof out)) return copy_reply(p, out, out_va, cap);
         if (s.arch == BT_ARCH_UNAVAILABLE)
             strcpy(out, "BT unavailable");
@@ -2598,7 +2605,10 @@ static int spawn_shell(int tty)
         startup.env_used += sizeof "DISPLAY=:0";
         startup.envc++;
     }
-    int login = tty >= TTY_FIRST_TAB && direct_login();
+    int login = tty >= TTY_FIRST_TAB;
+#ifndef PIOS_PAN
+    login = login && direct_login();
+#endif
     if (login) {
         static const char env[] = "HOME=/root\0USER=root\0LOGNAME=root";
         memcpy(startup.env + startup.env_used, env, sizeof env);
