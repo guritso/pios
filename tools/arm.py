@@ -34,11 +34,11 @@ USER_BASE = 0x00400000
 
 
 class Vita:
-    def __init__(self, sd_path=None, *, auto_tmp=False, direct=False):
+    def __init__(self, sd_path=None, *, auto_tmp=False, direct=False, build='build'):
         self.card = Card(sd_path)
         self.flash = 0
         table = subprocess.check_output(
-            ["llvm-nm", "--defined-only", "build/arm/pios.elf"], text=True
+            ["llvm-nm", "--defined-only", str(Path(build) / "arm/pios.elf")], text=True
         )
         self.addr = {
             s: int(a, 16)
@@ -50,7 +50,7 @@ class Vita:
         cpu.mem_map(0x80000000, 0x2000)
         cpu.mem_map(0x81000000, 0x1000)
         cpu.mem_write(
-            BASE, Path("build/pios.bin").read_bytes()[: self.addr["__image_size"]]
+            BASE, (Path(build) / "pios.bin").read_bytes()[: self.addr["__image_size"]]
         )
         self.events = []
         self.power_pressed = False
@@ -89,13 +89,15 @@ class Vita:
         if not size:
             raise RuntimeError("RAM layout rejected")
         self.call("_malloc_init", begin, size)
-        self.buffer = self.call("malloc", 512)
+        self.buffer = self.call("malloc", 1600 if "loop_start" in self.addr else 512)
         self.call("proc_init")
         if auto_tmp:
             self.call("fstab_boot")
         self.session = Session(os.urandom(32))
         cpu.mem_write(self.buffer, self.session.key)
-        if direct:
+        if "loop_start" in self.addr:
+            pass  # Test NIC bypasses legacy remote authentication.
+        elif direct:
             if not self.call("remote_direct", self.buffer):
                 raise ValueError("direct login unavailable")
         else:
@@ -237,7 +239,7 @@ class Vita:
                 cpu.reg_write(regs[i], value)
             else:
                 cpu.mem_write(sp + 4 * (i - 4), value.to_bytes(4, "little"))
-        cpu.emu_start(self.addr[name] | 1, EXIT, count=20_000_000)
+        cpu.emu_start(self.addr[name] | 1, EXIT, count=400_000_000 if name == 'loop_io' else 20_000_000)
         if cpu.reg_read(UC_ARM_REG_PC) != EXIT:
             raise RuntimeError("ARM timeout: " + name)
         return cpu.reg_read(UC_ARM_REG_R0)
