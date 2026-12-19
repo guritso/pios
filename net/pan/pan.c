@@ -255,3 +255,48 @@ void abort(void)
     for (;;) {
     }
 }
+
+/* USB first boot. Never truncate existing card files. */
+static int ensure_dir(const char *path)
+{
+    FILINFO info;
+    FRESULT rc = f_stat(path, &info);
+    if (rc == FR_NO_FILE) return f_mkdir(path) == FR_OK;
+    return rc == FR_OK && (info.fattrib & AM_DIR);
+}
+
+static int ensure_file(const char *path, const uint8_t *data, unsigned size)
+{
+    FIL file;
+    FILINFO info;
+    FRESULT rc = f_stat(path, &info);
+    if (rc == FR_OK) {
+        uint8_t saved[121];
+        int match = pan_read(path, saved, size) == (int)size && !memcmp(saved, data, size);
+        crypto_wipe(saved, sizeof saved);
+        return match;
+    }
+    if (rc != FR_NO_FILE || f_open(&file, path, FA_CREATE_NEW | FA_WRITE)) return 0;
+    UINT n = 0;
+    int ok = f_write(&file, data, size, &n) == FR_OK && n == size;
+    if (f_close(&file) || !ok) {
+        f_unlink(path);
+        return 0;
+    }
+    return 1;
+}
+
+int pan_setup(const uint8_t *data)
+{
+    fs_init();
+    if (memcmp(data, "PAN1", 4) || sd_swap_health() ||
+        !ensure_dir("1:/etc") || !ensure_dir("1:/root") ||
+        !ensure_file("1:/etc/nap.mac", data + 4, 6) ||
+        !ensure_file("1:/etc/host.der", data + 58, 121) ||
+        !ensure_file("1:/etc/ssh.pwd", data + 10, 48)) {
+        klog("pan", "SD setup", "check card or existing credentials");
+        return 0;
+    }
+    klog("pan", "SD setup", "ready");
+    return 1;
+}

@@ -15,6 +15,13 @@ def credentials(password):
         "sha256", password.encode(), salt, 10000, dklen=32)}
 
 
+def setup_record(addr, password):
+    keys = credentials(password)
+    if len(addr) != 6 or not any(addr) or len(keys["host.der"]) != 121:
+        raise ValueError("Invalid PAN address or unexpected P-256 format")
+    return b"PAN1" + addr + keys["ssh.pwd"] + keys["host.der"]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mount", type=Path)

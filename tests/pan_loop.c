@@ -37,6 +37,7 @@ static err_t setup(struct netif *iface)
 ENTRY int loop_start(const uint8_t *seed)
 {
     pan_seed(seed);
+    if (!pan_setup(seed+32) || !pan_setup(seed+32)) return -3;
     lwip_init();
     if (!netif_add_noaddr(&nic, NULL, setup, ethernet_input))
         return -1;

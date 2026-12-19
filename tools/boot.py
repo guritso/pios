@@ -19,11 +19,11 @@ from bt_packet import board_config
 from diagnostics import LOGGER, configure
 
 
-def packet(args, address, key):
+def packet(args, address, key, setup=b""):
     rom, init, iram, psram = load_images(args)
     if len(address) != 6 or len(key) != 32:
         raise ValueError("adapter/key")
-    data = b"VBT1" + iram + psram + board_config(rom, init) + address[::-1] + key
+    data = b"VBT1" + iram + psram + board_config(rom, init) + address[::-1] + key + setup
     return struct.pack("<4sII", b"VIV1", len(data), zlib.crc32(data)) + data
 
 
@@ -130,6 +130,12 @@ def main():
     # Pin both the payload and its transport across atomic queue replacements.
     payload = args.image.read_bytes()
     args.direct = args.direct or queued_direct(args.image, payload)
+    setup = b""
+    pending = args.image.with_name(hashlib.sha256(payload).hexdigest() + ".pan")
+    if args.direct and pending.is_file():
+        setup = pending.read_bytes()
+        if len(setup) != 179 or not setup.startswith(b"PAN1"):
+            raise SystemExit("Invalid PAN setup record")
     key = os.urandom(32)
     addr = "00:00:00:00:00:00"
     with ExitStack() as stack:
@@ -154,13 +160,15 @@ def main():
             if devices() and not args.connected:
                 raise SystemExit("Disconnect the VITA before starting the boot loader")
             (Path(folder) / "live.bin").write_bytes(
-                packet(args, bytes.fromhex(addr.replace(":", "")), key)
+                packet(args, bytes.fromhex(addr.replace(":", "")), key, setup)
             )
             # The watched queue is replaced atomically. Pin the selected file
             # for this entire attempt, independent of subsequent builds.
             image = Path(folder) / "pios.bin"
             image.write_bytes(payload)
             load(args.bin.resolve(), folder, image, args.connected)
+        if setup and pending.exists() and pending.read_bytes() == setup:
+            pending.unlink()
         LOGGER.info("USB boot confirmed")
         print("PiOS USB boot confirmed", flush=True)
         if not args.direct:

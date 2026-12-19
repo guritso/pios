@@ -8,11 +8,11 @@ import tempfile
 import threading
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from pathlib import Path
-from pyfatfs.PyFatFS import PyFatFS
+
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from arm import Vita
-from pan_card import credentials
+from pan_card import setup_record
 
 logging.basicConfig(level=logging.INFO)
 
@@ -20,14 +20,10 @@ logging.basicConfig(level=logging.INFO)
 def run(folder):
     card = folder / "card.img"
     subprocess.run(["mkfs.fat", "-C", "-F", "16", card, "16384"], check=True)
-    with PyFatFS(str(card)) as fs:
-        fs.makedir("etc")
-        fs.makedir("root")
-        for name, data in credentials("testpass").items():
-            fs.writebytes("etc/" + name, data)
+    setup = setup_record(bytes(range(6)), "testpass")
     vita = Vita(card, build="build-pan-test")
     vita.call("fstab_boot")
-    vita.cpu.mem_write(vita.buffer, os.urandom(32))
+    vita.cpu.mem_write(vita.buffer, os.urandom(32) + setup)
     status = vita.call("loop_start", vita.buffer)
     assert status == 0, (status, "check logs")
     helper = folder / "askpass"

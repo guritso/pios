@@ -8,3 +8,5 @@ int pan_read(const char *, void *, unsigned);
 int ssh_start(void);
 void ssh_poll(int up);
 void ip_requests(int up);
+enum { PAN_SETUP_BYTES = 4 + 6 + 48 + 121 };
+int pan_setup(const uint8_t *);

@@ -66,3 +66,13 @@ For the running USB watcher, use `make queue-pan` instead of manual boot.
 The loader checks a SHA-256-specific .direct marker before opening Bluetooth.
 Prepare the microSD before connecting the phone. Without etc/nap.mac the PAN
 boot cannot initialize the network.
+
+## USB first boot
+
+A queued direct image can have a private sibling file named after the image
+SHA-256 digest with suffix `.pan`. Use `tools.pan_card.setup_record` with six
+address bytes in display order and a password. The loader includes this
+179-byte record in the CRC-checked live.bin and removes the sidecar after
+USB confirms startup. The ARM kernel checks the FAT before creating /etc,
+/root, nap.mac, host.der and ssh.pwd. Existing files must match exactly.
+The USB startup message does not confirm a DHCP lease. Check `net` on tty1.

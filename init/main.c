@@ -34,21 +34,28 @@ static int read_usb(void *f, uint8_t *buf, unsigned n) { return fread(buf, 1, n,
 static void provision(void)
 {
     const unsigned size = sizeof(struct bt_packet) + 6 + 32;
-    uint8_t *buf = malloc(size);
+    unsigned capacity = size;
+#ifdef PIOS_PAN
+    capacity += PAN_SETUP_BYTES;
+#endif
+    uint8_t *buf = malloc(capacity);
     if (!buf)
         return;
     FILE *f = fopen("live.bin", "rb");
     uint32_t len = 0;
     if (f) {
-        int ok = update_receive(read_usb, f, buf, size, &len, NULL) == UPDATE_READY;
+        int ok = update_receive(read_usb, f, buf, capacity, &len, NULL) == UPDATE_READY;
         fclose(f);
-        if (ok && len == size && !memcmp(buf, "VBT1", 4)) {
+        if (ok && (len == size || len == capacity) && !memcmp(buf, "VBT1", 4)) {
             char status[40];
             bt_test((struct bt_packet *)buf, status);
             output(status);
             if (!strcmp(status, "BT 17.47.4")) {
 #ifdef PIOS_PAN
-                ready=pan_start(buf+size-32);
+                if (len == size || pan_setup(buf + size))
+                    ready = pan_start(buf + size - 32);
+                else
+                    output("PAN SD setup failed");
 #else
                 if (!memcmp(buf + sizeof(struct bt_packet), (uint8_t[6]){0}, 6)) {
                     if (!remote_direct(buf + size - 32)) {
@@ -66,7 +73,7 @@ static void provision(void)
 #ifndef PIOS_PAN
 done:
 #endif
-    crypto_wipe(buf, size);
+    crypto_wipe(buf, capacity);
     free(buf);
 }
 void channel_request(const uint8_t *data, unsigned n) { remote_enqueue(data, n); }
