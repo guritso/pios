@@ -1,6 +1,7 @@
 """One USB boot and its authenticated bridge. Managed by usb_watch.py if configured."""
 
 import argparse
+from contextlib import ExitStack
 import fcntl
 import os
 import socket
@@ -120,15 +121,18 @@ def main():
     parser.add_argument("--bin", type=Path, required=True)
     parser.add_argument("--image", type=Path, default=Path("build/pios.bin"))
     parser.add_argument("--connected", metavar="DEVICE_ID")
+    parser.add_argument("--direct", action="store_true")
     args = parser.parse_args()
     key = os.urandom(32)
-    addr = subprocess.check_output(["bluetoothctl", "show"], text=True).split()[1]
-    with socket.socket(
-        socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP
-    ) as listener:
-        listener.setsockopt(274, 4, bytes([1, 0]))
-        listener.bind((addr, 0x1003))
-        listener.listen(1)
+    addr = "00:00:00:00:00:00"
+    with ExitStack() as stack:
+        if not args.direct:
+            addr = subprocess.check_output(["bluetoothctl", "show"], text=True).split()[1]
+            listener = stack.enter_context(socket.socket(
+                socket.AF_BLUETOOTH, socket.SOCK_SEQPACKET, socket.BTPROTO_L2CAP))
+            listener.setsockopt(274, 4, bytes([1, 0]))
+            listener.bind((addr, 0x1003))
+            listener.listen(1)
         fd = os.open(
             "/tmp/vita-iv-usb.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600
         )
@@ -152,7 +156,8 @@ def main():
             load(args.bin.resolve(), folder, image, args.connected)
         LOGGER.info("USB boot confirmed")
         print("PiOS USB boot confirmed", flush=True)
-        serve(listener, key)
+        if not args.direct:
+            serve(listener, key)
 
 
 if __name__ == "__main__":

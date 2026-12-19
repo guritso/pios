@@ -38,8 +38,11 @@ static void fail(const char *message)
     exit(1);
 }
 
+#include "vita_bt.h"
+
 static char *request(const char *cmd)
 {
+    if (*route) return bt_request(cmd);
     size_t len = strlen(cmd);
     if (send(linkfd, cmd, len, MSG_NOSIGNAL) != (ssize_t)len) fail("bridge write failed");
     ssize_t n;
@@ -217,15 +220,24 @@ static void once(char **args)
 
 int main(int argc, char **argv)
 {
-    (void)argc;
+    if (sodium_init() < 0) fail("libsodium unavailable");
+    if (argc == 3 && !strcmp(argv[1],"--init-card")) {
+        init_card(argv[2]);
+        return 0;
+    }
+    const char *bt = NULL;
     int emu = 0, one_shot = 0;
     argv++;
     while (*argv) {
         if (!strcmp(*argv, "--emu")) emu = 1;
+        else if (!strcmp(*argv,"--bt")) {
+            if (!*++argv) fail("--bt requires a Bluetooth address");
+            bt = *argv;
+        }
         else if (!strcmp(*argv, "--once")) { one_shot = 1; argv++; break; }
         else if (!strcmp(*argv, "--require-private")) {}
         else if (!strcmp(*argv, "--help")) {
-            puts("Usage: vita [--emu] [--once COMMAND ...]");
+            puts("Usage: vita [--emu | --bt ADDRESS] [--once COMMAND ...]\n       vita --init-card MOUNTPOINT");
             return 0;
         } else break;
         argv++;
@@ -238,9 +250,12 @@ int main(int argc, char **argv)
     sigaction(SIGINT, &action, NULL);
     sigaction(SIGTERM, &action, NULL);
     sigaction(SIGHUP, &action, NULL);
-    connect_bridge(emu);
+    if (bt && emu) fail("choose one transport");
+    if (bt) connect_bt(bt);
+    else connect_bridge(emu);
     if (*argv) once(argv); else interactive();
-    request("@close-tty/1");
+    request(bt ? "@close" : "@close-tty/1");
+    sodium_memzero(session_key, sizeof session_key);
     close(linkfd);
     return stopping ? 128 + stopping : 0;
 }

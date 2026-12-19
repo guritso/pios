@@ -38,8 +38,11 @@ check: all verify build/hello.elf build/bench.elf build/pkg.elf build/sky.elf bu
 	$(PY) tests/usb_watch.py
 check-proc: arm
 	$(PY) tests/proc.py -v
+.PHONY: boot-direct
+boot-direct: BOOT_ARGS = --direct --image build/pios-usb.bin
+boot-direct: usb-image boot
 boot: arm verify
-	uv run --no-project --python /usr/bin/python3 --with unicorn --with pynacl python -B tools/boot.py "$(FPHELPER)" --backup backup --bin "$(BIN)"
+	uv run --no-project --python /usr/bin/python3 --with unicorn --with pynacl python -B tools/boot.py "$(FPHELPER)" --backup backup --bin "$(BIN)" $(BOOT_ARGS)
 clean:
 	rm -rf build
 
@@ -100,11 +103,16 @@ usb-image: arm
 queue-usb: usb-image
 	sh tools/queue-usb.sh build/pios-usb.bin
 
-build/vita: tools/vita.c | build
-	$(CC) -std=gnu11 -Os -Wall -Wextra -Werror -s $< -o $@
+build/vita: tools/vita.c tools/vita_bt.h | build
+	$(CC) -std=gnu11 -Os -Wall -Wextra -Werror -s $< -o $@ -lbluetooth -lsodium
 
 .PHONY: install-vita
 install-vita: build/vita
 	install -d "$(HOME)/.local/bin"
 	@set -eu; dest="$(HOME)/.local/bin/vita"; tmp=$$(mktemp "$$dest.XXXXXX"); \
 	trap 'rm -f "$$tmp"' EXIT; install -m755 build/vita "$$tmp"; mv -fT "$$tmp" "$$dest"
+
+.PHONY: check-direct
+check-direct: arm build/vita
+	$(CC) -I. -std=gnu11 -O2 -Wall -Wextra -Werror tests/direct.c -o build/test-direct -lbluetooth -lsodium
+	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/direct.py
