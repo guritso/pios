@@ -48,6 +48,12 @@ local session. Restart discards RAM contents.
   character before the cursor. A short press of the red key cancels the line.
   Hold it for three seconds and release to request shutdown.
 
+## SSH over a shared Bluetooth internet connection
+
+The optional `make pan` image runs an SSH server and IPv4 networking on the
+VITA. Use [the PAN guide](Documentation/pan.md) for microSD setup, boot,
+testing and limitations. Physical Bluetooth tethering is pending validation.
+
 ## Direct Bluetooth login (development)
 
 With BlueZ and libsodium installed, run `make install-vita`. Prepare the mounted
