@@ -1,5 +1,42 @@
 # ARM terminal sessions
 
+## Direct Bluetooth login
+
+This development mode accepts one incoming Bluetooth Classic L2CAP connection
+on PSM 0x1003. Linux uses a native BlueZ socket. Python loads the RAM image over
+USB and exits. The phone runs the shell, PTY and command processes.
+
+1. Install BlueZ development headers and libsodium, then run `make install-vita`.
+2. With the microSD mounted on Linux, run `vita --init-card MOUNTPOINT`. Enter
+   the password twice. This creates the root home and an exclusive
+   `etc/vita.key` file. To rotate the password, move that file off the card
+   first. Unmount the card cleanly and insert it in the phone.
+3. Use `make boot-direct` with exclusive USB access. Stop the USB watcher
+   before this manual boot if enabled. The standard watcher selects bridge mode.
+4. On the phone run `bt status`. Enter `vita --bt ADDRESS` on Linux, replacing
+   ADDRESS with the printed controller address. For a single command, use
+   `vita --bt ADDRESS --once pwd`. Enter the password before connecting.
+   A missing card, home directory or invalid key record disables login.
+5. The direct shell starts in `/root` (backed by `/sd/root`). The local
+   console keeps its own cwd and display. Direct login grants full system
+   access. The shell environment sets HOME, USER and LOGNAME. There is no
+   multiuser permission model.
+
+The 52-byte VBT2 record contains a 16-byte salt and a 32-byte Argon2id
+derived secret (two passes, 64 MiB on Linux). Treat the record as equivalent
+to the password. A 32-byte client challenge and a server response containing
+the salt, USB boot randomness and connection counter feed keyed BLAKE2b.
+The resulting key is used with the existing XChaCha20-Poly1305 packet layer.
+This experimental protocol permits offline password guessing from captured
+traffic and lacks forward secrecy. Use a unique development password.
+The client synchronizes FAT time after login.
+
+Direct mode has no internet gateway. PANU/BNEP, DHCP, TCP/IP and an SSH server
+on the VITA remain outstanding. The optional Arch SSH configuration below
+terminates on Linux. Run `make check-direct` for the FAT and ARM login tests.
+
+## Bridge sessions
+
 On Arch, open `vita` in two terminal tabs. In one run `cd /` followed by
 `top`; in the other run `pwd` (initially `/tmp`), then `pkg -Q`. The first
 monitor keeps refreshing. `tty` identifies the private terminal; `procs`

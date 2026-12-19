@@ -48,6 +48,14 @@ local session. Restart discards RAM contents.
   character before the cursor. A short press of the red key cancels the line.
   Hold it for three seconds and release to request shutdown.
 
+## Direct Bluetooth login (development)
+
+With BlueZ and libsodium installed, run `make install-vita`. Prepare the mounted
+microSD with `vita --init-card MOUNTPOINT`, then use `make boot-direct` with
+exclusive USB access. Read the address from `bt status` on the VITA and use
+`vita --bt ADDRESS`. See [direct login](Documentation/terminals.md#direct-bluetooth-login)
+for storage, authentication, test coverage and limitations.
+
 ## Connect from an Arch terminal
 
 Run `make install-vita` on Arch to install the native Linux client in
