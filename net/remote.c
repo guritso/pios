@@ -98,6 +98,9 @@ static unsigned remote(const uint8_t *in, unsigned n, uint8_t *out)
     unsigned cost = stamp() - began;
     last = seq;
     auth_rx++;
+#ifdef __arm__
+    channel_authenticated();
+#endif
     if (platform != VITA_BOARD)
         online = 1;
     if ((text[0] == 2 || text[0] == 3) && n >= 8) {

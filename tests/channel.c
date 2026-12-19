@@ -342,8 +342,42 @@ static void flow_control(void)
     tx_free = 1;
 }
 
+static void passive(void)
+{
+    reset();
+    channel_start((const uint8_t[6]){0});
+    tick(20);
+    assert(sent == 0x1009);
+    uint8_t addr[] = {4,14,10,1,9,16,0,1,2,3,4,5,6};
+    inject(addr,sizeof addr);
+    tick(20);
+    assert(sent == 0xc1a && tx[4] == 2);
+    uint8_t scan[] = {4,14,4,1,26,12,0};
+    inject(scan,sizeof scan);
+    tick(3000);
+    char status[80];
+    assert(channel_listener(status,sizeof status) && strstr(status,"06:05:04:03:02:01"));
+    assert(link.state == WAIT);
+    uint8_t incoming[] = {4,4,10,1,2,3,4,5,6,0,0,0,1};
+    inject(incoming,sizeof incoming);
+    tick(20);
+    assert(sent == 0x409 && !memcmp(tx+4,peer,6));
+    uint8_t complete[] = {4,3,11,0,35,0,1,2,3,4,5,6,1,0};
+    inject(complete,sizeof complete);
+    signal_acl((uint8_t[]){2,11,4,0,5,16,66,0},8);
+    assert(link.state == OPENING);
+    signal_acl((uint8_t[]){2,12,4,0,3,16,66,0},8);
+    assert(link.state == CONFIG && link.remote == 66);
+    signal_acl((uint8_t[]){4,13,4,0,64,0,0,0},8);
+    signal_acl((uint8_t[]){5,2,6,0,64,0,0,0,0,0},10);
+    assert(channel_ready());
+    tick(5100);
+    assert(!channel_ready());
+}
+
 int main(void)
 {
+    passive();
     flow_control();
     watchdog();
     peer_close();

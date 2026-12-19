@@ -13,6 +13,9 @@ enum state { OFF, WAIT, PAGING, OPENING, CONFIG, ONLINE, CLOSING,
 static struct {
     enum state state;
     uint8_t peer[6];
+    uint8_t listen, page_scan, address_read, accept_pending, authenticated;
+    uint8_t local_addr[6];
+    uint32_t scan_at;
     unsigned since, handle, remote, configured, last_rx;
     int peer_closed;
     unsigned probe, probe_at, acl_size, credits, in_flight, completed, stalls;
@@ -127,6 +130,26 @@ static unsigned modes(const uint8_t *f)
     return 16 | ((f[3] >> 1) & 3) | ((f[4] >> 5) & 4) | ((f[5] & 1) << 3);
 }
 
+void channel_authenticated(void)
+{
+    link.authenticated = 1;
+    link.last_rx = sys_timer_ms();
+}
+
+int channel_listener(char *out, unsigned cap)
+{
+    if (!link.listen) return 0;
+    if (link.address_read != 2) snprintf(out, cap, "BT direct: no address");
+    else {
+        const uint8_t *a = link.local_addr;
+        snprintf(out, cap, "BT direct %s\n%02X:%02X:%02X:%02X:%02X:%02X",
+                 channel_ready() ? (link.authenticated ? "active" : "auth") :
+                 link.page_scan == 2 && link.state == WAIT ? "listening" : "idle",
+                 a[5], a[4], a[3], a[2], a[1], a[0]);
+    }
+    return 1;
+}
+
 void channel_probe(void) { link.probe = 1; }
 
 void channel_report(char *out)
@@ -149,6 +172,7 @@ static void transition(enum state next)
         sampled_at = link.last_rx = sys_timer_ms();
         cursor = samples = peak_gap = longest = 0;
     }
+    link.authenticated = 0;
     link.rx_seen = 0;
     if (next != CLOSING)
         link.peer_closed = 0;
@@ -397,7 +421,21 @@ static void signaling(const uint8_t *p, unsigned n)
     uint8_t id = p[1];
     unsigned code = p[0];
     p += 4;
-    if (code == 10 && n == 2) {
+    if (code == 2 && n == 4 && link.listen) {
+        unsigned scid = get16(p+2);
+        unsigned result = get16(p) != PSM ? 2 : scid < 0x40 ? 6 :
+                          link.state != OPENING || link.count > QUEUE-2 ? 4 : 0;
+        uint8_t rsp[] = {3,id,8,0,0,0,0,0,0,0,0,0};
+        put16(rsp+4, result ? 0 : LOCAL_CID);
+        put16(rsp+6, scid);
+        put16(rsp+8, result);
+        if (!queue_data(1, rsp, sizeof rsp) || result) return;
+        link.remote = scid;
+        uint8_t config[] = {4,2,8,0,0,0,0,0,1,2,LINK_RX_MTU & 255,LINK_RX_MTU >> 8};
+        put16(config+4, scid);
+        queue_data(1, config, sizeof config);
+        transition(CONFIG);
+    } else if (code == 10 && n == 2) {
         // Basic mode only. Report no optional L2CAP features.
         uint8_t info[] = {11,id,8,0,p[0],p[1],0,0,0,0,0,0};
         if (get16(p) != 2) {
@@ -405,7 +443,7 @@ static void signaling(const uint8_t *p, unsigned n)
             info[6] = 1;
         }
         queue_data(1, info, info[2]+4);
-    } else if (code == 3 && n == 8 && id == 1 && link.state == OPENING) {
+    } else if (!link.listen && code == 3 && n == 8 && id == 1 && link.state == OPENING) {
         unsigned result = get16(p+4);
         if (result == 1)
             return;
@@ -452,7 +490,7 @@ static void acl(const uint8_t *p, unsigned n)
     n -= 9;
     if (cid == LOCAL_CID && channel_ready() && n && n <= LINK_RX_MTU) {
         ++link.monitor_rx;
-        link.last_rx = sys_timer_ms();
+        if (!link.listen) link.last_rx = sys_timer_ms();
         link.rx_seen = 1;
         channel_request(p,n);
     }
@@ -472,7 +510,15 @@ static void event(const uint8_t *p)
 {
     if (p[1] == 0x0e && p[2] >= 4) {
         unsigned op = get16(p + 4);
-        if (op == 0x1003 && link.probe == 2) {
+        if (link.listen && op == 0x1009 && link.address_read == 1) {
+            if (p[2] == 10 && !p[6]) {
+                memcpy(link.local_addr, p+7, 6);
+                link.address_read = 2;
+            } else link.address_read = 3;
+        } else if (link.listen && op == 0x0c1a && link.page_scan == 1) {
+            link.page_scan = p[6] ? 3 : 2;
+            if (p[6]) klog("bt", "page scan", "failed");
+        } else if (op == 0x1003 && link.probe == 2) {
             if (!p[6] && p[2] == 12) link.local_modes = modes(p + 7);
             link.probe = 3;
         } else if (op == 0x1005 && link.probe == 4) {
@@ -482,6 +528,13 @@ static void event(const uint8_t *p)
             }
             link.probe = 0;
         }
+    }
+    if (link.listen && p[1] == 4 && p[2] == 10 && p[12] == 1 &&
+        link.state == WAIT && link.page_scan == 2 && !link.control_blocked) {
+        memcpy(link.peer, p+3, 6);
+        link.accept_pending = 1;
+        transition(PAGING);
+        return;
     }
     if (link.have_handle && p[1] == 0x0b && p[2] == 11 && !p[3] &&
         get16(p + 4) == link.handle)
@@ -546,10 +599,10 @@ static void event(const uint8_t *p)
         link.peer_query = link.local_modes != 0;
         link.configured = link.count = link.head = 0;
         uint8_t open[] = {2,1,4,0,PSM & 255,PSM >> 8,LOCAL_CID,0};
-        queue_data(1, open, sizeof open);
+        if (!link.listen) queue_data(1, open, sizeof open);
         transition(OPENING);
     } else if (link.state == PAGING && p[1] == 15 && p[2] == 4 && p[3] &&
-               get16(p+5) == 0x405) {
+               get16(p+5) == (link.listen ? 0x409 : 0x405)) {
         wait_arch(0); /* A rejected command alone is not a link-state proof. */
     }
 }
@@ -583,6 +636,8 @@ static void receive(void)
 
 void channel_start(const uint8_t *peer)
 {
+    static const uint8_t passive[6] = {0};
+    link.listen = !memcmp(peer, passive, 6);
     memcpy(link.peer, peer, 6);
     wait_arch(1);
 }
@@ -627,6 +682,34 @@ void channel_poll(void)
             return;
         }
     }
+    if (link.listen && link.state == WAIT && !link.control_blocked) {
+        if (!tx_slot) return;
+        if (!link.address_read) {
+            const uint8_t read_addr[] = {1,9,0x10,0};
+            transmit(read_addr, sizeof read_addr);
+            link.scan_at = now;
+            link.address_read = 1;
+        } else if (link.address_read == 1 && now-link.scan_at >= 1000) {
+            link.address_read = 3;
+        } else if (link.address_read > 1 && !link.page_scan) {
+            const uint8_t enable[] = {1,0x1a,0x0c,1,2}; /* page scan, no inquiry */
+            transmit(enable, sizeof enable);
+            link.page_scan = 1;
+            link.scan_at = now;
+        } else if (link.page_scan == 1 && now-link.scan_at >= 1000) {
+            link.page_scan = 3;
+            klog("bt", "page scan", "timeout");
+        }
+        return;
+    }
+    if (link.listen && link.state == PAGING && link.accept_pending && tx_slot) {
+        uint8_t accept[] = {1,9,4,7,0,0,0,0,0,0,1};
+        memcpy(accept+4, link.peer, 6);
+        transmit(accept, sizeof accept);
+        link.accept_pending = 0;
+        link.attempts++;
+        return;
+    }
     if (link.state == ONLINE && link.peer_query && tx_slot && !link.count) {
         uint8_t cmd[] = {1,0x1b,4,2,0,0};
         put16(cmd+4, link.handle);
@@ -655,7 +738,7 @@ void channel_poll(void)
     }
     // The authenticated bridge normally polls every second. Let slow GETs
     // finish. If the peer closed L2CAP, send its response before HCI Disconnect.
-    if (link.state == ONLINE && now - link.last_rx >= 20000 && tx_slot) {
+    if (link.state == ONLINE && now - link.last_rx >= (link.listen && !link.authenticated ? 5000u : 20000u) && tx_slot) {
         klog("bt", "rx", "timeout");
         close_link();
         return;

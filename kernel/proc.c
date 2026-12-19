@@ -1516,6 +1516,7 @@ static int bt_service(struct proc *p, unsigned op, uint32_t out_va, unsigned cap
     struct bt_menu_status s = channel_bt_status();
     if (op == BT_OP_STATUS) {
         char out[MSG];
+        if (channel_listener(out, sizeof out)) return copy_reply(p, out, out_va, cap);
         if (s.arch == BT_ARCH_UNAVAILABLE)
             strcpy(out, "BT unavailable");
         else {

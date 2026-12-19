@@ -5,6 +5,8 @@
 /* RX fits a full H4 frame in one 500-byte mailbox. TX is independent. */
 enum { LINK_MTU = 240, LINK_RX_MTU = 480 };
 void channel_probe(void);
+void channel_authenticated(void);
+int channel_listener(char *out, unsigned cap);
 void channel_report(char *out);
 void channel_work(const char *task, unsigned elapsed);
 void channel_incident(const char *page, char *out);
