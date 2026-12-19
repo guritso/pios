@@ -2598,7 +2598,16 @@ static int spawn_shell(int tty)
         startup.env_used += sizeof "DISPLAY=:0";
         startup.envc++;
     }
-    return spawn_image(&load_tmp, tty, 0, "sh", 1, NULL, &startup);
+    int login = tty >= TTY_FIRST_TAB && direct_login();
+    if (login) {
+        static const char env[] = "HOME=/root\0USER=root\0LOGNAME=root";
+        memcpy(startup.env + startup.env_used, env, sizeof env);
+        startup.env_used += sizeof env;
+        startup.envc += 3;
+    }
+    int pid = spawn_image(&load_tmp, tty, 0, "sh", 1, NULL, &startup);
+    if (login && pid > 0) strcpy(proc_by_pid(pid)->cwd, "/root");
+    return pid;
 }
 
 /* Only called in the outer cooperative loop, never from a trap or an IRQ.

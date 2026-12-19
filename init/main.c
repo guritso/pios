@@ -44,13 +44,19 @@ static void provision(void)
             bt_test((struct bt_packet *)buf, status);
             output(status);
             if (!strcmp(status, "BT 17.47.4")) {
-                remote_init(buf + size - 32);
+                if (!memcmp(buf + sizeof(struct bt_packet), (uint8_t[6]){0}, 6)) {
+                    if (!remote_direct(buf + size - 32)) {
+                        output("Check /etc/vita.key");
+                        goto done;
+                    }
+                } else remote_init(buf + size - 32);
                 channel_start(buf + sizeof(struct bt_packet));
                 channel_probe();
                 ready = 1;
             }
         }
     }
+done:
     crypto_wipe(buf, size);
     free(buf);
 }

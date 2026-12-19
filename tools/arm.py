@@ -34,7 +34,7 @@ USER_BASE = 0x00400000
 
 
 class Vita:
-    def __init__(self, sd_path=None, *, auto_tmp=False):
+    def __init__(self, sd_path=None, *, auto_tmp=False, direct=False):
         self.card = Card(sd_path)
         self.flash = 0
         table = subprocess.check_output(
@@ -95,9 +95,12 @@ class Vita:
             self.call("fstab_boot")
         self.session = Session(os.urandom(32))
         cpu.mem_write(self.buffer, self.session.key)
-        self.call("remote_init", self.buffer)
-        # Establish the in-memory channel with an authenticated exchange.
-        self.command(clock_request())
+        if direct:
+            if not self.call("remote_direct", self.buffer):
+                raise ValueError("direct login unavailable")
+        else:
+            self.call("remote_init", self.buffer)
+            self.command(clock_request())
         for msg in (
             "PiOS 0.1  ARM926",
             "VITA IV  160x128",

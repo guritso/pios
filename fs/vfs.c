@@ -208,7 +208,8 @@ int tmp_sd_reserved(const char *rooted)
  * when the temporary volume has a longer native backing path. */
 static int drive(const char *p, char *native)
 {
-    if (!strncmp(p,"/etc",4) && (!p[4] || p[4] == '/')) {
+    if ((!strncmp(p,"/etc",4) && (!p[4] || p[4] == '/')) ||
+        (!strncmp(p,"/root",5) && (!p[5] || p[5] == '/'))) {
         if (strlen(p)+2 >= PATH_CAP) return -ENAMETOOLONG_;
         strcpy(native,"1:");
         strcat(native,p);
@@ -481,6 +482,7 @@ static const char *find_names(struct matches *m, char *parent, int dirs)
         candidate(m, "proc", 1);
         candidate(m, "bin", 1);
         candidate(m, "etc", 1);
+        candidate(m, "root", 1);
         candidate(m, "dev", 1);
         return NULL;
     }
@@ -608,7 +610,7 @@ static const char *dispatch(enum terminal tty, const char *cmd, char *arg, char 
     if (!first || (!*first && !IS("ls")) || !path(tty, first, full))
         return "EINVAL";
     if (IS("ls") && !strcmp(full, "/"))
-        return "/tmp /sd /internal /stock /proc /bin /etc";
+        return "/tmp /sd /internal /stock /proc /bin /etc /root";
     if (IS("ls") && !strcmp(full, "/proc"))
         return "version uptime meminfo tasks net kmsg";
     if (IS("ls") && !strcmp(full, "/bin")) {

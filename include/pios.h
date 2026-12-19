@@ -42,6 +42,8 @@ static inline void shell_submit(enum terminal tty, const char *in, char *out)
 #define shell_submit shell
 #endif
 void files(enum terminal, const char *, char *, char *);
+int remote_direct(const uint8_t *);
+int direct_login(void);
 void remote_init(const uint8_t *);
 void remote_enqueue(const uint8_t *, unsigned);
 void remoted(void);

@@ -127,6 +127,13 @@ void net_drop(int pid)
 }
 void net_info(char *out)
 {
+#ifdef __arm__
+    if (direct_login()) {
+        snprintf(out, MSG, "BT terminal %s\nGateway offline\nauth rx %u tx %u",
+                 online ? "connected" : "offline", auth_rx, auth_tx);
+        return;
+    }
+#endif
     int pending = 0;
     for (struct request *r = requests; r; r = r->next)
         if (active(r)) pending++;
@@ -233,6 +240,9 @@ int net_call(int pid, int notify_local, unsigned op, const char *arg, char *out)
     int rc = name_for(op, arg, name);
     if (rc)
         return rc;
+#ifdef __arm__
+    if (direct_login()) return -ENETDOWN_;
+#endif
     if (!online || tasks[TASK_NET].paused)
         return -ENETDOWN_;
     unsigned owned = 0;

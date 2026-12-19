@@ -28,6 +28,56 @@ __attribute__((noinline, used)) void remote_init(const uint8_t *secret)
     enabled = 1;
 }
 
+#ifdef __arm__
+/* VBT2: card record = magic, Argon2id salt, password-derived key.
+ * Bind the existing AEAD transport to both random challenges and a
+ * boot-local connection number. Never reuse a key after an ACL drop. */
+static uint8_t record[52], boot_id[16];
+static uint64_t connection;
+static int direct;
+
+int direct_login(void) { return direct; }
+
+__attribute__((noinline,used)) int remote_direct(const uint8_t *seed)
+{
+    if (enabled || direct) return 0;
+    fs_init();
+    FIL f;
+    UINT n = 0;
+    FRESULT rc = f_open(&f, "1:/etc/vita.key", FA_READ);
+    if (!rc) {
+        if (f_size(&f) == sizeof record) rc = f_read(&f, record, sizeof record, &n);
+        if (f_close(&f)) rc = FR_DISK_ERR;
+    }
+    FILINFO info;
+    if (rc || n != sizeof record || memcmp(record,"VBT2",4) ||
+        !memcmp(record+20,(uint8_t[32]){0},32) ||
+        f_stat("1:/root",&info) || !(info.fattrib & AM_DIR)) {
+        crypto_wipe(record,sizeof record);
+        klog("remoted","check /etc/vita.key and /root","login disabled");
+        return 0;
+    }
+    memcpy(boot_id, seed, sizeof boot_id);
+    return direct = 1;
+}
+
+static unsigned challenge(const uint8_t *in, unsigned n, uint8_t *out)
+{
+    if (n != 36 || memcmp(in,"VBT2",4) || connection == UINT64_MAX) return 0;
+    uint8_t transcript[80];
+    ++connection;
+    memcpy(out,record,20);
+    memcpy(out+20,boot_id,16);
+    memcpy(out+36,&connection,8);
+    memcpy(transcript,in,36);
+    memcpy(transcript+36,out,44);
+    crypto_blake2b_keyed(key,32,record+20,32,transcript,sizeof transcript);
+    enabled = 1;
+    last = 0;
+    return 44;
+}
+#endif
+
 /* "@s" + eight hex digits + ":" routes an unchanged 111-byte shell line. */
 enum { RX_WINDOW = 32, ROUTE = 11, WIRE_LINE = PKG_FRAGMENT + 8 };
 
@@ -80,6 +130,9 @@ static unsigned remote(const uint8_t *in, unsigned n, uint8_t *out)
 {
     uint8_t nonce[24] = {0};
     char text[WIRE_LINE], reply[MSG];
+#ifdef __arm__
+    if (direct && !enabled) return challenge(in,n,out);
+#endif
     if (!enabled || n <= 24 || n >= 24 + WIRE_LINE)
         return 0;
     uint64_t seq;
@@ -99,7 +152,7 @@ static unsigned remote(const uint8_t *in, unsigned n, uint8_t *out)
     last = seq;
     auth_rx++;
 #ifdef __arm__
-    channel_authenticated();
+    if (platform == VITA_BOARD) channel_authenticated();
 #endif
     if (platform != VITA_BOARD)
         online = 1;
@@ -215,6 +268,13 @@ __attribute__((noinline, used)) void remote_enqueue(const uint8_t *data, unsigne
 void remoted(void)
 {
     if (!online && platform == VITA_BOARD) {
+#ifdef __arm__
+        if (direct && enabled) {
+            enabled = 0;
+            crypto_wipe(key,sizeof key);
+            tty_sessions_reset();
+        }
+#endif
         head = pending = sending = 0;
         return;
     }
