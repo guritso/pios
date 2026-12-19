@@ -14,7 +14,9 @@ static int identifier(char c, int first)
 }
 
 struct redirect { int fd, flags; char *path; };
-static struct redirect redirects[LINE_CAP];
+/* The shortest valid redirect consumes two source bytes (>x). Reserve
+ * one entry for the parser to reject a trailing operator without a path. */
+static struct redirect redirects[LINE_CAP / 2 + 1];
 static unsigned nredirect, last_job;
 static int background;
 static int pipeline, stage_pid;
