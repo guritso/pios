@@ -1,49 +1,55 @@
 BIN ?= $(HOME)/VITA-IV/projetos/02-monitor-pc/bin
 FPHELPER ?= $(HOME)/.local/libexec/pi-os/fphelper
 PY = uv run --no-project --with unicorn --with pynacl python -B
+LEGACY_PY = PIOS_ARM_BUILD=build-legacy $(PY)
 CORE = mm/heap.c mm/page.c kernel/sched.c kernel/log.c kernel/swap.c usr/shell.c fs/time.c fs/block.c fs/bin.c fs/vfs.c fs/fstab.c fs/copy.c drivers/mtd/nv.c tools/media.c vendor/fatfs/ff.c vendor/fatfs/ffunicode.c net/remote.c net/queue.c net/repository.c net/package.c crypto/monocypher.c
 FLAGS = -I. -Iinclude -std=c11 -Wall -Wextra -Werror -O2
-.PHONY: all arm check check-proc boot verify clean
-all: arm build/pios
+.PHONY: all arm legacy-arm check check-proc boot verify clean
+all: arm
 build:
 	mkdir -p build
 build/pack_reloc: vendor/fpdoom/pack_reloc/pack_reloc.c | build
 	cc -O2 $< -o $@
-arm: build/pack_reloc
-	$(MAKE) -C build -f ../arch/arm/Makefile SDK=$(CURDIR)/vendor/fpdoom SYSDIR=$(CURDIR)/vendor/fpdoom/fpdoom CHIP=1 CC="clang --target=arm-none-eabi -fuse-ld=lld" OBJCOPY=llvm-objcopy EXTRA_CFLAGS="-DAPP_MEM_RESERVE -idirafter $(CURDIR)/vendor/fpdoom/newlib"
+arm: pan-deps build/pack_reloc
+	$(MAKE) -C build $(ARM_FLAGS) PAN=1 all
 	python3 tools/check_ram.py build/pios.bin build/arm/pios.elf
 	llvm-size build/arm/pios.elf
-build/arm/sh_elf.c build/arm/apps_elf.c: | arm
+legacy-arm: build/pack_reloc
+	install -D build/pack_reloc build-legacy/pack_reloc
+	$(MAKE) -C build-legacy $(ARM_FLAGS) PAN=0 all
+	python3 tools/check_ram.py build-legacy/pios.bin build-legacy/arm/pios.elf
+build-legacy/arm/sh_elf.c build-legacy/arm/apps_elf.c: | legacy-arm
 	@test -s $@
-build/pios: build/arm/sh_elf.c build/arm/apps_elf.c usr/applet_help.h include/pios/applets.def $(CORE) tools/sim.c include/pios.h include/pios/bin.h include/pios/net.h include/pios/pkg.h include/pios/storage.h include/pios/layout.h include/pios/proc.h vendor/fatfs/ffconf.h | build
-	clang $(FLAGS) $(CORE) build/arm/sh_elf.c build/arm/apps_elf.c tools/sim.c -o $@
+build/pios: build-legacy/arm/sh_elf.c build-legacy/arm/apps_elf.c usr/applet_help.h include/pios/applets.def $(CORE) tools/sim.c include/pios.h include/pios/bin.h include/pios/net.h include/pios/pkg.h include/pios/storage.h include/pios/layout.h include/pios/proc.h vendor/fatfs/ffconf.h | build
+	clang $(FLAGS) $(CORE) build-legacy/arm/sh_elf.c build-legacy/arm/apps_elf.c tools/sim.c -o $@
 verify:
 	cd backup && sha256sum -c SHA256SUMS
-check: all verify build/hello.elf build/bench.elf build/pkg.elf build/sky.elf build/probe.elf
+check: all legacy-arm build/pios verify build/hello.elf build/bench.elf build/pkg.elf build/sky.elf build/probe.elf
 	clang $(FLAGS) -Ivendor/fpdoom/fpdoom tests/channel.c -o build/test-channel
 	build/test-channel
-	$(PY) tests/check.py
-	$(PY) tests/pkg_cli.py
-	$(PY) tests/repository.py
-	$(PY) tests/file_cli.py
-	$(PY) tests/job_control.py
-	$(PY) tests/pty_stream.py
-	$(PY) tests/listing_stream.py
+	$(LEGACY_PY) tests/check.py
+	$(LEGACY_PY) tests/pkg_cli.py
+	$(LEGACY_PY) tests/repository.py
+	$(LEGACY_PY) tests/file_cli.py
+	$(LEGACY_PY) tests/job_control.py
+	$(LEGACY_PY) tests/pty_stream.py
+	$(LEGACY_PY) tests/listing_stream.py
 	$(CC) -Wall -Wextra -I. -Iinclude tests/rotate.c -o build/test-rotate
 	build/test-rotate
-	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with "setuptools<81" python -B tests/display.py
-	$(PY) tests/sessions_abi.py
-	$(PY) tests/remote_top.py
-	$(PY) tests/console_reconnect.py
-	$(PY) tests/terminal_sessions.py
-	$(PY) tests/preemption.py
-	$(PY) tests/proc.py
+	PIOS_ARM_BUILD=build-legacy uv run --no-project --with unicorn --with pynacl --with pyfatfs --with "setuptools<81" python -B tests/display.py
+	$(LEGACY_PY) tests/sessions_abi.py
+	$(LEGACY_PY) tests/remote_top.py
+	$(LEGACY_PY) tests/console_reconnect.py
+	$(LEGACY_PY) tests/terminal_sessions.py
+	$(LEGACY_PY) tests/preemption.py
+	$(LEGACY_PY) tests/proc.py
 	$(PY) tests/usb_watch.py
-check-proc: arm
-	$(PY) tests/proc.py -v
-boot: boot-pan
+check-proc: legacy-arm
+	$(LEGACY_PY) tests/proc.py -v
+boot: arm verify
+	uv run --no-project --python /usr/bin/python3 --with unicorn --with pynacl python -B tools/boot.py "$(FPHELPER)" --backup backup --bin "$(BIN)" --direct --image build/pios.bin
 clean:
-	rm -rf build
+	rm -rf build build-legacy build-pan-test
 
 .PHONY: app-catalog
 build/hello.elf: usr/app_hello.c usr/user.h include/pios/proc.h include/pios/bin.h usr/cli.h arch/arm/user.ld | build
@@ -80,18 +86,18 @@ build/emulator-arm-clock.so: tools/arm_clock.c | build
 check-emulator-clock: build/emulator-arm-clock.so
 	$(PY) tests/emulator_clock.py
 
-preview: arm
-	SDL_VIDEODRIVER=dummy PIOS_PREVIEW=1 uv run --no-project --with pygame-ce --with unicorn --with pynacl python -B tools/emulator.py
-check-preview: arm build/bench.elf
-	uv run --no-project --with pygame-ce --with unicorn --with pynacl python -B tests/emulator_tabs.py
+preview: legacy-arm
+	PIOS_ARM_BUILD=build-legacy SDL_VIDEODRIVER=dummy PIOS_PREVIEW=1 uv run --no-project --with pygame-ce --with unicorn --with pynacl python -B tools/emulator.py
+check-preview: legacy-arm build/bench.elf
+	PIOS_ARM_BUILD=build-legacy uv run --no-project --with pygame-ce --with unicorn --with pynacl python -B tests/emulator_tabs.py
 
 .PHONY: check-firmware
-check-firmware: verify arm
-	$(PY) tests/check.py --firmware "$(FPHELPER)"
+check-firmware: verify legacy-arm
+	$(LEGACY_PY) tests/check.py --firmware "$(FPHELPER)"
 
 .PHONY: check-internet
-check-internet: arm
-	$(PY) tests/internet.py
+check-internet: legacy-arm
+	$(LEGACY_PY) tests/internet.py
 
 .PHONY: emu-console
 emu-console:
@@ -103,13 +109,13 @@ check-emulator-ssh: pan-test-build emu-arm-clock
 	uv run --no-project --with pygame-ce --with unicorn --with pynacl python -B tests/emulator_layout.py
 
 .PHONY: check-storage
-check-storage: arm verify
-	sh tests/mmc/run.sh
+check-storage: legacy-arm verify
+	PIOS_ARM_BUILD=build-legacy sh tests/mmc/run.sh
 	sh tests/mtd/check.sh
 	sh tests/swap_store.sh
-	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/fstab.py
-	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/disks.py
-	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/seekable_filters.py
+	PIOS_ARM_BUILD=build-legacy uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/fstab.py
+	PIOS_ARM_BUILD=build-legacy uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/disks.py
+	PIOS_ARM_BUILD=build-legacy uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/seekable_filters.py
 
 .PHONY: logs
 logs:
@@ -118,27 +124,23 @@ logs:
 .PHONY: usb-image queue-usb
 usb-image: arm
 	python3 tools/usb_image.py
-queue-usb: queue-pan
+queue-usb: arm
+	sh tools/queue-usb.sh build/pios.bin --direct
 
 .PHONY: pan-deps pan check-pan boot-pan
 pan-deps:
 	python3 tools/pan_deps.py
 
-PAN_ARM = -f ../arch/arm/Makefile PAN=1 SDK=$(CURDIR)/vendor/fpdoom SYSDIR=$(CURDIR)/vendor/fpdoom/fpdoom CHIP=1 CC="clang --target=arm-none-eabi -fuse-ld=lld" OBJCOPY=llvm-objcopy EXTRA_CFLAGS="-DAPP_MEM_RESERVE -idirafter $(CURDIR)/vendor/fpdoom/newlib"
-pan: pan-deps build/pack_reloc
-	install -D build/pack_reloc build-pan/pack_reloc
-	$(MAKE) -C build-pan $(PAN_ARM) all
-	python3 tools/check_ram.py build-pan/pios.bin build-pan/arm/pios.elf
-	llvm-size build-pan/arm/pios.elf
-	wc -c build-pan/pios.bin
+ARM_FLAGS = -f ../arch/arm/Makefile SDK=$(CURDIR)/vendor/fpdoom SYSDIR=$(CURDIR)/vendor/fpdoom/fpdoom CHIP=1 CC="clang --target=arm-none-eabi -fuse-ld=lld" OBJCOPY=llvm-objcopy EXTRA_CFLAGS="-DAPP_MEM_RESERVE -idirafter $(CURDIR)/vendor/fpdoom/newlib"
 
-boot-pan: pan verify
-	uv run --no-project --python /usr/bin/python3 --with unicorn --with pynacl python -B tools/boot.py "$(FPHELPER)" --backup backup --bin "$(BIN)" --direct --image build-pan/pios.bin
+# Compatibility aliases; normal builds, boots and queue entries now use PAN.
+pan: arm
+boot-pan: boot
 
 .PHONY: pan-test-build
 pan-test-build: pan-deps build/pack_reloc
 	install -D build/pack_reloc build-pan-test/pack_reloc
-	$(MAKE) -C build-pan-test $(PAN_ARM) PAN_TEST=1 all
+	$(MAKE) -C build-pan-test $(ARM_FLAGS) PAN=1 PAN_TEST=1 all
 	$(CC) -Wall -Wextra tests/pan_gateway.c -o build-pan-test/gateway $$(pkg-config --cflags --libs slirp)
 
 check-pan: pan-test-build build/hello.elf
@@ -156,5 +158,4 @@ check-pan: pan-test-build build/hello.elf
 	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_repo_stream.py
 
 .PHONY: queue-pan
-queue-pan: pan
-	sh tools/queue-usb.sh build-pan/pios.bin --direct
+queue-pan: queue-usb

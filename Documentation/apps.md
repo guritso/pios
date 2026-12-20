@@ -169,7 +169,7 @@ measure physical Bluetooth throughput or validate a handset.
 The kernel build and default catalog do not compile the benchmark. On Arch,
 run `make -C apps/speedtest publish` to add both packages to the current
 catalog. Publishing the default catalog again replaces that manifest.
-Run `make arm` and `make -C apps/speedtest check` for the isolated ARM test.
+Run `make legacy-arm` and `make -C apps/speedtest check` for the isolated bridge test.
 
 In PiOS run `pkg install speedtest` once per boot. Use `pkg update speedtest`
 to replace an earlier version. No reboot is necessary for app-only changes.

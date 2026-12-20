@@ -50,7 +50,7 @@ local session. Restart discards RAM contents.
 
 ## SSH over a shared Bluetooth internet connection
 
-The optional `make pan` image runs an SSH server and IPv4 networking on the
+The default PiOS image runs an SSH server and IPv4 networking on the
 VITA. Use [the PAN guide](Documentation/pan.md) for microSD setup, boot,
 testing and limitations. On the PAN build, run `service --status-all` to
 list registered services. Use `service sshd status` for server diagnostics.
@@ -204,8 +204,9 @@ spreadtrum_flash LZMA implementation.
 
 | Command | Result |
 | --- | --- |
-| `make` | `build/pios.bin`, `build/arm/pios.elf`, and the native `build/pios` |
-| `make sim` | Native shell without peripherals, stepping on each command |
+| `make` | PAN-enabled `build/pios.bin` and `build/arm/pios.elf` |
+| `make legacy-arm` | Legacy ARM image for local compatibility tests in `build-legacy/` |
+| `make sim` | Build and run the native shell (`build/pios`), without peripherals |
 | `make preview` | Window screenshot at `build/emulator.png` |
 | `make check-preview` | Validate private ARM shells in the emulator tabs |
 | `make check` | Build, SHA-256 of local dumps, ARM integration and process/MMU tests, and native checks |
@@ -218,8 +219,8 @@ spreadtrum_flash LZMA implementation.
 ## Boot the physical device in RAM
 
 Use the [PAN guide](Documentation/pan.md) to prepare the microSD and load the
-image. The established USB watcher takes `make queue-pan` for the next
-attachment. A manual `make boot-pan` requires exclusive USB access. The
+image. The established USB watcher takes `make queue-usb` for the next
+attachment. A manual `make boot` requires exclusive USB access. The
 VITA's SSH server is reached over its PAN address after DHCP; SSH does not
 terminate on the Arch host. The load is volatile and leaves stock flash
 untouched.

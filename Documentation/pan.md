@@ -1,16 +1,16 @@
 # Bluetooth tethering and SSH on the VITA
 
-The optional PAN image runs BTstack (Bluetooth Classic PANU/BNEP), lwIP
+The default PiOS image runs BTstack (Bluetooth Classic PANU/BNEP), lwIP
 (IPv4, DHCP, DNS, TCP and ICMP) and wolfSSH with wolfCrypt on the ARM CPU.
 SSH sessions and outbound network traffic share the same Bluetooth
 link to a Network Access Point (NAP). No PiOS broker runs on the gateway.
 Use this build locally for personal development. The pinned dependencies
-and their upstream license files live under build-pan-src after make pan.
+and their upstream license files live under `build-pan-src/` after `make arm`.
 
 ## Prepare the device
 
 1. Install the usual ARM build dependencies, Git and OpenSSL. Run
-   `make -j4 pan`. This produces `build-pan/pios.bin` independently of
+   `make -j4 arm`. This produces `build/pios.bin` independently of
    the normal USB queue. See tools/pan_deps.py for the pinned revisions.
 2. Enable Bluetooth tethering on the phone that will provide internet.
    Leave its Bluetooth settings open to make it discoverable.
@@ -20,7 +20,7 @@ and their upstream license files live under build-pan-src after make pan.
    An optional Classic Bluetooth address preselects a gateway. Existing
    credentials are preserved. Unmount cleanly and insert the card.
 4. Ensure the USB watcher is stopped before loading manually. With the
-   phone disconnected run `make boot-pan`. Follow the loader prompt.
+   phone disconnected run `make boot`. Follow the loader prompt.
    The USB loader supplies a fresh random seed and exits after provisioning.
    For a new gateway use the local commands below. Accept pairing on the
    tethering device when prompted.
@@ -234,7 +234,7 @@ Use `PIOS_LIVE_TEST=1 make check-pan` to also fetch example.com.
 The radio transport, pairing, Android routing and physical performance
 require a device test. The virtual network does not exercise those layers.
 
-For the running USB watcher, use `make queue-pan` instead of manual boot.
+For the running USB watcher, use `make queue-usb` instead of manual boot.
 The loader checks a SHA-256-specific .direct marker before opening Bluetooth.
 Prepare the microSD before connecting the phone. Without etc/nap.mac the radio
 waits for manual selection on tty1.

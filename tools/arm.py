@@ -35,7 +35,8 @@ USER_BASE = 0x00400000
 
 
 class Vita:
-    def __init__(self, sd_path=None, *, auto_tmp=False, direct=False, build='build', block_clock=False, native_clock=True):
+    def __init__(self, sd_path=None, *, auto_tmp=False, direct=False, build=None, block_clock=False, native_clock=True):
+        build = Path(build if build is not None else os.environ.get("PIOS_ARM_BUILD", "build"))
         self.card = Card(sd_path)
         self.flash = 0
         table = subprocess.check_output(

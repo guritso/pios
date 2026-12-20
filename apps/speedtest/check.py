@@ -29,7 +29,7 @@ class Link:
 
 
 def check(pool):
-    v = Vita()
+    v = Vita(build="build-legacy")
     link = Link(v)
     pump = LinkPump(pool)
     pump.packages.chunk = 448

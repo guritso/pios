@@ -1,5 +1,6 @@
 """Phase 1 ARM926 process, MMU, SVC, IRQ preemption, and signal tests in Unicorn."""
 
+import os
 import subprocess
 import tempfile
 import unittest
@@ -19,6 +20,7 @@ from unicorn.arm_const import (
     UC_CPU_ARM_926,
 )
 
+BUILD = Path(os.environ.get("PIOS_ARM_BUILD", "build-legacy"))
 BASE = 0x14000000
 EXIT = BASE + 0x300000
 USER_BASE = 0x00400000
@@ -144,7 +146,7 @@ def c_array(data):
 class ProcTests(unittest.TestCase):
     def setUp(self):
         table = subprocess.check_output(
-            ["llvm-nm", "--defined-only", "build/arm/pios.elf"], text=True
+            ["llvm-nm", "--defined-only", str(BUILD / "arm/pios.elf")], text=True
         )
         self.addr = {
             s: int(a, 16)
@@ -156,7 +158,7 @@ class ProcTests(unittest.TestCase):
         cpu.mem_map(0x80000000, 0x2000)
         cpu.mem_map(0x81000000, 0x1000)
         cpu.mem_write(
-            BASE, Path("build/pios.bin").read_bytes()[: self.addr["__image_size"]]
+            BASE, (BUILD / "pios.bin").read_bytes()[: self.addr["__image_size"]]
         )
         cpu.reg_write(UC_ARM_REG_CPSR, 0xDF)
         cpu.mem_write(self.addr["platform"], (1).to_bytes(4, "little"))
