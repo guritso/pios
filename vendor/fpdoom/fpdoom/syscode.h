@@ -84,6 +84,9 @@ struct vita_plane {
 void vita_update_rows(const uint16_t *frame, const uint16_t *old,
                       const struct vita_plane *plane, const struct vita_plane *old_plane,
                       void (*checkpoint)(void));
+void vita_lcdc_start(uint16_t *pixels);
+int vita_lcdc_done(void);
+void vita_lcdc_abort(void);
 void sys_wait_refresh(void);
 __attribute__((noreturn))
 void sys_exit(void);

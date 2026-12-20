@@ -21,7 +21,8 @@ int fb_open(int pid)
     if (fb_owner) return -EBUSY_;
     fb_owner = pid;
     immediate_frame = 0;
-    memset(pixels, 0, sizeof pixels);
+    base_on_front = 0;
+    memset(back, 0, FRAME_BYTES);
     pending_frame = 1;
     return 0;
 }
@@ -37,13 +38,14 @@ int fb_write(const void *buf, unsigned len)
 {
     if (!len) return 0;
     if (len != FB_BYTES) return -EINVAL_;
+    base_on_front = 0;
     const uint8_t *src = buf;
     if (rotation == 1) {
-        rotate_rgb565(pixels, src, board_io_checkpoint);
+        rotate_rgb565(back, src, board_io_checkpoint);
     } else for (int y = 0; y < FB_HEIGHT; ++y) {
         if (!(y & 15)) board_io_checkpoint();
         for (int x = 0; x < FB_WIDTH; ++x, src += 2)
-            pixels[position(x, y)] = src[0] | (src[1] << 8);
+            back[position(x, y)] = src[0] | (src[1] << 8);
     }
     pending_frame = 1;
     if (immediate_frame)

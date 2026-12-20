@@ -6,7 +6,21 @@
 /* Private single display of the resident image. The handset rotates the
  * logical view, but the hardware and both transports use physical pixels. */
 #include "drivers/video/display.h"
-static uint16_t previous_frame[WIDTH * HEIGHT];
+#include "drivers/video/scanout.h"
+static struct scanout lcd;
+static uint16_t pixels[WIDTH * HEIGHT] __attribute__((aligned(32)));
+static uint16_t scan_pixels[WIDTH * HEIGHT] __attribute__((aligned(32)));
+static uint16_t *back = pixels, *previous_frame = scan_pixels;
+/* Full writes replace back. Only a redraw without a write needs to
+ * recover the base after handing it to the controller. */
+static int base_on_front;
+static void restore_base(void)
+{
+    if (base_on_front) {
+        memcpy(back, previous_frame, FRAME_BYTES);
+        base_on_front = 0;
+    }
+}
 static int previous_valid;
 #include "drivers/video/font.h"
 
@@ -73,13 +87,35 @@ static void present(void)
         (plane && old && (plane->x != old->x || plane->y != old->y ||
                          plane->w != old->w || plane->h != old->h ||
                          memcmp(plane->pixels, old->pixels, sizeof last_plane_pixels)));
-    if (scene || overlay) {
-        lcd_submit(frame, previous_valid ? previous_frame : NULL, plane, old);
-        if (scene && hud_owner) hud_presented();
-    }
-    if (source) {
-        memcpy(previous_frame, frame, FRAME_BYTES);
+    if (platform == VITA_BOARD && lcd.state == LCD_IDLE &&
+        !sys_data.spi && !(sys_data.mac & 0x100)) {
+        if (!scene && !overlay) return;
+        if (!plane) {
+            /* refresh has retired the prior transfer. Hand the completed
+             * drawing surface to LCDC and recycle only the retired one. */
+            back = previous_frame;
+            previous_frame = frame;
+            frame = back;
+            base_on_front = 1;
+        } else {
+            /* Keep the original scene for removing the software HUD. */
+            memcpy(previous_frame, frame, FRAME_BYTES);
+            for (unsigned y = 0; y < plane->h; y++)
+                memcpy(previous_frame + (plane->y + y) * WIDTH + plane->x,
+                       plane->pixels + y * plane->w, plane->w * sizeof(uint16_t));
+        }
         previous_valid = 1;
+        scanout_start(&lcd, previous_frame);
+        if (scene && hud_owner) hud_presented();
+    } else {
+        if (scene || overlay) {
+            lcd_submit(frame, previous_valid ? previous_frame : NULL, plane, old);
+            if (scene && hud_owner) hud_presented();
+        }
+        if (source) {
+            memcpy(previous_frame, frame, FRAME_BYTES);
+            previous_valid = 1;
+        }
     }
     if (overlay) {
         if (plane) {

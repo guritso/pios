@@ -13,7 +13,6 @@
 #include "drivers/power/power_button.h"
 #include "drivers/power/power.h"
 
-static uint16_t pixels[WIDTH * HEIGHT] __attribute__((aligned(32)));
 static char history[ROWS][COLS + 1], input[LINE];
 enum { COMMANDS = 16, SCROLLBACK = 64 };
 static char commands[COMMANDS][LINE], draft[LINE];
@@ -116,6 +115,18 @@ static int paused_owner(int pid)
 
 void refresh(void)
 {
+    int ready = scanout_poll(&lcd);
+    if (!ready) {
+        /* Retry on the next scheduler pass, retaining the newest frame. */
+        tasks[TASK_LCD].next = uptime_ms;
+        return;
+    }
+    if (ready < 0) {
+        restore_base();
+        previous_valid = 0;
+        dirty = 1;
+        if (fb_owner) pending_frame = 1;
+    }
     /* A stopped graphics job keeps exclusive descriptors, but tty1 needs
      * the physical screen and keypad back to run fg. */
     static uint16_t *saved;
@@ -123,7 +134,8 @@ void refresh(void)
     int paused = paused_owner(fb_owner);
     if (saved_owner && (!paused || saved_owner != fb_owner)) {
         if (saved && !pending_frame && saved_owner == fb_owner) {
-            memcpy(pixels, saved, FRAME_BYTES);
+            base_on_front = 0;
+            memcpy(back, saved, FRAME_BYTES);
             pending_frame = 1;
         }
         free(saved);
@@ -134,14 +146,15 @@ void refresh(void)
     if (paused && !saved_owner) {
         saved_owner = fb_owner;
         saved = malloc(FRAME_BYTES);
-        if (saved) memcpy(saved, pixels, FRAME_BYTES);
+        if (saved) memcpy(saved, base_on_front ? previous_frame : back, FRAME_BYTES);
         pending_frame = 0;
         dirty = 1;
     }
     int hud_changed = hud_tick(paused ? 0 : fb_owner);
     if (fb_owner && !paused) {
         if (pending_frame || hud_changed) {
-            frame = pixels;
+            restore_base();
+            frame = back;
             present();
             pending_frame = 0;
         }
@@ -156,7 +169,8 @@ void refresh(void)
     was_visible = visible;
     previous = online;
     dirty = 0;
-    frame = pixels;
+    base_on_front = 0;
+    frame = back;
     memset(frame, 0, FRAME_BYTES);
     const int left = (HEIGHT - COLS * CELL_W) / 2;
     const int prompt = WIDTH - CELL_H - 2;

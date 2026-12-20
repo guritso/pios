@@ -65,7 +65,7 @@ arm/app/apps_elf.o: $(APP_ELF) ../tools/embed.py | objdir
 
 arm/app/bin.o arm/app/shell.o: ../include/pios/applets.def
 
-arm/app/console.o: ../drivers/video/rotate.h ../drivers/video/fb.h ../drivers/video/lcd.h ../drivers/video/hud.h ../drivers/video/display.h ../include/pios/display.h ../include/pios/proc.h $(SYSDIR)/syscode.h
+arm/app/console.o: ../drivers/video/scanout.h ../drivers/video/rotate.h ../drivers/video/fb.h ../drivers/video/lcd.h ../drivers/video/hud.h ../drivers/video/display.h ../include/pios/display.h ../include/pios/proc.h $(SYSDIR)/syscode.h
 arm/app/proc.o: ../include/pios/display.h ../include/pios/input.h
 arm/app/fd.o: ../include/pios/display.h ../include/pios/proc.h
 

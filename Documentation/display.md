@@ -108,3 +108,32 @@ The scan timing estimated from the normal-mode register and the
 [controller datasheet, §10.2.1](https://cdn.sparkfun.com/assets/9/0/2/5/8/ST7735S_v1.1.pdf#page=159)
 is about 116 Hz nominal. It is not a measured panel refresh rate or a target
 for application FPS.
+
+### VITA IV LCDC presentation
+
+The parallel RGB565 panel uses the LCDC image layer configured at boot.
+The console and fb0 write to a drawing surface. For full frames without
+the system HUD, the driver exchanges two 32-byte aligned buffers after
+the last transfer completes. A new full write replaces the retired
+buffer. A redraw without a new write recovers the scene from the front
+buffer. With the software HUD enabled, the driver keeps the unmodified
+base and composites into a separate scanout copy. The SDK cleans the
+ARM data cache and drains the write buffer before starting the transfer.
+
+The display task checks the hardware completion latch without waiting.
+A busy controller owns its buffer. The next scheduler pass retries the
+pending update, so repeated writes can replace an unsubmitted frame.
+FBIO_IMMEDIATE still requests the next available presentation and has
+no frame-rate timer. A screenshot represents the last submitted frame.
+The HUD counts submissions, which can precede physical completion.
+
+The first completion is logged as `lcd LCDC first frame complete`. On a
+100 ms timeout, the driver resets the LCDC before recycling the buffer,
+invalidates the previous frame and switches to synchronous row writes.
+The timeout is a recovery deadline, not a pacing interval. The existing
+SDK initialization still waits for its initial clear before PiOS boots.
+The runtime driver does not assume that the panel FMARK pin is wired.
+
+`tests/scanout.c` checks ownership, timer wrap and timeout recovery.
+`tests/lcdc.py` runs the ARM submission path with simulated registers
+and injects completion. It cannot verify physical panel colors or timing.

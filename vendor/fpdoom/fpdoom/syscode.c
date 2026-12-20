@@ -632,6 +632,34 @@ void sys_wait_refresh(void) {
 	LCDC_BASE->irq.clr |= mask;
 }
 
+/* Parallel VITA panel. lcdc_init configures RGB565 and the LCM
+ * destination. Leave the CPU interrupt line masked and consume the
+ * completion latch from the cooperative display task. */
+void vita_lcdc_start(uint16_t *pixels)
+{
+    LCDC_BASE->irq.clr = 1;
+    sys_framebuffer(pixels);
+    /* Includes D-cache clean and ARM write buffer drain before START. */
+    sys_start_refresh();
+}
+
+int vita_lcdc_done(void)
+{
+    if (!(LCDC_BASE->irq.raw & 1)) return 0;
+    LCDC_BASE->irq.en &= ~1u;
+    LCDC_BASE->irq.clr = 1;
+    return 1;
+}
+
+void vita_lcdc_abort(void)
+{
+    LCDC_BASE->irq.en = 0;
+    AHB_CR(_chip != 1 ? 0x20 : 0x1040) = 0x200;
+    sys_wait_us(10);
+    AHB_CR(_chip != 1 ? 0x30 : 0x2040) = 0x200;
+    sys_wait_us(10);
+}
+
 static void lcd_init(const lcd_config_t *lcd) {
 	unsigned w = lcd->width, h = lcd->height, x2, y2, w2, h2;
 	unsigned rotate, mac_arg;
