@@ -361,8 +361,8 @@ int pan_control(unsigned op, unsigned index, char *out)
     case BT_OP_STATS:
         tx_stats(out);
         unsigned used = strlen(out);
-        snprintf(out + used, MSG - used, "\nRX %uB %u slots peak %u\nms lcd %u usr %u\nack %u timer %u",
-                 rx_bytes, rx_slots, rx_peak, lcd_busy_ms, user_dispatch_ms, tx_early, tx_timeout);
+        snprintf(out + used, MSG - used, "\nRX %uB %u slots peak %u\nms lcd %u usr %u\nack %u timer %u merge %u",
+                 rx_bytes, rx_slots, rx_peak, lcd_busy_ms, user_dispatch_ms, tx_early, tx_timeout, merged);
         return 0;
     case BT_OP_PAIRED:
         if (!selected)
@@ -537,6 +537,14 @@ static void event(uint8_t type, uint16_t cid, uint8_t *p, uint16_t len)
     bd_addr_t addr;
     struct netif *nic = bnep_lwip_get_interface();
     switch (p[0]) {
+    case HCI_EVENT_DISCONNECTION_COMPLETE:
+        if (len == 6 && p[1] == 4) {
+            char line[64];
+            snprintf(line, sizeof line, "status=0x%02x handle=%u reason=0x%02x",
+                     p[2], (unsigned)p[3] | ((unsigned)p[4] << 8), p[5]);
+            klog("bt", "disconnect", line);
+        }
+        break;
     case GAP_EVENT_INQUIRY_RESULT:
         discovered(p, 2u + p[1]);
         break;

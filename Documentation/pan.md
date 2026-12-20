@@ -380,3 +380,16 @@ The fresh Bluetooth connection after reboot and changes in radio traffic
 are possible confounders. This measures local PAN throughput. No Wi-Fi
 hop was needed to serve the file. TX full counts enqueue failures,
 including retries. Retest SSH latency under simultaneous traffic.
+
+### PAN diagnostics under display load
+
+Use one SSH session for `DISPLAY=:0 torus` and another for `procs`,
+`bt stats` and repeated `speedtest URL` commands. Check the game PID and
+advancing ticks at both ends of the run. Capture screenshots separately.
+After reconnecting, use `dmesg --all` to correlate the HCI disconnect
+status, handle and reason with loss of the lease and SSH hangups.
+
+The `merge` counter tracks replacement of queued cumulative TCP ACKs.
+The bulk queue retains an earlier ACK and can replace its tail when
+the ACK advances again on the same flow with an unchanged window.
+This optimization excludes TCP options and duplicate ACKs.

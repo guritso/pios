@@ -55,6 +55,35 @@ int main(void)
     packet.tot_len = 1515;
     tx_reset(1);
     assert(pan_output(NULL, &packet) == ERR_VAL);
+    packet.tot_len = 54;
+    bytes[35] = 80;
+    bytes[17] = 40;
+    bytes[46] = 0x50;
+    bytes[47] = 0x10;
+    bytes[48] = 1;
+    bulk.head = bulk.limit - 1;
+    for (unsigned i = 1; i <= 5; i++) {
+        bytes[45] = i;
+        assert(pan_output(NULL, &packet) == ERR_OK);
+    }
+    assert(bulk.count == 2 && merged == 3 && bulk.slots[0].data[45] == 5);
+    /* Duplicate ACKs must still reach the sender. */
+    assert(pan_output(NULL, &packet) == ERR_OK && bulk.count == 3);
+    bytes[45]++;
+    assert(pan_output(NULL, &packet) == ERR_OK && bulk.count == 4);
+    uint8_t last[54];
+    memcpy(last, bytes, 54);
+    bytes[45]++;
+    assert(ack_advances(last, bytes));
+    unsigned offsets[] = {0, 17, 20, 21, 23, 26, 30, 34, 36, 38, 46, 47, 49, 52};
+    for (unsigned i = 0; i < sizeof offsets / sizeof offsets[0]; i++) {
+        bytes[offsets[i]] ^= 1;
+        assert(!ack_advances(last, bytes));
+        bytes[offsets[i]] ^= 1;
+    }
+    memset(last + 42, 255, 4);
+    assert(ack_advances(last, bytes));
+    assert(!ack_advances(bytes, last));
     char report[MSG];
     tx_stats(report);
     puts(report);

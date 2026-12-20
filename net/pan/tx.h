@@ -15,6 +15,7 @@ struct tx_fifo {
 };
 static struct tx_frame interactive[5], ordinary[16];
 static struct tx_fifo fast = {interactive, 5, 0, 0}, bulk = {ordinary, 16, 0, 0};
+static unsigned merged;
 static unsigned burst, full, errors, sent_frames, sent_ssh, peak;
 static uint16_t network_cid;
 
@@ -31,6 +32,26 @@ static int priority_frame(const uint8_t *p, unsigned n)
     return off >= 34 && off + 20 <= n && (((unsigned)p[off] << 8) | p[off + 1]) == ssh_listener_port();
 }
 
+/* Keep the first pending cumulative ACK, then replace only a strictly
+ * superseded tail. Preserve duplicate ACKs, loss signalling, window
+ * changes, TCP options and packets from any other flow. */
+static int ack_advances(const uint8_t *a, const uint8_t *b)
+{
+    if (a[12] != 8 || a[13] || a[14] != 0x45 || a[16] || a[17] != 40 ||
+        (a[20] & 0x3f) || a[21] || a[23] != 6 || a[46] != 0x50 || a[47] != 0x10 ||
+        !(a[48] | a[49]) || a[52] || a[53]) return 0;
+    /* Exclude IP ID, both checksums and the cumulative ACK number. */
+    if (memcmp(a, b, 18) || memcmp(a + 20, b + 20, 4) ||
+        memcmp(a + 26, b + 26, 16) || memcmp(a + 46, b + 46, 4) ||
+        b[52] || b[53]) return 0;
+    uint32_t old = 0, next = 0;
+    for (unsigned i = 42; i < 46; i++) {
+        old = (old << 8) | a[i];
+        next = (next << 8) | b[i];
+    }
+    return next != old && next - old <= 65535u;
+}
+
 static err_t pan_output(struct netif *nic, struct pbuf *p)
 {
     (void)nic;
@@ -41,6 +62,17 @@ static err_t pan_output(struct netif *nic, struct pbuf *p)
     uint8_t header[96];
     unsigned n = pbuf_copy_partial(p, header, sizeof header, 0);
     struct tx_fifo *q = priority_frame(header, n) ? &fast : &bulk;
+    if (q == &bulk && n == 54 && p->tot_len == 54 && q->count >= 2) {
+        unsigned i = (q->head + q->count - 1) % q->limit;
+        struct tx_frame *tail = &q->slots[i];
+        struct tx_frame *prev = &q->slots[(i + q->limit - 1) % q->limit];
+        if (tail->size == 54 && prev->size == 54 &&
+            ack_advances(prev->data, tail->data) && ack_advances(tail->data, header)) {
+            memcpy(tail->data, header, 54);
+            merged++;
+            return ERR_OK;
+        }
+    }
     if (q->count == q->limit) {
         full++;
         return ERR_MEM;

@@ -166,3 +166,7 @@ assert screen[-1] == b"BT scan rejected 0x0c"
 tick(due + 10)
 assert modes == [0, 2]
 print("ARM 0x0c online guidance, retry delay, basic mode and EIR restoration passed")
+
+# HCI Disconnection Complete reports the controller reason, not BNEP state.
+event(0x05, bytes([0, 42, 0, 8]))
+assert b"handle=42 reason=0x08" in logs[-1], logs[-1]
