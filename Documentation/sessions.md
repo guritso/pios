@@ -145,8 +145,21 @@ ICANON, ECHO, ISIG, erase, kill, EOF, interrupt, quit, suspension
 and VMIN. Nonzero VTIME is rejected. Try `stty size`, `stty -echo` and
 `stty sane`. Raw mode disables signal interpretation. With a raw shell,
 send LF to submit `stty sane`. Interactive top and ping use ARM timer
-waits. The legacy message API still provides individual samples.
+waits. On a PTY, `top` draws changed rows in the alternate screen. The PTY
+restores the main screen when the foreground owner stops or exits (`q`
+or Ctrl+C for `top`), even
+with pending output. `clear` also asks compatible clients to erase their
+scrollback. The shell prompt shows the working directory followed by ` $`,
+using `~` for the home directory. The legacy message API still provides
+individual samples.
 
 For comparison see [execve](https://man7.org/linux/man-pages/man2/execve.2.html),
 [process groups](https://man7.org/linux/man-pages/man2/setpgid.2.html) and
 [Linux input](https://docs.kernel.org/input/input.html).
+
+The ARM shell accepts up to 511 input bytes per PTY or script line. It
+rejects an entire line that exceeds this budget rather than executing its
+prefix. Ctrl+U resets an overlong interactive line. The LCD keypad editor
+and the legacy command-message clients retain their separate 111-byte
+limit. The ABI still bounds each parsed launch to 12 arguments and 512
+bytes of argument strings, including terminators.

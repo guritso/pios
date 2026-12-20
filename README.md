@@ -52,51 +52,46 @@ local session. Restart discards RAM contents.
 
 The optional `make pan` image runs an SSH server and IPv4 networking on the
 VITA. Use [the PAN guide](Documentation/pan.md) for microSD setup, boot,
-testing and limitations. Physical Bluetooth tethering is pending validation.
+testing and limitations. On the PAN build, run `service --status-all` to
+list registered services. Use `service sshd status` for server diagnostics.
+Local `bt off` and `bt on` control the Bluetooth stack. Changes to service
+state apply until reboot. For file transfers on SFTP-enabled images, use
+[OpenSSH SFTP or modern scp](Documentation/pan.md#file-transfer-over-ssh).
 
-## Direct Bluetooth login (development)
+See the [December 19 development and validation notes](Documentation/2026-12-19.md)
+for display, emulator, package, and transfer changes.
 
-With BlueZ and libsodium installed, run `make install-vita`. Prepare the mounted
-microSD with `vita --init-card MOUNTPOINT`, then use `make boot-direct` with
-exclusive USB access. Read the address from `bt status` on the VITA and use
-`vita --bt ADDRESS`. See [direct login](Documentation/terminals.md#direct-bluetooth-login)
-for storage, authentication, test coverage and limitations.
+## Connect to the emulator
 
-## Connect from an Arch terminal
+Run `make emulator` to open the LCD, keypad and embedded terminal.
+The terminal automatically opens an OpenSSH session once the virtual
+network is ready; click the terminal or LCD to change keyboard focus.
+For a separate external terminal, run `make emu-console`. OpenSSH verifies
+the host key pinned for that emulator instance. `make emulator SSH_PORT=2223`
+selects another loopback port (the default is 2222). The preview window and
+guest ARM run independently, so the window can redraw and accept UI events
+while OpenSSH is negotiating. The phone pane scales with the window.
+For a reusable virtual card, pass `SSH_CARD=/absolute/path/to/card.img`
+with a 16 MiB FAT image; the emulator uses a disposable copy.
 
-Run `make install-vita` on Arch to install the native Linux client in
-`~/.local/bin`. With the Bluetooth bridge running, enter `vita` in your
-terminal. Use `make console` to run from this tree or `vita --emu` for the
-emulator. The ARM shell provides history, arrow keys, command and path
-completion, and foreground job control. Use Ctrl+D on an empty line to
-exit. The bridge still runs on Linux. Older bridges and images use a
-limited command mode and print a warning.
-
-See [terminal setup](Documentation/terminals.md) for the optional
-`ssh vita` configuration through Arch and [the ARM shell
-guide](Documentation/sessions.md) for PTYs, signals and pipelines.
-
-`top` refreshes once per second and ranks processes by CPU usage. `ping` and `ping HOST` repeat at intervals of at
-least one second, waiting for the previous response. On the VITA, hold the
-green key for 600 ms, release it, and press 2 (C) to interrupt. A short press of
-the red key also interrupts. A request already sent may finish on the bridge.
-For scripts, use `vita --once top` or `vita --once ping`; each returns the command output.
+On the physical VITA, use `ssh root@VITA_IP` after `net` shows the PAN
+address. The emulator does not need the physical VITA or its credentials.
+Both SSH paths use the ARM shell, including history, foreground job control,
+and separate process groups. `exit` or Ctrl+D closes the session.
 
 ## Device, emulator and per-tab terminals
 
-Run `tty` in the left pane to see `tty1`; the right pane shows private tabs.
-Each `vita` on Arch (or `make emu-console` against Unicorn) gets a
-**separate ARM shell**, named `pts1`, `pts2`, and so on, as RAM allows. `exit`, Ctrl+D, or closing
-the tab releases that shell and its children. One-off queries also release
-their terminal, e.g. `vita --emu --once ps`.
-[Terminal lifecycle, limits and compatibility](Documentation/terminals.md).
+Run `tty` locally to see `tty1`. Each SSH connection opens a separate ARM
+shell (`pts1`, `pts2` and so on), within available RAM and network resources.
+On a PTY, `top` refreshes once a second and `q` exits its alternate screen.
+See [terminal setup](Documentation/terminals.md) and [the ARM shell
+guide](Documentation/sessions.md) for PTYs, signals and pipelines.
 
-The `remoted` service receives commands in the background. Each pane keeps its
-own input and output. Files and device settings are shared. Administrative
-commands such as `light`, `stop lcd`, and `shutdown` affect the entire device.
-The remote session has the same privileges as the local one. The emulator
-allows one instance per Linux user and passes messages through the encrypted
-protocol in memory.
+Each attached shell keeps its own input and output. Files and device settings
+are shared; administrative operations can affect the entire device. On PAN,
+the remote path is OpenSSH to the guest's wolfSSH server, not the legacy
+`remoted` protocol. The older direct bridge remains available to non-PAN
+development builds.
 
 Opening a private terminal creates a user-mode `sh` immediately; the two
 permanent panes start theirs on first use. `procs`
@@ -222,25 +217,12 @@ spreadtrum_flash LZMA implementation.
 
 ## Boot the physical device in RAM
 
-See the [board map and protocol](Documentation/vita-iv.md). Boot uses local
-RAM-loading binaries and requires exclusive USB access. Keep the older monitor
-separate; it sends a packet incompatible with the new key. With USB free and
-the phone disconnected, run `make boot`. Connect the powered-off phone while
-holding 1 only when the loader prompts you. The Linux terminal that booted the
-device stays open as a Bluetooth bridge. Use `make console` in another terminal
-or run `vita --once ps`.
-
-On December 17, 2026, the VITA ran two USR shells, responded over L2CAP, and
-performed file operations in `/tmp`. The remote process's tick count advanced.
-The MMU registers and permissions, timing, and preemption under load still
-need direct verification. Writes to a physical card remain unverified.
-`make boot` uses Arch's Python with Bluetooth socket support.
-
-To access it from another machine, if SSH is already configured on Linux, run
-`ssh -t user@pc 'cd ~/Projetos/pios && make console'`. SSH terminates on Linux.
-The VITA uses L2CAP with its own channel encryption. This project does not
-open a TCP port. The bridge requires BlueZ and a Classic Bluetooth adapter.
-The load is volatile. The stock firmware remains in NOR flash.
+Use the [PAN guide](Documentation/pan.md) to prepare the microSD and load the
+image. The established USB watcher takes `make queue-pan` for the next
+attachment. A manual `make boot-pan` requires exclusive USB access. The
+VITA's SSH server is reached over its PAN address after DHCP; SSH does not
+terminate on the Arch host. The load is volatile and leaves stock flash
+untouched.
 
 ## Storage and diagnostics
 
@@ -348,7 +330,7 @@ pages it actually allocates.
 
 ### Graphical apps
 
-Run `make app-catalog` on Arch and launch `make emulator`. In PiOS run
-`pkg -S sky` followed by `sky` locally or `DISPLAY=:0 sky` remotely. Use the phone's Up and Down keys to move
+With a configured package repository, run `pkg -S sky` followed by `sky`
+locally or `DISPLAY=:0 sky` from SSH. Use the phone's Up and Down keys to move
 the sun and OK to exit. See the [display API](Documentation/display.md)
 for framebuffer writes, keyboard events and animation ticks.

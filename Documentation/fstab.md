@@ -40,6 +40,9 @@ ram             none    swap  sw,size=128K   0    0
 
 - `mount -a` processes the `/tmp` entry. It requests a fresh PiOS session
   directory on a checked card, reusing an already active session.
+  Large `PIOS-TMP` directories are scanned across scheduler turns.
+  While `mount` reports `SD scan pending`, `/tmp` stays in RAM; PiOS
+  keeps a populated RAM fallback rather than hiding its files.
   `swapon -a` processes only swap entries. Reapplying the same settings
   leaves active tiers intact. Neither command detaches existing volumes.
 - Boot tries both operations. With a missing table or an omitted `/tmp`

@@ -1,10 +1,20 @@
 # Managing PiOS packages
 
-Build the Arch catalog with `make app-catalog`. Run these commands in either
-PiOS terminal. The short operations follow the structure of Arch's `pacman -h`.
+The PAN build downloads a signed HTTP index. Version 1.1.0 supports
+`pkg -Sy nano` to refresh the catalog and install or update nano. Verification
+failure stops the command before the install request. To upgrade an earlier
+manager, run `pkg -Sy`, then `pkg -S pkg`. Check the active version with `pkg -V`.
+
+The new kernel delivers the effective GET URL after any pkg.conf override.
+Each progress event belongs to the requesting process. Known lengths show
+a bar and byte counts. Unknown lengths show bytes received. The last
+transfer event is separate from verification and publication. Check the
+final result. Older kernels provide only the final blocking wait.
+`make app-catalog` is for the legacy bridge.
 
 | Command | Long form | Action |
 | --- | --- | --- |
+| `pkg -Sy [NAME]` | | Refresh the signed index and optionally install or replace NAME. |
 | `pkg -Sl` | `pkg --sync --list` | List Arch catalog names and digest prefixes, one per line. |
 | `pkg -S hello` | `pkg --sync hello` | Download and install hello, replacing the installed copy if present. |
 | `pkg -Q` | `pkg --query` | Show the active manager and installed packages with their versions. |
