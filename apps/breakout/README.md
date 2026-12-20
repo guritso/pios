@@ -1,7 +1,13 @@
 # Breakout for PiOS
 
 An independent ARM package using PiOS' 160×128 framebuffer and keypad event
-devices. It needs a PiOS build with /dev/fb0 and /dev/input0.
+devices. New games and restarts start with five lives. The current display
+ABI polls controls without waiting and presents changed images on the next
+scheduler turn without a frame-rate cap. It interpolates motion between
+fixed 40 ms physics steps, so faster display refresh does not accelerate play.
+On older kernels, the same package uses the traditional 40 ms display tick
+and still starts with five lives. Actual frame rate depends on the hardware
+and scene. It needs a PiOS build with /dev/fb0 and /dev/input0.
 
 On the handset:
 

@@ -72,6 +72,12 @@ int main(void)
     test_layouts();
     test_powerups();
     test_bricks();
+    new_game();
+    assert(lives==5 && stage==0 && phase==READY);
+    lives=0; score=12; phase=LOST; ok();
+    assert(lives==5 && !score && phase==READY);
+    lives=0; phase=WIN; ok();
+    assert(lives==5 && phase==READY);
     for(unsigned run=1;run<=12;++run) {
         seed=0x12892311u*run;
         stage=0; lives=3; score=0; board();

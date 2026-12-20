@@ -4,7 +4,7 @@
 
 enum { X0=4, X1=156, TOP=12, PAD_Y=119, PAD_BASE=28, COLS=8, ROWS=6, Q=16 };
 enum { BRICK_TOP=16, BRICK_STEP_Y=9, BALL_MAX=3, DROP_MAX=3,
-       BAT_NORMAL=8, BAT_TURBO=12, EFFECT_TICKS=225 };
+       BAT_NORMAL=8, BAT_TURBO=12, EFFECT_TICKS=225, START_LIVES=5 };
 enum phase { READY, PLAY, LOST, CLEAR, WIN };
 enum tile { EMPTY, RED, AMBER, BLUE, JADE, ARMOR, CRACKED, STEEL };
 enum power { NO_POWER, WIDE, TURBO, MULTI, PIERCE, SLOW, GUARD, LIFE };
@@ -72,6 +72,11 @@ static void board(void)
         }
     }
     serve();
+}
+
+static void new_game(void)
+{
+    stage=0; lives=START_LIVES; score=0; board();
 }
 
 /* The only movement command: manual and Auto both choose left, idle or
@@ -164,7 +169,7 @@ static void activate(enum power k)
     case PIERCE: pierce=EFFECT_TICKS; break;
     case SLOW: slow=EFFECT_TICKS; break;
     case GUARD: guard=1; break;
-    case LIFE: if(lives<5) ++lives; break;
+    case LIFE: if(lives<START_LIVES) ++lives; break;
     case MULTI: {
         unsigned primary=0;
         while(primary<BALL_MAX && !balls[primary].active) ++primary;
@@ -243,7 +248,7 @@ static void advance(void)
 /* Manual and Auto share the exact same server and stage transition. */
 static void ok(void)
 {
-    if(phase==LOST || phase==WIN) { score=0; stage=0; lives=3; board(); }
+    if(phase==LOST || phase==WIN) new_game();
     else if(phase==CLEAR) { ++stage; board(); }
     else if(phase==READY) {
         phase=PLAY;

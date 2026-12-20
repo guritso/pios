@@ -18,3 +18,10 @@ $(ROOT)/build/breakout-game-test: game_test.c game.h stages.h | $(ELF)
 check: $(ELF) $(ROOT)/build/breakout-game-test
 	$(ROOT)/build/breakout-game-test
 	cd $(ROOT) && PYTHONPATH=tools uv run --no-project --with unicorn --with pynacl python -B apps/breakout/check.py
+
+.PHONY: check-timing
+# Set PIOS_PREVIOUS_KERNEL to the flat production kernel artifact before
+# the immediate-present ABI, and optionally PIOS_CURRENT_KERNEL to the new one.
+check-timing: $(ELF) $(ROOT)/build/breakout-game-test
+	$(ROOT)/build/breakout-game-test
+	cd $(ROOT) && PYTHONPATH=tools uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B apps/breakout/check_timing.py
