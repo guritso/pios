@@ -93,6 +93,7 @@ __attribute__((noinline, used)) void shell(enum terminal tty, const char *input,
         else if (!*arg) op = NET_OP_INFO;
         else if (!strncmp(arg, "result ", 7)) { op = NET_OP_RESULT; arg += 7; }
         else if (!strncmp(arg, "cancel ", 7)) { op = NET_OP_CANCEL; arg += 7; }
+        else if (!strncmp(arg, "speedtest ", 10)) { op = NET_OP_SPEEDTEST; arg += 10; }
         else return;
         int rc = net_call((int)tty + 1, tty == TTY_LOCAL, op, arg, out);
         if (rc) strcpy(out, errno_text(rc));

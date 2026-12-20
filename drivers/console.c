@@ -7,6 +7,7 @@
 #include "pios/net.h"
 #include "pios/storage.h"
 #include "pios/keys.h"
+#include "pios/multitap.h"
 #include "drivers/video/lcd.h"
 #include "drivers/input/keypad.h"
 #include "drivers/power/power_button.h"
@@ -19,7 +20,7 @@ static char commands[COMMANDS][LINE], draft[LINE];
 static unsigned next_cmd, count, depth;
 static char past[SCROLLBACK][COLS + 1];
 static unsigned next_row, saved_rows, offset, filled;
-static int reading, red_pressed;
+static int reading, red_pressed, input_overflow;
 static char live_ticket[NET_TICKET + 1], live[LINE], snapshot[ROWS][COLS + 1];
 static unsigned last_refresh;
 enum { OVERLAY_NONE, OVERLAY_TEXT, OVERLAY_TOP };
@@ -29,6 +30,7 @@ static char overlay_text[MSG], live_progress[64];
 static uint8_t text_start[MSG], text_len[MSG];
 static unsigned used, cursor, draft_cursor, last_key, when, edited_at;
 static int editing, ctrl, held;
+static unsigned tap_mode;
 static unsigned pressed_at, repeated_at;
 static int cursor_x __attribute__((used));
 
@@ -136,8 +138,9 @@ void refresh(void)
         pending_frame = 0;
         dirty = 1;
     }
+    int hud_changed = hud_tick(paused ? 0 : fb_owner);
     if (fb_owner && !paused) {
-        if (pending_frame) {
+        if (pending_frame || hud_changed) {
             frame = pixels;
             present();
             pending_frame = 0;
@@ -148,7 +151,7 @@ void refresh(void)
     static int was_visible;
     int accepting = *live && tty_local_reading();
     int visible = (!*live || accepting) && !reading && (uptime_ms - edited_at) % 1000 < 500;
-    if (!dirty && previous == online && was_visible == visible)
+    if (!dirty && !hud_changed && previous == online && was_visible == visible)
         return;
     was_visible = visible;
     previous = online;
@@ -162,12 +165,13 @@ void refresh(void)
         skip = cursor > 4 ? cursor - 4 : 0;
     cursor_x = -1;
     line_at(left, 2,
-            ctrl && !reading          ? "Ctrl ^home vend *word 0clr"
+            ctrl && !reading          ? "Ctrl 1:Aa ^home vEnd *word"
             : editing && !reading     ? "Edit   ^ left   v right"
             : platform == UNICORN_ARM ? "PiOS   ARM emulated"
             : online                  ? "PiOS   BT connected"
                                       : "PiOS   BT offline",
             0x67fa);
+    if (!ctrl && !reading && !editing) line_at(left + 23 * CELL_W, 2, tap_label(tap_mode), 0xffff);
     for (int i = 0; i < ROWS; i++) {
         const char *row = overlay ? snapshot[i] : visible_row(i);
         uint16_t color = 0xffff;
@@ -230,8 +234,10 @@ static void navigate(int key)
 
 static void insert(char c)
 {
-    if (used == LINE - 1)
+    if (used == LINE - 1) {
+        input_overflow = 1;
         return;
+    }
     memmove(input + cursor + 1, input + cursor, used - cursor + 1);
     input[cursor++] = c;
     ++used;
@@ -296,6 +302,7 @@ static void clear_line(void)
 {
     edited_at = uptime_ms;
     used = cursor = last_key = depth = offset = 0;
+    input_overflow = 0;
     editing = ctrl = held = 0;
     reading = 0;
     input[0] = 0;
@@ -509,7 +516,8 @@ static void apply_ctrl(int code)
         clear_screen();
         break;
     case 0x115:
-        erase_to_cursor(0);
+        if (input_overflow) clear_line();
+        else erase_to_cursor(0);
         break;
     case 0x117:
         erase_to_cursor(word_left(cursor));
@@ -525,8 +533,6 @@ static void apply_ctrl(int code)
 
 void keyboard(void)
 {
-    static const char *const map[] = {" 0",   "./-1", "abc2",  "def3", "ghi4",
-                                      "jkl5", "mno6", "pqrs7", "tuv8", "wxyz9"};
     static unsigned pos;
     int k = 0;
     int active_input = paused_owner(input_owner) ? 0 : input_owner;
@@ -650,6 +656,7 @@ void keyboard(void)
     if (*live && !accepting)
         return;
     if (ctrl) {
+        if (k == '1') tap_mode = (tap_mode + 1) % TAP_MODES;
         apply_ctrl(ctrl_code(k));
         return;
     }
@@ -674,16 +681,12 @@ void keyboard(void)
         last_key = 0;
         insert(k - 0x100);
     } else if (k >= '0' && k <= '9') {
-        const char *set = map[k - '0'];
-        if (cursor && last_key == (unsigned)k && uptime_ms - when < 700) {
-            if (!set[++pos])
-                pos = 0;
-            input[cursor - 1] = set[pos];
+        if (tap_mode != TAP_DIGITS && cursor && last_key == (unsigned)k && uptime_ms - when < 700) {
+            ++pos;
+            input[cursor - 1] = tap_char(tap_mode, k, &pos);
         } else {
-            if (used == LINE - 1)
-                return;
             pos = 0;
-            insert(set[pos]);
+            insert(tap_char(tap_mode, k, &pos));
         }
         when = uptime_ms;
         last_key = k;
@@ -695,6 +698,11 @@ void keyboard(void)
             if (cursor)
                 erase_to_cursor(cursor - 1);
         } else if (k == '#' || k == VITA_OK) {
+            if (input_overflow) {
+                output("E2BIG: input not sent");
+                clear_line();
+                return;
+            }
             if (accepting) {
                 tty_local_input(input, '\n');
                 clear_line();

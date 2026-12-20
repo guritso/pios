@@ -4,7 +4,9 @@
 /* PiOS ABI. Only implemented flags are advertised. */
 enum { TCGETS = 0x5401, TCSETS, TCSETSW, TCSETSF,
        TIOCGPGRP = 0x540f, TIOCGWINSZ = 0x5413, TIOCSWINSZ,
-       TIOCGPTY = 0x5601 };
+       TIOCGPTY = 0x5601, TIOCENTERALT, TIOCLEAVEALT, TIOCALTWAIT };
+/* TIOCENTERALT flags. Editors may leave the cursor visible. */
+enum { TTY_ALT_HIDE_CURSOR = 1 };
 enum { ISIG = 1, ICANON = 2, ECHO = 8, ICRNL = 256, OPOST = 1, ONLCR = 4 };
 enum { VINTR, VQUIT, VERASE, VKILL, VEOF, VTIME, VMIN, VSUSP, NCCS };
 struct termios {

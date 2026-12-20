@@ -4,6 +4,7 @@
 #include <slirp/libslirp.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include <unistd.h>
 static struct pollfd fds[64];
@@ -53,7 +54,8 @@ static void error(const char *msg, void *arg)
 }
 int main(int argc, char **argv)
 {
-    if (argc != 2)
+    int ready = argc == 3 && !strcmp(argv[2], "--ready");
+    if (argc != 2 && !ready)
         return 1;
     SlirpConfig cfg = {.version = 1, .in_enabled = true};
     inet_pton(AF_INET, "10.0.2.0", &cfg.vnetwork);
@@ -71,6 +73,10 @@ int main(int argc, char **argv)
     struct in_addr host = {htonl(INADDR_LOOPBACK)};
     if (!net || slirp_add_hostfwd(net, 0, host, atoi(argv[1]), cfg.vdhcp_start, 22))
         return 2;
+    if (ready) {
+        puts("READY");
+        fflush(stdout);
+    }
     for (;;) {
         uint32_t timeout = 50;
         nfds = 0;

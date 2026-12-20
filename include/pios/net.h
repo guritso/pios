@@ -16,6 +16,12 @@ void net_offline(void);
 void net_drop(int pid);
 int net_ticket_pending(const char *ticket);
 void net_info(char *out);
+void net_touch(const char *ticket);
+void net_speed_progress(const char *ticket, unsigned done, unsigned total, unsigned elapsed_ms);
 void net_foreground_status(int pid, const char *id, char *out);
 void net_next(char *out);
+unsigned net_package_size(uint32_t id);
 void net_fragment(uint32_t id, unsigned offset, const uint8_t *data, unsigned len, char *out);
+
+void net_pkg_connect(uint32_t id, const char *url);
+void net_pkg_bytes(uint32_t id, unsigned done, unsigned total);

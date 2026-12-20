@@ -99,8 +99,8 @@ static int apply(int first, int end, int boot)
         if (!e->source || e->noauto) continue;
         int rc = i == TMP ? tmp_mount_sd() :
                  i == RAM_SWAP ? swap_enable_ram(e->kib) : swap_enable_sd(e->source,e->kib);
-        klog("fstab", i == TMP ? "/tmp" : e->source, errno_text(rc));
-        if (rc && !e->nofail && !err) err = rc;
+        klog("fstab", i == TMP ? "/tmp" : e->source, rc > 0 ? "pending" : errno_text(rc));
+        if (rc < 0 && !e->nofail && !err) err = rc;
     }
     return err;
 }

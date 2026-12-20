@@ -181,10 +181,77 @@ void fd_close_all(struct proc *p)
             fd_close(p, i);
 }
 
+void pipe_end_close(struct pfd *e)
+{
+    if (e->type != FD_PIPE) return;
+    unsigned idx = e->index;
+    if (idx < MAX_PIPES && pipes[idx].used) {
+        struct kpipe *pipe = &pipes[idx];
+        if ((e->flags & 3) == O_RDONLY) {
+            if (pipe->readers)
+                pipe->readers--;
+        } else {
+            if (pipe->writers)
+                pipe->writers--;
+        }
+        if (!pipe->readers && !pipe->writers) {
+            if (pipe->buf)
+                page_free((uintptr_t)pipe->buf);
+            memset(pipe, 0, sizeof *pipe);
+        }
+    }
+    memset(e, 0, sizeof *e);
+}
+
+long pipe_end_read(struct pfd *e, void *buf, uint32_t len)
+{
+    if (e->type != FD_PIPE || !fd_readable(e)) return -EBADF_;
+    if (e->index >= MAX_PIPES || !pipes[e->index].used)
+        return -EBADF_;
+    struct kpipe *pipe = &pipes[e->index];
+    if (!pipe->count) {
+        if (!pipe->writers)
+            return 0;
+        return -EAGAIN_;
+    }
+    uint32_t n = len < pipe->count ? len : pipe->count;
+    uint8_t *dst = (uint8_t *)buf;
+    for (uint32_t i = 0; i < n; ++i) {
+        dst[i] = pipe->buf[pipe->head];
+        pipe->head = (pipe->head + 1) % PIPE_CAPACITY;
+    }
+    pipe->count -= n;
+    return (long)n;
+}
+
+long pipe_end_write(struct pfd *e, const void *buf, uint32_t len)
+{
+    if (e->type != FD_PIPE || !fd_writable(e)) return -EBADF_;
+    if (e->index >= MAX_PIPES || !pipes[e->index].used)
+        return -EBADF_;
+    struct kpipe *pipe = &pipes[e->index];
+    if (!pipe->readers)
+        return -EPIPE_;
+    if (!len)
+        return 0;
+    unsigned free = PIPE_CAPACITY - pipe->count;
+    if (!free || (len <= PIPE_CAPACITY && free < len))
+        return -EAGAIN_;
+    uint32_t n = len < free ? len : free;
+    const uint8_t *src = (const uint8_t *)buf;
+    for (uint32_t i = 0; i < n; ++i) {
+        pipe->buf[pipe->tail] = src[i];
+        pipe->tail = (pipe->tail + 1) % PIPE_CAPACITY;
+    }
+    pipe->count += n;
+    return (long)n;
+}
+
 int fd_close(struct proc *p, int fd)
 {
     if (!p || fd < 0 || fd >= MAX_FDS || p->fds[fd].type == FD_NONE)
         return -EBADF_;
+    int rc = 0;
     struct pfd *e = &p->fds[fd];
     if (e->type == FD_FB) {
         log_device(p, 1, "close");
@@ -198,7 +265,7 @@ int fd_close(struct proc *p, int fd)
             if (kfiles[idx].refs)
                 kfiles[idx].refs--;
             if (!kfiles[idx].refs) {
-                f_close(&kfiles[idx].fil);
+                rc = map_fr(f_close(&kfiles[idx].fil));
                 memset(&kfiles[idx], 0, sizeof kfiles[idx]);
             }
         }
@@ -224,25 +291,10 @@ int fd_close(struct proc *p, int fd)
             }
         }
     } else if (e->type == FD_PIPE) {
-        unsigned idx = e->index;
-        if (idx < MAX_PIPES && pipes[idx].used) {
-            struct kpipe *pipe = &pipes[idx];
-            if ((e->flags & 3) == O_RDONLY) {
-                if (pipe->readers)
-                    pipe->readers--;
-            } else {
-                if (pipe->writers)
-                    pipe->writers--;
-            }
-            if (!pipe->readers && !pipe->writers) {
-                if (pipe->buf)
-                    page_free((uintptr_t)pipe->buf);
-                memset(pipe, 0, sizeof *pipe);
-            }
-        }
+        pipe_end_close(e);
     }
     memset(e, 0, sizeof *e);
-    return 0;
+    return rc;
 }
 
 static int virtual_kind(const char *rooted)
@@ -514,22 +566,7 @@ long fd_read(struct proc *p, int fd, void *buf, uint32_t len)
         return n;
     }
     if (e->type == FD_PIPE) {
-        if (e->index >= MAX_PIPES || !pipes[e->index].used)
-            return -EBADF_;
-        struct kpipe *pipe = &pipes[e->index];
-        if (!pipe->count) {
-            if (!pipe->writers)
-                return 0;
-            return -EAGAIN_;
-        }
-        uint32_t n = len < pipe->count ? len : pipe->count;
-        uint8_t *dst = (uint8_t *)buf;
-        for (uint32_t i = 0; i < n; ++i) {
-            dst[i] = pipe->buf[pipe->head];
-            pipe->head = (pipe->head + 1) % PIPE_CAPACITY;
-        }
-        pipe->count -= n;
-        return (long)n;
+        return pipe_end_read(e, buf, len);
     }
     return e->type == FD_DIR ? -EISDIR_ : -EBADF_;
 }
@@ -560,26 +597,19 @@ long fd_write(struct proc *p, int fd, const void *buf, uint32_t len)
         return n;
     }
     if (e->type == FD_PIPE) {
-        if (e->index >= MAX_PIPES || !pipes[e->index].used)
-            return -EBADF_;
-        struct kpipe *pipe = &pipes[e->index];
-        if (!pipe->readers)
-            return -EPIPE_;
-        if (!len)
-            return 0;
-        unsigned free = PIPE_CAPACITY - pipe->count;
-        if (!free || (len <= PIPE_CAPACITY && free < len))
-            return -EAGAIN_;
-        uint32_t n = len < free ? len : free;
-        const uint8_t *src = (const uint8_t *)buf;
-        for (uint32_t i = 0; i < n; ++i) {
-            pipe->buf[pipe->tail] = src[i];
-            pipe->tail = (pipe->tail + 1) % PIPE_CAPACITY;
-        }
-        pipe->count += n;
-        return (long)n;
+        return pipe_end_write(e, buf, len);
     }
     return e->type == FD_DIR || e->type == FD_VIRTUAL ? -EISDIR_ : -EBADF_;
+}
+
+int fd_regular_size(struct proc *p, int fd, uint32_t *size)
+{
+    if (!p || !size || (unsigned)fd >= MAX_FDS || p->fds[fd].type != FD_FAT)
+        return -EBADF_;
+    unsigned i = p->fds[fd].index;
+    if (i >= MAX_OPEN_FILES || !kfiles[i].used) return -EBADF_;
+    *size = f_size(&kfiles[i].fil);
+    return 0;
 }
 
 long fd_lseek(struct proc *p, int fd, int32_t offset, int whence)
@@ -635,7 +665,7 @@ long fd_lseek(struct proc *p, int fd, int32_t offset, int whence)
     return -EINVAL_;
 }
 
-int fd_getdents(struct proc *p, int fd, char *name, uint32_t cap)
+int fd_getdents(struct proc *p, int fd, char *name, uint32_t cap, int exact)
 {
     if (!p || fd < 0 || fd >= MAX_FDS || p->fds[fd].type != FD_DIR)
         return -EBADF_;
@@ -680,6 +710,11 @@ int fd_getdents(struct proc *p, int fd, char *name, uint32_t cap)
         return 0;
     const char *s = info.fname;
     unsigned slen = (unsigned)strlen(s);
+    if (exact) {
+        if (slen + 1 > cap) return -ENAMETOOLONG_;
+        memcpy(name, s, slen + 1);
+        return (info.fattrib & AM_DIR) ? 2 : 1;
+    }
     if (slen > 120 && info.altname[0]) {
         s = info.altname;
         slen = (unsigned)strlen(s);
@@ -747,5 +782,20 @@ int fd_pipe(struct proc *p, int out[2])
     p->fds[wfd].index = (uint16_t)(pipe - pipes);
     out[0] = rfd;
     out[1] = wfd;
+    return 0;
+}
+
+/* Transfer both references from a new pipe. No extra writer may survive EOF. */
+int fd_pipe_stdio(struct proc *child, int fd, struct pfd *peer)
+{
+    if ((unsigned)fd > 2 || child->fds[fd].type != FD_CONSOLE) return -EINVAL_;
+    int ends[2];
+    int rc = fd_pipe(child, ends);
+    if (rc) return rc;
+    fd_close(child, fd);
+    child->fds[fd] = child->fds[ends[fd != 0]];
+    *peer = child->fds[ends[fd == 0]];
+    free_fd_slot(child, ends[0]);
+    free_fd_slot(child, ends[1]);
     return 0;
 }

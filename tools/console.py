@@ -636,7 +636,9 @@ def shell_loop(control, args, *, on_prompt=None):
                     continue
                 if isinstance(control, socket.socket):
                     drain_output(control)
-                prefix = "vita:" + cwd + "$ "
+                if cwd == "/root" or cwd.startswith("/root/"):
+                    cwd = "~" + cwd[5:]
+                prefix = cwd + " $ "
                 if on_prompt is not None:
                     on_prompt()
             line = command_line(args) if args else read_command(control, prefix)

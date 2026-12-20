@@ -99,8 +99,12 @@ char *strncpy(char *dst, const char *src, size_t len) {
 
 char *strncat(char *dst, const char *src, size_t len) {
 	char *d = dst;
-	while (*d++);
-	strncpy(d, src, len);
+	while (*d) ++d;
+	while (len && *src) {
+		*d++ = *src++;
+		--len;
+	}
+	*d = '\0';
 	return dst;
 }
 

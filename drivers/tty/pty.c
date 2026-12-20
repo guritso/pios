@@ -18,13 +18,51 @@ static void emit(struct pty *p, unsigned char c)
     p->output[(p->start + p->used++) % PTY_QUEUE] = c;
 }
 
+static const char alt_enter[] = "\033[?1049h";
+static const char cursor_hide[] = "\033[?25l";
+static const char alt_leave[] = "\033[?1049l\033[?25h";
+
+static unsigned output_limit(const struct pty *p)
+{
+    /* Always leave space to restore the display, even if the owner is killed
+     * with a full output queue. The restore follows all pending frame bytes. */
+    return PTY_QUEUE - (p->alt_owner ? sizeof alt_leave - 1 : 0);
+}
+
+int pty_enter_alt(struct pty *p, int pid, unsigned flags)
+{
+    if (p->alt_owner == pid) return 0;
+    if (p->alt_owner) return -EBUSY_;
+    unsigned hide = flags & TTY_ALT_HIDE_CURSOR ? sizeof cursor_hide - 1 : 0;
+    if (PTY_QUEUE - p->used < sizeof alt_enter + sizeof alt_leave - 2 + hide)
+        return -EAGAIN_;
+    for (unsigned i = 0; i < sizeof alt_enter - 1; i++) emit(p, alt_enter[i]);
+    for (unsigned i = 0; i < hide; i++) emit(p, cursor_hide[i]);
+    p->alt_owner = pid;
+    p->alt_saved_lflag = p->attr.c_lflag;
+    p->attr.c_lflag &= ~(ICANON | ECHO);
+    p->ready += p->edit;
+    p->edit = 0;
+    return 1;
+}
+
+void pty_leave_alt(struct pty *p, int pid)
+{
+    if (!pid || p->alt_owner != pid) return;
+    for (unsigned i = 0; i < sizeof alt_leave - 1; i++) emit(p, alt_leave[i]);
+    p->alt_owner = 0;
+    p->attr.c_lflag = p->alt_saved_lflag;
+    /* Keys typed into the app do not become commands on the main screen. */
+    p->head = p->ready = p->edit = 0;
+}
+
 int pty_slave_write(struct pty *p, const void *src, unsigned len)
 {
     const unsigned char *s = src;
     unsigned i = 0;
     for (; i < len; ++i) {
         int cr = s[i] == '\n' && (p->attr.c_oflag & (OPOST | ONLCR)) == (OPOST | ONLCR);
-        if (p->used + 1 + cr > PTY_QUEUE) break;
+        if (p->used + 1 + cr > output_limit(p)) break;
         if (cr) emit(p, '\r');
         emit(p, s[i]);
     }
@@ -63,7 +101,7 @@ int pty_receive(struct pty *p, unsigned char c, int *sig)
             return 1;
         }
     }
-    if (echo && PTY_QUEUE - p->used < 3) return 0;
+    if (echo && output_limit(p) - p->used < 3) return 0;
     if (canon && c && (c == cc[VERASE] || c == cc[VKILL])) {
         if (p->edit) {
             if (c == cc[VKILL]) {

@@ -299,6 +299,28 @@ class ProcTests(unittest.TestCase):
         self.assertEqual(self.wait(p2), 7)
         self.assertEqual(self.call("page_free_count"), self.initial_free_pages)
 
+    def test_board_yield_returns_to_driver_loop(self):
+        code, entry = compile_user(
+            r"""
+            void _start(void) {
+                sys_write(1, "a", 1);
+                sys_yield();
+                sys_write(1, "b", 1);
+                sys_exit(0);
+            }
+            """
+        )
+        pid = self.spawn(code, entry)
+        # After emulated MMU setup select board dispatch, with a fixed
+        # millisecond clock. No timer interrupt can cause this switch.
+        self.cpu.mem_map(0x81003000, 0x1000)
+        self.cpu.mem_write(self.addr["platform"], bytes(4))
+        self.call("proc_run")
+        self.assertEqual(self.stdout(), "a")
+        self.call("proc_run")
+        self.assertEqual(self.stdout(), "ab")
+        self.assertEqual(self.wait(pid), 0)
+
     def test_timer_irq_preemption_and_sigkill(self):
         spinner, ent1 = compile_user(
             r"""

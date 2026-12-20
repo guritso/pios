@@ -8,7 +8,13 @@ struct task {
     unsigned period, next, runs;
     int paused;
 };
-enum { TASK_BT, TASK_TTY, TASK_LCD, TASK_NET, TASK_REMOTE, TASK_COPY, TASK_COUNT };
+enum {
+    TASK_BT, TASK_TTY, TASK_LCD, TASK_NET,
+#ifndef PIOS_PAN
+    TASK_REMOTE,
+#endif
+    TASK_COPY, TASK_COUNT
+};
 /* tty1 and the legacy pane are permanent; pts1..3 are scoped to host sockets. */
 enum terminal { TTY_LOCAL, TTY_REMOTE, TTY_FIRST_TAB };
 extern struct task tasks[TASK_COUNT];
@@ -22,7 +28,9 @@ void log_read(const char *, char *);
 void log_read_skip(unsigned, char *);
 enum platform { VITA_BOARD, UNICORN_ARM, NATIVE_SIM };
 extern volatile unsigned platform;
+#ifndef PIOS_PAN
 extern unsigned auth_rx, auth_tx;
+#endif
 extern int online, shutdown_pending;
 #define CLEAR_SCREEN "\033[2J\033[H"
 void schedule(unsigned);
@@ -42,11 +50,16 @@ static inline void shell_submit(enum terminal tty, const char *in, char *out)
 #define shell_submit shell
 #endif
 void files(enum terminal, const char *, char *, char *);
+#ifndef PIOS_PAN
 int remote_direct(const uint8_t *);
 int direct_login(void);
 void remote_init(const uint8_t *);
 void remote_enqueue(const uint8_t *, unsigned);
 void remoted(void);
 int remote_send(const uint8_t *, unsigned);
+#endif
 void complete_local(char *, char *, const char *const *);
 void shell_tab(char *, char *);
+
+void board_io_checkpoint(void);
+extern unsigned lcd_busy_ms, user_dispatch_ms;

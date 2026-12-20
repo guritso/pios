@@ -35,11 +35,76 @@ __attribute__((noinline, used)) static void line_at(int x, int y, const char *te
     }
 }
 
-__attribute__((noinline)) static void present(void)
+#include "drivers/video/hud.h"
+
+static uint16_t last_plane_pixels[HUD_W * HUD_H];
+static struct vita_plane last_plane;
+
+/* Unicorn emulates the display bus at this boundary, not the compositor. */
+__attribute__((noinline, used))
+static void lcd_submit(const uint16_t *next, const uint16_t *previous,
+                       const struct vita_plane *plane, const struct vita_plane *old_plane)
 {
-    if (!previous_valid || memcmp(frame, previous_frame, FRAME_BYTES)) {
-        vita_update_rows(frame, previous_valid ? previous_frame : NULL);
+    vita_update_rows(next, previous, plane, old_plane, board_io_checkpoint);
+}
+
+static int scene_changed(const struct vita_plane *plane)
+{
+    if (!previous_valid || !plane->pixels)
+        return 1;
+    for (unsigned y = 0; y < HEIGHT; ++y) {
+        const uint16_t *cur = frame + y * WIDTH, *old = previous_frame + y * WIDTH;
+        if (y < plane->y || y - plane->y >= plane->h) {
+            if (memcmp(cur, old, WIDTH * sizeof *cur)) return 1;
+        } else if (memcmp(cur, old, plane->x * sizeof *cur) ||
+            memcmp(cur + plane->x + plane->w, old + plane->x + plane->w,
+                   (WIDTH - plane->x - plane->w) * sizeof *cur)) return 1;
+    }
+    return 0;
+}
+
+static void present(void)
+{
+    int source = !previous_valid || memcmp(frame, previous_frame, FRAME_BYTES);
+    int scene = source && scene_changed(&hud_plane);
+    const struct vita_plane *plane = hud_plane.pixels ? &hud_plane : NULL;
+    const struct vita_plane *old = last_plane.pixels ? &last_plane : NULL;
+    int overlay = !!plane != !!old ||
+        (plane && old && (plane->x != old->x || plane->y != old->y ||
+                         plane->w != old->w || plane->h != old->h ||
+                         memcmp(plane->pixels, old->pixels, sizeof last_plane_pixels)));
+    if (scene || overlay) {
+        lcd_submit(frame, previous_valid ? previous_frame : NULL, plane, old);
+        if (scene && hud_owner) hud_presented();
+    }
+    if (source) {
         memcpy(previous_frame, frame, FRAME_BYTES);
         previous_valid = 1;
     }
+    if (overlay) {
+        if (plane) {
+            last_plane = *plane;
+            memcpy(last_plane_pixels, plane->pixels, sizeof last_plane_pixels);
+            last_plane.pixels = last_plane_pixels;
+        } else last_plane.pixels = NULL;
+    }
+}
+
+__attribute__((noinline, used)) int display_capture(uint8_t *out)
+{
+    if (!previous_valid) return -EAGAIN_;
+    if ((rotation & 1u) == 0) return -ENODEV_;
+    /* The compositor runs on this same kernel thread. While this syscall
+     * copies the previous submission, neither base nor HUD can be changed. */
+    for (int y = 0; y < FB_HEIGHT; ++y)
+        for (int x = 0; x < FB_WIDTH; ++x) {
+            unsigned i = position(x, y);
+            unsigned px = (i % WIDTH) - last_plane.x;
+            unsigned py = (i / WIDTH) - last_plane.y;
+            uint16_t rgb = last_plane.pixels && px < last_plane.w && py < last_plane.h
+                ? last_plane.pixels[py * last_plane.w + px] : previous_frame[i];
+            *out++ = rgb & 255;
+            *out++ = rgb >> 8;
+        }
+    return 0;
 }

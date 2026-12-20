@@ -122,17 +122,24 @@ int repo_list(const char *page, char *out)
 
 int repo_url(const char *name, char *out)
 {
+    char base[81];
+    strcpy(base, repo_source.base);
+    size_t blen = strlen(base);
+    while (blen > 1 && base[blen - 1] == '/')
+        base[--blen] = 0;
     if (!*name) {
-        sprintf(out, "GET %s/index.bin", repo_source.base);
+        sprintf(out, "GET %s/index.bin", base);
         return 0;
     }
     const uint8_t *p = repo_record(name);
     if (!p) return index_data ? -ENOENT_ : -ENODATA_;
-    char *end = out + sprintf(out, "GET %s/pool/", repo_source.base);
+    char *end = out + sprintf(out, "GET %s/pool/", base);
     for (unsigned j = 0; j < 32; j++) end += sprintf(end, "%02x", (unsigned)p[28+j]);
     strcpy(end, ".elf");
     return 0;
 }
+
+unsigned repo_record_size(const uint8_t *p) { return le32(p + 24); }
 
 int repo_matches(const uint8_t *p, unsigned size, const uint8_t *digest)
 {
@@ -192,6 +199,8 @@ int repo_accept_index(uint8_t *data, unsigned size)
 {
     int rc = validate(data, size);
     if (rc) return rc;
+    if (tmp_sd_path() && !mounted && !index_data)
+        repo_restore();
     unsigned seq = le32(data + 8);
     if (seq < serial || (seq == serial &&
         (stride(data) != stride(index_data) || index_count != le32(data + 12) ||

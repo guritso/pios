@@ -1,7 +1,32 @@
 /* The ARM shell owns its line editor. Children inherit the saved tty mode. */
-enum { HIST = 16 };
-static char history[HIST][LINE_CAP];
-static unsigned history_count, next_history;
+enum { HIST = 16, HIST_BYTES = HIST * LINE_CAP };
+static char history[HIST_BYTES];
+static uint16_t history_len[HIST];
+static unsigned history_count, history_bytes;
+
+static void remember_line(unsigned len)
+{
+    unsigned drop = 0, oldest = 0;
+    while (history_count - oldest >= HIST || history_bytes - drop + len > HIST_BYTES)
+        drop += history_len[oldest++];
+    if (oldest) {
+        history_bytes -= drop;
+        history_count -= oldest;
+        for (unsigned i = 0; i < history_bytes; i++) history[i] = history[i + drop];
+        for (unsigned i = 0; i < history_count; i++) history_len[i] = history_len[i + oldest];
+    }
+    copy_str(history + history_bytes, line);
+    history_len[history_count++] = len;
+    history_bytes += len;
+}
+
+static const char *history_at(unsigned depth)
+{
+    unsigned offset = history_bytes;
+    for (unsigned i = history_count; depth--;)
+        offset -= history_len[--i];
+    return history + offset;
+}
 
 static void move_cursor(unsigned n, char dir)
 {
@@ -18,7 +43,7 @@ static void complete_word(unsigned *used)
     base = first;
     for (unsigned i = first; i < *used; ++i)
         if (line[i] == '/') base = i + 1;
-    char dir[LINE_CAP], name[PROC_PATH], match[PROC_PATH];
+    char dir[SHELL_LINE_CAP], name[PROC_PATH], match[PROC_PATH];
     unsigned n = base - first;
     for (unsigned i = 0; i < n; i++) dir[i] = line[first+i];
     dir[n] = 0;
@@ -40,7 +65,7 @@ static void complete_word(unsigned *used)
         }
     }
     sys_close(fd);
-    if (!matches || base + common + 1 >= LINE_CAP) return;
+    if (!matches || base + common + 1 >= SHELL_LINE_CAP) return;
     for (unsigned i = prefix; i < common; ++i) line[(*used)++] = match[i];
     if (matches == 1) line[(*used)++] = last == 2 ? '/' : ' ';
     line[*used] = 0;
@@ -54,8 +79,9 @@ static int read_command(char *buf)
 static int edit_command(void)
 {
     struct termios saved;
-    char draft[LINE_CAP], cwd[PROC_PATH];
+    char draft[SHELL_LINE_CAP], cwd[PROC_PATH];
     unsigned used = 0, pos = 0, depth = 0, esc = 0;
+    int overflow = 0;
     if (tcgetattr(0, &saved)) return -1;
     struct termios edit = saved;
     int editing = (saved.c_lflag & (ICANON | ECHO)) == (ICANON | ECHO);
@@ -64,9 +90,17 @@ static int edit_command(void)
         edit.c_cc[VMIN] = 1;
         if (tcsetattr(0, TCSETS, &edit)) return -1;
     }
-    put("vita:");
-    if (sys_getcwd(cwd, sizeof cwd) >= 0) put(cwd);
-    put("$ ");
+    if (sys_getcwd(cwd, sizeof cwd) >= 0) {
+        const char *home = getenv("HOME");
+        if (!home) home = "/root";
+        unsigned n = 0;
+        while (home[n] && home[n] == cwd[n]) ++n;
+        if (n && !home[n] && (!cwd[n] || cwd[n] == '/')) {
+            put("~");
+            put(cwd + n);
+        } else put(cwd);
+    } else put("?");
+    put(" $ ");
     line[0] = 0;
     int rc;
     for (;;) {
@@ -77,8 +111,20 @@ static int edit_command(void)
             if (editing) put("\n");
             break;
         }
+        if (overflow) {
+            /* Once input was lost only an explicit line reset can make
+             * the visible prefix safe to edit or submit again. */
+            if (editing && c == 21) {
+                move_cursor(pos, 'D');
+                put("\033[K");
+                used = pos = depth = esc = overflow = 0;
+                line[0] = 0;
+            }
+            continue;
+        }
         if (!editing) {
-            if (used + 1 < LINE_CAP && c) line[used++] = c;
+            if (used + 1 == sizeof line || !c) overflow = 1;
+            else line[used++] = c;
             continue;
         }
         unsigned old = pos;
@@ -104,7 +150,7 @@ static int edit_command(void)
                 ++depth;
             } else if (c == 14 && depth) --depth;
             else continue;
-            copy_str(line, depth ? history[(next_history + HIST - depth)%HIST] : draft);
+            copy_str(line, depth ? history_at(depth) : draft);
             used = pos = text_len(line);
         } else if (c == 9 && pos == used) {
             complete_word(&used);
@@ -122,7 +168,12 @@ static int edit_command(void)
         } else if (c == 11) {
             used = pos;
             line[used] = 0;
-        } else if (c >= 32 && c <= 126 && used + 1 < LINE_CAP) {
+        } else if (c >= 32 && c <= 126) {
+            if (used + 1 == sizeof line) {
+                overflow = 1;
+                put("\a");
+                continue;
+            }
             for (unsigned i = used; i > pos; --i) line[i] = line[i-1];
             line[pos++] = c;
             line[++used] = 0;
@@ -137,10 +188,10 @@ static int edit_command(void)
     line[used] = 0;
     if (!rc) return -1;
     if (rc == -EINTR_ && editing) put("^C\n");
-    if (used && editing) {
-        copy_str(history[next_history], line);
-        next_history = (next_history+1)%HIST;
-        if (history_count < HIST) history_count++;
+    if (overflow && rc == 1) {
+        command_too_long();
+        return 0;
     }
+    if (used && editing) remember_line(used + 1);
     return used;
 }

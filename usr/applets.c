@@ -1,6 +1,7 @@
 /* The resident applet ELF. Every name runs in its own USR-mode process. */
 #include "pkg_cli.h"
 #include "env.h"
+#include "pios/service.h"
 
 static char cbuf[OUT_CAP], pbuf[PROC_PATH], abuf[PROC_PATH];
 static char top_out[OUT_CAP], top_tmp[OUT_CAP];
@@ -111,20 +112,49 @@ static void cmd_light(const char *arg)
         put("OK");
 }
 
+static int write_bytes(const char *s, unsigned n);
+
+static int stream_output(void)
+{
+    int fd = svc3(SYS_FDTYPE, 1, 0, 0);
+    return fd == FD_PIPE || fd == FD_FAT || sys_ioctl(1, TIOCGPTY, 0) == 1;
+}
+
+static int print_dir_name(const char *name, unsigned len, int raw)
+{
+    if (raw) return write_bytes(name, len);
+    unsigned start = 0;
+    const char hex[] = "0123456789abcdef";
+    for (unsigned i = 0; i < len; ++i) {
+        unsigned char c = name[i];
+        if (c >= 32 && c < 127) continue;
+        int rc = write_bytes(name + start, i - start);
+        char esc[] = {'\\', 'x', hex[c >> 4], hex[c & 15]};
+        if (!rc) rc = write_bytes(esc, sizeof esc);
+        if (rc) return rc;
+        start = i + 1;
+    }
+    return write_bytes(name + start, len - start);
+}
+
 static void cmd_ls(int argc, char **argv)
 {
-    const char *first = argc > 1 ? argv[1] : "";
-    const char *offset_arg = argc > 2 ? argv[2] : "";
-    if (argc > 3 || sys_getcwd(pbuf, sizeof pbuf) < 0 || !shell_canon(pbuf, first, abuf)) {
+    int all = argc > 1 && str_eq(argv[1], "--all");
+    int first_arg = 1 + all;
+    int has_offset = argc > first_arg + 1;
+    int stream = all || (!has_offset && stream_output());
+    const char *first = argc > first_arg ? argv[first_arg] : "";
+    const char *offset_arg = has_offset ? argv[first_arg + 1] : "";
+    if (argc > 3 || (all && has_offset) || sys_getcwd(pbuf, sizeof pbuf) < 0 || !shell_canon(pbuf, first, abuf)) {
         sys_fslog(FSLOG_LS, -EINVAL_);
         fail(-EINVAL_);
         return;
     }
-    if (str_eq(abuf, "/")) {
+    if (!stream && str_eq(abuf, "/")) {
         put("/tmp /sd /internal /stock /proc /bin /etc /dev");
         return;
     }
-    if (str_eq(abuf, "/proc")) {
+    if (!stream && str_eq(abuf, "/proc")) {
         put("version uptime meminfo tasks net kmsg");
         return;
     }
@@ -143,8 +173,13 @@ static void cmd_ls(int argc, char **argv)
     unsigned used = 0, seen = 0;
     cbuf[0] = 0;
     int rc = 0;
+    char entry[256]; /* FatFs returns at most 255 OEM bytes plus NUL. */
+    int output = svc3(SYS_FDTYPE, 1, 0, 0);
+    int raw = output == FD_PIPE || output == FD_FAT;
     for (;;) {
-        int kind = sys_getdents(fd, pbuf, sizeof pbuf);
+        int kind = stream ? sys_getdents_full(fd, entry, sizeof entry)
+                          : sys_getdents(fd, pbuf, sizeof pbuf);
+        const char *name = stream ? entry : pbuf;
         if (kind < 0) {
             rc = kind;
             break;
@@ -155,7 +190,14 @@ static void cmd_ls(int argc, char **argv)
             ++seen;
             continue;
         }
-        unsigned slen = text_len(pbuf);
+        unsigned slen = text_len(name);
+        if (stream) {
+            rc = print_dir_name(name, slen, raw);
+            if (!rc) rc = write_bytes(kind == 2 ? "/\n" : "\n", kind == 2 ? 2 : 1);
+            if (rc) break;
+            ++seen;
+            continue;
+        }
         if (used + slen + 24 >= OUT_CAP) {
             append_text(cbuf, &used, OUT_CAP, "[offset ");
             append_uint(cbuf, &used, OUT_CAP, seen);
@@ -175,6 +217,7 @@ static void cmd_ls(int argc, char **argv)
         fail(rc);
         return;
     }
+    if (stream) return;
     if (used && cbuf[used - 1] == '\n') {
         --used;
         cbuf[used] = 0;
@@ -333,9 +376,9 @@ static void cmd_mount(int argc, const char *first, const char *second)
     }
     if (argc == 3 && str_eq(first,"/tmp") && str_eq(second,"sd")) {
         int rc=(int)svc3(SYS_TMP_SD,0,0,0);
-        sys_fslog(FSLOG_MOUNT,rc);
+        sys_fslog(FSLOG_MOUNT,rc > 0 ? 0 : rc);
         if (rc < 0) fail(rc);
-        else put("OK");
+        else put(rc > 0 ? "pending: SD scan" : "OK");
         return;
     }
     if (argc != 2 || !*first) {
@@ -461,6 +504,33 @@ static void do_top(void)
 #include "cli.h"
 #include "applet_help.h"
 #include "filters.h"
+
+static void dmesg_all(void)
+{
+    unsigned serial, count, missed = 0;
+    int rc = sys_klog("@snapshot", cbuf, sizeof cbuf);
+    if (rc < 0) { fail(rc); return; }
+    char *end = cbuf;
+    while (*end && *end != ' ') end++;
+    if (!*end) { fail(-EIO_); return; }
+    *end++ = 0;
+    if (!parse_u32(cbuf, &serial) || !parse_u32(end, &count)) { fail(-EIO_); return; }
+    for (unsigned i = 0; i < count; i++) {
+        char arg[20] = "@record:";
+        unsigned used = 8;
+        append_uint(arg, &used, sizeof arg, serial + i);
+        rc = sys_klog(arg, cbuf, sizeof cbuf);
+        if (rc == -EAGAIN_) { missed++; continue; }
+        if (rc < 0) { fail(rc); return; }
+        rc = write_bytes(cbuf, text_len(cbuf));
+        if (!rc) rc = write_bytes("\n", 1);
+        if (rc) { fail(rc); return; }
+    }
+    if (missed) {
+        success = 0;
+        err_text("dmesg: records overwritten during read\n");
+    }
+}
 #include "monitor.h"
 
 static const char *basename(const char *s)
@@ -481,7 +551,10 @@ static void cmd_network(enum applet app, int argc, char **argv)
     unsigned op;
     if (app == APP_net) {
         if (argc == 1) op = NET_OP_INFO;
-        else { put("net (status); Ctrl+C cancels a foreground request"); success = 0; return; }
+        else if (argc == 3 && str_eq(argv[1], "speedtest")) {
+            op = NET_OP_SPEEDTEST;
+            arg = argv[2];
+        } else { put("net [speedtest URL]; Ctrl+C cancels a foreground request"); success = 0; return; }
     } else {
         if (argc > 2) { fail(-EINVAL_); return; }
         if (app == APP_ping && str_eq(arg, "status")) {
@@ -506,30 +579,92 @@ static void cmd_network(enum applet app, int argc, char **argv)
     display(rc);
 }
 
-static void cmd_bt(int argc, const char *verb)
+#ifdef PIOS_PAN
+static void service_call(const char *name, unsigned op)
 {
-    unsigned op;
-    if (argc == 1 || (argc == 2 && str_eq(verb, "status"))) op = BT_OP_STATUS;
-    else if (argc == 2 && str_eq(verb, "reconnect")) op = BT_OP_RECONNECT;
-    else if (argc == 2 && str_eq(verb, "pause")) op = BT_OP_PAUSE;
-    else if (argc == 2 && str_eq(verb, "resume")) op = BT_OP_RESUME;
-    else {
-        put("bt status | reconnect | pause | resume");
+    int rc = (int)svc4(SYS_SERVICE, op, (uint32_t)(uintptr_t)name,
+                       (uint32_t)(uintptr_t)cbuf, sizeof cbuf);
+    if (rc == -EPERM_) {
+        put("EPERM: use tty1");
         success = 0;
         return;
     }
-    int rc = (int)svc3(SYS_BT, op, (uint32_t)(uintptr_t)cbuf, sizeof cbuf);
-    if (rc == -EPERM_) {
-        put("EPERM: use Vita keypad");
-        success = 0;
-    } else if (rc == -EBUSY_) {
-        put("EBUSY: check bt status");
-        success = 0;
-    } else if (rc < 0 || op == BT_OP_STATUS) {
-        display(rc);
-    } else {
-        put(op == BT_OP_PAUSE ? "Pause requested" : "Reconnect requested");
+    display(rc);
+}
+
+static void cmd_service(int argc, char **argv)
+{
+    if (argc == 2 && str_eq(argv[1], "--status-all")) {
+        int newline = stream_output();
+        for (unsigned cursor = 0; ; cursor++) {
+            int rc = (int)svc4(SYS_SERVICE, SERVICE_LIST_ENTRY, cursor,
+                               (uint32_t)(uintptr_t)cbuf, sizeof cbuf);
+            if (rc == -EINVAL_ && !cursor) { service_call("", SERVICE_LIST); return; }
+            if (rc < 0) { fail(rc); return; }
+            if (!rc) return;
+            if (cursor && !newline) put("\n");
+            rc = write_bytes(cbuf, text_len(cbuf));
+            if (!rc && newline) rc = write_bytes("\n", 1);
+            if (rc) { fail(rc); return; }
+        }
     }
+    if (argc != 3) { fail(-EINVAL_); return; }
+    const char *action = argv[2];
+    unsigned op;
+    if (str_eq(action, "status")) op = SERVICE_STATUS;
+    else if (str_eq(action, "start")) op = SERVICE_START;
+    else if (str_eq(action, "stop")) op = SERVICE_STOP;
+    else if (str_eq(action, "restart")) op = SERVICE_RESTART;
+    else { fail(-EINVAL_); return; }
+    service_call(argv[1], op);
+}
+
+#endif
+static void cmd_bt(int argc, char **argv)
+{
+    const char *verb = argc > 1 ? argv[1] : "status";
+    unsigned op, index = 0;
+#ifdef PIOS_PAN
+    if (argc == 2 && (str_eq(verb, "on") || str_eq(verb, "off"))) {
+        service_call("bluetooth", str_eq(verb, "on") ? SERVICE_START : SERVICE_STOP);
+        return;
+    }
+#endif
+    if (argc == 3 && str_eq(verb, "scan") && str_eq(argv[2], "stop"))
+        op = BT_OP_SCAN_STOP;
+    else if (argc == 3 && (str_eq(verb, "pair") || str_eq(verb, "connect"))) {
+        if (!parse_u32(argv[2], &index) || !index) { fail(-EINVAL_); return; }
+        op = str_eq(verb, "pair") ? BT_OP_PAIR : BT_OP_CONNECT;
+    } else if (argc > 2) { fail(-EINVAL_); return; }
+    else if (str_eq(verb, "status")) op = BT_OP_STATUS;
+    else if (str_eq(verb, "scan")) op = BT_OP_SCAN;
+    else if (str_eq(verb, "list")) op = BT_OP_LIST;
+    else if (str_eq(verb, "paired")) op = BT_OP_PAIRED;
+    else if (str_eq(verb, "forget")) op = BT_OP_FORGET;
+    else if (str_eq(verb, "stats")) op = BT_OP_STATS;
+    else if (str_eq(verb, "reconnect") || str_eq(verb, "connect")) op = BT_OP_RECONNECT;
+    else if (str_eq(verb, "pause") || str_eq(verb, "disconnect")) op = BT_OP_PAUSE;
+    else if (str_eq(verb, "resume")) op = BT_OP_RESUME;
+    else { put("Use bt --help"); success = 0; return; }
+    do {
+        if (op == BT_OP_LIST) index++;
+        cbuf[0] = 0;
+        int rc = (int)svc4(SYS_BT, op, (uint32_t)(uintptr_t)cbuf, sizeof cbuf, index);
+        if (rc == -ENOENT_ && op == BT_OP_LIST) {
+            if (index == 1) put("No devices. Use bt scan");
+            return;
+        }
+        if (rc == -EPERM_) { put("EPERM: use tty1"); success = 0; return; }
+        if (rc == -EBUSY_) {
+            put(op == BT_OP_SCAN ? "EBUSY: bt status\nIf linked: bt disconnect" : "EBUSY: check bt status");
+            success = 0;
+            return;
+        }
+        if (rc < 0 || *cbuf) display(rc);
+        else put(op == BT_OP_PAUSE ? "Pause requested" : "Reconnect requested");
+        if (rc < 0 || op != BT_OP_LIST) return;
+        put("\n");
+    } while (1);
 }
 
 static int suffix_eq(const char *a, const char *lower)
@@ -667,12 +802,18 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
         cmd_filter(app, argc, argv); break;
     case APP_stty: cmd_stty(argc, argv); break;
     case APP_file: cmd_file(argc, argv); break;
-    case APP_bt: cmd_bt(argc, arg); break;
+#ifdef PIOS_PAN
+    case APP_service: cmd_service(argc, argv); break;
+    case APP_sshd:
+        if (argc == 1) service_call("sshd", SERVICE_START);
+        else fail(-EINVAL_);
+        break;
+#endif
+    case APP_bt: cmd_bt(argc, argv); break;
     case APP_swapon: case APP_swapoff: cmd_swap(app, argc, argv); break;
     case APP_cat:
         if (argc <= 2 && (argc == 1 || str_eq(arg, "-") ||
-            svc3(SYS_FDTYPE, 1, 0, 0) == FD_PIPE || sys_ioctl(1, TIOCGPTY, 0) == 1 ||
-            sys_ioctl(0, TIOCGPTY, 0) == 1)) {
+            stream_output() || sys_ioctl(0, TIOCGPTY, 0) == 1)) {
             int fd = argc == 1 || str_eq(arg, "-") ? 0 : sys_open(arg, O_RDONLY);
             int rc = fd < 0 ? fd : stream_copy(fd);
             if (fd > 0) sys_close(fd);
@@ -684,7 +825,9 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
             break;
         }
         cmd_cat(argc, argv); break;
-    case APP_clear: put("\033[2J\033[H"); break;
+    case APP_clear:
+        put(sys_ioctl(1, TIOCGPTY, 0) == 1 ? "\033[2J\033[3J\033[H" : "\033[2J\033[H");
+        break;
     case APP_cp: case APP_mv: cmd_copy(argc, argv, app == APP_mv); break;
     case APP_cpu:
         if (argc == 1) display(sys_cpu());
@@ -702,7 +845,8 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
                               app == APP_lsblk ? 2 : argc == 2));
         break;
     case APP_dmesg: case APP_logs:
-        if (argc == 3 && str_eq(arg, "-b") && text_len(argv[2]) <= 2) {
+        if (argc == 2 && str_eq(arg, "--all")) dmesg_all();
+        else if (argc == 3 && str_eq(arg, "-b") && text_len(argv[2]) <= 2) {
             copy_str(pbuf, "-b");
             copy_str(pbuf + 2, argv[2]);
             display(sys_klog(pbuf, cbuf, sizeof cbuf));
@@ -740,8 +884,8 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
         }
         break;
     case APP_ps:
-        if (svc3(SYS_FDTYPE, 1, 0, 0) == FD_PIPE || sys_ioctl(1, TIOCGPTY, 0) == 1) {
-            process_table(0);
+        if (stream_output()) {
+            process_table(0, 0);
         } else display(read_all("/proc/tasks", cbuf, sizeof cbuf));
         break;
     case APP_pwd: display(sys_getcwd(cbuf, sizeof cbuf)); break;

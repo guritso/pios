@@ -33,6 +33,13 @@ static inline unsigned bt_receive_begin(void)
     return n;
 }
 
+/* The payload is aligned shared SRAM, separate from the size and
+ * doorbell registers. Read complete words only, preserving the tail. */
+static inline uint32_t bt_receive_word(unsigned offset)
+{
+    return BT_MMIO(0x301005f4u + offset);
+}
+
 static inline uint8_t bt_receive_byte(unsigned offset)
 {
     return BT_RX[offset];

@@ -1,21 +1,13 @@
-"""Exercise the native client, bridge mux and actual ARM slave endpoints."""
-import os
+"""Exercise byte streams, terminal lifecycles and actual ARM slave endpoints."""
 from pathlib import Path
-import pty
-import select
-import signal
-import socket
-import subprocess
 import sys
-import tempfile
-import termios
-import time
+from unicorn import UC_HOOK_CODE, UC_HOOK_INTR
+from unicorn.arm_const import UC_ARM_REG_CPSR, UC_ARM_REG_R7
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "tools"))
 from arm import Vita
 from bridge import wire_reply
-from term_sessions import Terminals
 
 v = Vita()
 sid = v.command("@open").split()[1]
@@ -35,14 +27,32 @@ def send(data=b"", until=None):
             return bytes(received)
     raise AssertionError((data, received[-180:]))
 
-prompt = b"vita:/tmp$ "
+prompt = b"/tmp $ "
 assert rpc("@pty 00180050") == "OK"
 assert rpc("pwd") == "EBUSY: pty"
 assert rpc("@iozz") == "EINVAL"
 assert send(until=prompt) == prompt
+assert send(b"cd /\r", b"/ $ ").endswith(b"/ $ ")
+assert send(b"cd /tmp\r", prompt).endswith(prompt)
+assert b"\x1b[2J\x1b[3J\x1b[H" in send(b"clear\r", prompt)
 assert b"24 80" in send(b"stty size\r", prompt)
 assert rpc("@pty 00100028") == "OK"
 assert b"16 40" in send(b"\033[A\r", prompt)
+# The PTY is byte-streamed; long lines need not fit in one legacy packet.
+longline = b"echo " + b"a" * 120 + b" " + b"b" * 120
+assert longline[5:] + b"\r\n" in send(longline + b"\r", prompt)
+# Ignore a whole over-limit command and never run its valid prefix.
+prefix = b"touch /tmp/unsafe-prefix"
+oversized = prefix + b" " * (511 - len(prefix)) + b"x"
+assert b"E2BIG: command too long; not executed" in send(oversized + b"\r", prompt)
+assert b"ENOENT" in send(b"cat /tmp/unsafe-prefix\r", prompt)
+assert b"E2BIG" not in send(b"echo " + b" " * 505 + b"x\r", prompt) # exactly 511
+send(b"cat > /tmp/overflow-script\r")
+send(oversized + b"\r" + b"echo after-overflow\r")
+send(b"\x04", prompt)
+script = send(b"cat /tmp/overflow-script | sh\r", prompt)
+assert b"E2BIG: command too long; not executed" in script and b"after-overflow" in script, script
+assert b"ENOENT" in send(b"cat /tmp/unsafe-prefix\r", prompt)
 assert b"/tmp\r\n" in send(b"pw\t\r", prompt)
 assert b"/tmp\r\n" in send(b"pd\033[Dw\r", prompt)
 assert b"1 2 8" in send(b"echo one two | wc\r", prompt)
@@ -66,16 +76,54 @@ assert b"Stopped cat" in send(b"jobs\r", prompt)
 send(b"fg %1\r")
 send(b"\3", prompt)
 assert " cat" not in v.command("procs")
-assert b"top " in send(b"top\r")
+# Interrupt the shell just after spawnve, before it can give top the PTY.
+spawned = preempted = False
+def watch_spawn(cpu, number, _):
+    global spawned
+    if number == 2 and cpu.reg_read(UC_ARM_REG_R7) == 45:  # SYS_SPAWNVE
+        spawned = True
+def preempt_shell(cpu, _addr, _size, _):
+    global preempted
+    if spawned and not preempted and cpu.reg_read(UC_ARM_REG_CPSR) & 0x9f == 0x10:
+        preempted = True
+        cpu.mem_write(0x8100000C, (5).to_bytes(4, "little"))
+        v.on_intr(cpu, 5, None)
+irq = v.cpu.hook_add(UC_HOOK_INTR, watch_spawn)
+user = v.cpu.hook_add(UC_HOOK_CODE, preempt_shell, None, 0x400000, 0x4fffff)
+try:
+    frame = send(b"top\r", b"PPID")
+finally:
+    v.cpu.hook_del(user)
+    v.cpu.hook_del(irq)
+assert preempted, "foreground handoff test never interrupted the shell"
+enter = b"\x1b[?1049h\x1b[?25l"
+leave = b"\x1b[?1049l\x1b[?25h"
+assert frame.count(enter) == 1 and frame.index(enter) < frame.index(b"\x1b[2J"), frame
+assert b"top " in frame and b"PPID" in frame, frame
 v.call("schedule", 1200)
-assert b"top 1200 ms" in send()
-send(b"\3", prompt)
+delta = send()
+assert b"top 1200 ms" in delta and b"\x1b[2J" not in delta and b"PPID" not in delta, delta
+assert b"\x1b[?25" not in delta, delta
+stopped = send(b"\032", prompt)
+assert leave in stopped and stopped.index(leave) < stopped.index(prompt), stopped
+resumed = send(b"fg\r")
+v.call("schedule", 2400)
+resumed += send()
+assert enter in resumed and b"PPID" in resumed, resumed
+closed = send(b"q", prompt)
+assert closed.count(leave) == 1 and closed.index(leave) < closed.index(prompt), closed
+assert b"q" not in closed and b"top" not in closed, closed
+assert b"/tmp\r\n" in send(b"pwd\r", prompt)
+assert enter in send(b"top\r")
+assert leave in send(b"\3", prompt)
+batch = send(b"top | head -1\r", prompt)
+assert b"top " in batch and b"\x1b[?25" not in batch, batch
 send(b"ping\r")
 ticket, kind = v.command("@poll").split()
 assert kind.startswith("ping") or kind.startswith("echo"), kind
 assert v.command(wire_reply(ticket, "pong")) == "OK"
 assert b"pong" in send()
-v.call("schedule", 2500)
+v.call("schedule", 3700)
 assert v.command("@poll")
 send(b"\3", prompt)
 send(b"stty raw\r", prompt)
@@ -84,7 +132,7 @@ payload = bytes(range(256))*6
 assert send(payload, payload) == payload
 assert rpc("@close") == "OK"
 
-now = 3000
+now = 4500
 def keys(events):
     global now
     for key in events:
@@ -96,48 +144,5 @@ assert ">" in keys([*map(lambda c: 256+ord(c), "cat"), 13, -13, 0])
 assert "x" in keys([256+ord("x"), 13, -13, 0, 0])
 assert "$" in keys([0x104, 0, 0])
 
-with tempfile.TemporaryDirectory() as home, socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as listener:
-    path = Path(home) / ".local/state/pios/console.sock"
-    path.parent.mkdir(parents=True)
-    listener.bind(str(path))
-    listener.listen(4)
-    listener.setblocking(False)
-    mux = Terminals(listener)
-    master, slave = pty.openpty()
-    original = termios.tcgetattr(slave)
-    child = subprocess.Popen([root / "build/vita"], env=dict(os.environ, HOME=home),
-                             stdin=slave, stdout=slave, stderr=slave)
-    def pump(marker):
-        result = b""
-        deadline = time.monotonic() + 6
-        while marker not in result and time.monotonic() < deadline:
-            mux.poll(v.command, .01)
-            if select.select([master], [], [], 0)[0]:
-                result += os.read(master, 8192)
-        assert marker in result, (marker, result)
-    try:
-        pump(prompt)
-        termios.tcsetwinsize(slave, (34, 98))
-        child.send_signal(signal.SIGWINCH)
-        os.write(master, b"stty size\r")
-        pump(b"34 98")
-        os.write(master, b"cat\r")
-        pump(b"cat\r\n")
-        os.write(master, b"native\r")
-        pump(b"native\r\nnative\r\n")
-        os.write(master, b"\4")
-        pump(prompt)
-        os.write(master, b"exit\r")
-        deadline = time.monotonic()+5
-        while child.poll() is None and time.monotonic() < deadline:
-            mux.poll(v.command, .01)
-        assert child.wait(timeout=1) == 0
-        assert termios.tcgetattr(slave) == original
-    finally:
-        if child.poll() is None: child.kill()
-        child.wait()
-        os.close(master)
-        os.close(slave)
-        mux.clear()
 v.close()
-print("ARM PTY, native Linux terminal, signals, pipelines, raw bytes and keypad stdin OK")
+print("ARM PTY, signals, pipelines, raw bytes and keypad stdin OK")

@@ -3,22 +3,34 @@ OBJDIR = arm
 vpath %.c ../drivers/tty ../drivers/input ../init ../kernel ../mm ../usr ../drivers ../drivers/mmc ../drivers/mtd ../vendor/fatfs ../drivers/bluetooth ../net/bluetooth ../net ../fs ../crypto ../arch/arm
 vpath %.s ../arch/arm
 TWO_STAGE = 0
-APP_OBJS1 = $(addprefix arm/app/,main.o heap.o page.o proc.o pty.o swap.o mmu.o trap.o update.o bluetooth.o channel.o sched.o log.o shell.o time.o block.o bin.o vfs.o fstab.o fd.o copy.o nv.o media.o sd_ro.o ff.o ffunicode.o remote.o queue.o repository.o package.o monocypher.o console.o events.o)
+ifneq ($(PAN),1)
+LEGACY_CHANNEL = channel.o
+LEGACY_REMOTE = remote.o
+endif
+APP_OBJS1 = $(addprefix arm/app/,main.o heap.o page.o proc.o pty.o swap.o mmu.o trap.o update.o bluetooth.o $(LEGACY_CHANNEL) sched.o log.o shell.o time.o block.o bin.o vfs.o fstab.o fd.o copy.o nv.o media.o sd_ro.o ff.o ffunicode.o $(LEGACY_REMOTE) queue.o repository.o package.o monocypher.o console.o events.o)
 SH_ELF = arm/sh_user.elf
 APP_ELF = arm/applets.elf
 APP_OBJS1 += arm/app/sh_elf.o arm/app/apps_elf.o
 ifeq ($(PAN),1)
 include ../net/pan/sources.mk
 APP_CFLAGS += -DPIOS_PAN -I../net/pan
-vpath %.c ../net/pan
+vpath %.c ../net/pan ../net/ssh
 ifeq ($(PAN_TEST),1)
 vpath %.c ../tests
 APP_OBJS1 += arm/app/pan_loop.o
 arm/app/pan_loop.o: APP_CFLAGS += $(PAN_FLAGS)
 endif
-APP_OBJS1 += arm/app/pan_abi.o $(PAN_OBJS) arm/app/pan.o arm/app/sshd.o arm/app/ip_requests.o
-arm/app/pan.o arm/app/sshd.o arm/app/ip_requests.o: APP_CFLAGS += $(PAN_FLAGS)
+APP_OBJS1 += arm/app/service.o arm/app/pan_abi.o $(PAN_OBJS) arm/app/pan.o arm/app/config.o arm/app/server.o arm/app/sftp_fs.o arm/app/ip_requests.o arm/app/pan_repo.o
+arm/app/pan.o: ../net/pan/credits.h ../drivers/bluetooth/mailbox.h ../net/pan/rx.h ../net/pan/tx.h
+arm/app/pan.o arm/app/config.o arm/app/server.o arm/app/sftp_fs.o arm/app/ip_requests.o arm/app/pan_repo.o: APP_CFLAGS += $(PAN_FLAGS)
 PAN_OBJS = $(addprefix arm/pan/,$(addsuffix .o,$(PAN_FILES)))
+# Keep service slice boundaries at actual object-file edges. LTO would
+# merge wolfCrypt into unrelated sections and could inline a shared callback.
+$(filter arm/pan/wolfssl/wolfcrypt/src/%,$(PAN_OBJS)): APP_CFLAGS += -fno-lto
+SSH_PORT_OBJS = arm/app/server.o arm/app/sftp_fs.o $(filter arm/pan/wolfssh/%,$(PAN_OBJS))
+$(SSH_PORT_OBJS): APP_CFLAGS += -I../net/ssh -include ../net/ssh/wolfssh_port.h
+$(SSH_PORT_OBJS): ../net/ssh/wolfssh_port.h ../net/ssh/myFilesystem.h
+arm/app/sftp_fs.o arm/pan/wolfssh/src/wolfsftp.o: APP_CFLAGS += -DPIOS_SFTP_ERRNO
 arm/pan/%.o: ../build-pan-src/%.c ../net/pan/user_settings.h ../net/pan/lwipopts.h ../net/pan/btstack_config.h
 	@mkdir -p $(@D)
 	$(call compile_cc,$(APP_CFLAGS) $(PAN_FLAGS))
@@ -31,7 +43,7 @@ LDSCRIPT = ../arch/arm/vita.ld
 APP_CFLAGS += -DPI_SD_READ_DMA=1 -DPI_SD_WRITE_TRIAL=1 -std=c99 -I.. -I../include -I$(SYSDIR) -I$(SDK)/fpmenu
 
 ## The loader copies segments; nmagic removes file padding, not MMU page alignment.
-USER_FLAGS = -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector \
+USER_FLAGS = $(if $(filter 1,$(PAN)),-DPIOS_PAN) -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector \
     -fno-asynchronous-unwind-tables -fno-unwind-tables -I../include \
     -Wl,-T,../arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-n -Wl,--strip-all
 arm/app/proc.o arm/app/pty.o: ../drivers/tty/pty.h ../include/pios/termios.h
@@ -53,7 +65,8 @@ arm/app/apps_elf.o: $(APP_ELF) ../tools/embed.py | objdir
 
 arm/app/bin.o arm/app/shell.o: ../include/pios/applets.def
 
-arm/app/console.o: ../drivers/video/fb.h ../include/pios/display.h ../include/pios/proc.h
+arm/app/console.o: ../drivers/video/rotate.h ../drivers/video/fb.h ../drivers/video/lcd.h ../drivers/video/hud.h ../drivers/video/display.h ../include/pios/display.h ../include/pios/proc.h $(SYSDIR)/syscode.h
+arm/app/proc.o: ../include/pios/display.h ../include/pios/input.h
 arm/app/fd.o: ../include/pios/display.h ../include/pios/proc.h
 
 arm/app/console.o arm/app/fd.o arm/app/events.o: ../include/pios/input.h

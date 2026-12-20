@@ -84,6 +84,52 @@ class Repository(unittest.TestCase):
 
             for line in ("pkg -Sl", "pkg -S hello"):
                 self.assertEqual(cmd(line), "No index. Run pkg -Sy")
+            # PTY exercise: one signed refresh and one install under the
+            # same foreground command, including a refused invalid refresh.
+            sid = cmd("@open").split()[1]
+            prefix = "@s" + sid + ":"
+            self.assertEqual(cmd(prefix + "@pty 00180050"), "OK")
+            def terminal(keys=b""):
+                result = bytearray()
+                for _ in range(120):
+                    reply = cmd(prefix + "@io" + keys[:54].hex())
+                    self.assertEqual(reply[0], "+", reply)
+                    keys = keys[int(reply[1:3], 16):]
+                    result.extend(bytes.fromhex(reply[3:]))
+                    if not keys and len(reply) == 3:
+                        break
+                return bytes(result)
+
+            def deliver(blob, suffix):
+                poll = cmd("@pkgpoll")
+                self.assertEqual(poll[9:], "GET " + url + "/" + suffix)
+                log = terminal()
+                for frame in packet_stream(poll[:8], blob):
+                    answer = cmd(frame)
+                    if answer != "OK":
+                        self.assertEqual(answer, "EACCES")
+                        break
+                return log + terminal()
+
+            terminal()
+            log = terminal(b"pkg -Sy hello\r")
+            invalid = signed(1)
+            log += deliver(invalid[:-1] + bytes([invalid[-1] ^ 1]), "index.bin")
+            self.assertIn(b"EACCES", log)
+            self.assertEqual(cmd("@pkgpoll"), "")
+            log = terminal(b"pkg -Sy hello\r")
+            log += deliver(signed(1), "index.bin")
+            log += deliver(data, "pool/" + h + ".elf")
+            for needle in ("GET " + url + "/index.bin", "Installing hello",
+                           "GET " + url + "/pool/" + h + ".elf", "[##########] 100%",
+                           "installed /bin/hello"):
+                self.assertIn(needle.encode(), log)
+            log = terminal(b"pkg -R hello\r")
+            self.assertIn(b"Removing /bin/hello", log)
+            self.assertIn(b"removed hello", log)
+            self.assertTrue(cmd(prefix + "@io" + b"exit\r".hex()).startswith("-"))
+            boot()
+
             index = root / "index.bin"
             index.write_bytes(signed(2))
             self.assertEqual(transfer("pkg -Sy", "index.bin"), "done\ncatalog synchronized")

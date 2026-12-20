@@ -1,4 +1,4 @@
-#define CLI_VERSION "1.0.1"
+#define CLI_VERSION "1.2.0"
 #include "cli.h"
 #include "pios/bin.h"
 PIOS_PACKAGE_VERSION(CLI_VERSION);
@@ -129,9 +129,57 @@ static int download(void)
     return 0;
 }
 
+static int starts_with(const char *s, const char *p)
+{
+    while (*p)
+        if (*s++ != *p++) return 0;
+    return 1;
+}
+
+static int http_speedtest(const char *url)
+{
+    char reply[OUT_CAP], id[9];
+    int rc = sys_net(NET_OP_SPEEDTEST, url, reply, sizeof reply);
+    if (rc == -ENOSYS_) {
+        put("HTTP speedtest requires PAN");
+        return 1;
+    }
+    if (rc < 0) return rc;
+    if (text_len(reply) != 15) return -EIO_;
+    copy_str(id, reply + 7);
+    char previous[OUT_CAP] = {0};
+    const char pending[] = "pending\n";
+    if (!svc3(SYS_ISATTY, 1, 0, 0)) {
+        rc = sys_net(NET_OP_WAIT, id, reply, sizeof reply);
+    } else for (;;) {
+        rc = sys_net(NET_OP_SPEEDTEST_STATUS, id, reply, sizeof reply);
+        if (rc == -EINVAL_ || rc == -ENOSYS_) {
+            put("Live progress needs a newer PAN build.\n");
+            rc = sys_net(NET_OP_WAIT, id, reply, sizeof reply);
+            break;
+        }
+        if (rc < 0 || !starts_with(reply, pending)) break;
+        char *line = reply + sizeof pending - 1;
+        for (char *p = line; *p; ++p)
+            if (*p == '\n') *p = ' ';
+        if (!str_eq(line, previous)) {
+            copy_str(previous, line);
+            unsigned n = text_len(line);
+            line[n++] = '\n';
+            int written = sys_write(1, line, n);
+            if (written < 0) return written;
+        }
+        rc = svc3(SYS_SLEEP_MS, 500, 0, 0);
+        if (rc < 0) return rc;
+    }
+    if (rc < 0) return rc;
+    put(reply);
+    return starts_with(reply, "HTTP 200 ") ? 0 : 1;
+}
+
 __attribute__((noreturn)) void _start(int argc, char **argv)
 {
-    if (argc == 2 && cli_info("speedtest", argv[1], "speedtest [download]\n  speedtest catalog\n  speedtest echo\nMeasure bridge transfers.", 1))
+    if (argc == 2 && cli_info("speedtest", argv[1], "speedtest [download]\n  speedtest catalog\n  speedtest echo\n  speedtest http://URL\nMeasure transfers.", 1))
         sys_exit(0);
     int rc;
     if (argc == 1 || (argc == 2 && str_eq(argv[1], "download")))
@@ -144,8 +192,10 @@ __attribute__((noreturn)) void _start(int argc, char **argv)
             put("Echo unavailable\nUse speedtest catalog");
             sys_exit(1);
         }
+    } else if (argc == 2 && (starts_with(argv[1], "http://") || starts_with(argv[1], "https://"))) {
+        rc = http_speedtest(argv[1]);
     } else {
-        put("speedtest [download|catalog|echo]");
+        put("speedtest [download|catalog|echo|http://URL]");
         sys_exit(1);
     }
     if (rc < 0) put_err(rc);

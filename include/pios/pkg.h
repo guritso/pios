@@ -23,5 +23,6 @@ int store_load(const char *path, uint8_t **data, unsigned *size);
 /* Ownership of data passes to the catalog only on success. */
 int repo_accept_index(uint8_t *data, unsigned size);
 const uint8_t *repo_record(const char *name);
+unsigned repo_record_size(const uint8_t *p);
 int repo_matches(const uint8_t *p, unsigned size, const uint8_t *digest);
 const char *repo_version(const uint8_t *p);

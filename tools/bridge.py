@@ -426,7 +426,7 @@ def serve(listener, key):
         control.listen(128)
         terminals = Terminals(control)
         reconnect = False
-        print("PiOS is ready for a connection. Run make console.", flush=True)
+        print("PiOS legacy development bridge is ready.", flush=True)
         while True:
             # Fail fast on local queries while waiting for the handset.
             ready, _, _ = select.select([listener, control], [], [])

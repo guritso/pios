@@ -188,7 +188,7 @@ static int tmp_path(const char *p)
  * handle locks alone do not prevent an ancestor rename. */
 int vfs_tmp_protected(const char *rooted)
 {
-    return tmp_sd_path() && tmp_sd_reserved(rooted);
+    return (tmp_sd_path() || tmp_mount_pending()) && tmp_sd_reserved(rooted);
 }
 
 int tmp_sd_reserved(const char *rooted)
@@ -661,8 +661,10 @@ static const char *dispatch(enum terminal tty, const char *cmd, char *arg, char 
         return IS("ls") ? list(src, offset, out) : read_text(src, offset, out);
     }
     if (IS("cd") || IS("mount")) {
-        if (IS("mount") && !strcmp(full,"/tmp") && !strcmp(arg,"sd"))
-            return errno_text(tmp_mount_sd());
+        if (IS("mount") && !strcmp(full,"/tmp") && !strcmp(arg,"sd")) {
+            int rc = tmp_mount_sd();
+            return rc > 0 ? "pending: SD scan" : errno_text(rc);
+        }
         if (*arg)
             return "EINVAL";
         DIR dir;
@@ -984,4 +986,16 @@ int vfs_write_absolute(const char *path, const char *data)
     if (fr || end)
         return fs_errno(fr ? fr : end);
     return n == len ? 0 : -ENOSPC_;
+}
+
+/* Read a nonempty, bounded file in full, rejecting truncated records. */
+int fat_read_record(const char *path, void *buf, unsigned cap)
+{
+    FIL f;
+    UINT n = 0;
+    if (f_open(&f, path, FA_READ))
+        return 0;
+    unsigned len = f_size(&f);
+    int ok = len && len <= cap && !f_read(&f, buf, len, &n) && n == len;
+    return f_close(&f) || !ok ? 0 : (int)n;
 }

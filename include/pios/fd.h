@@ -12,7 +12,8 @@ int fd_open(struct proc *p, const char *path, int flags);
 long fd_read(struct proc *p, int fd, void *buf, uint32_t len);
 long fd_write(struct proc *p, int fd, const void *buf, uint32_t len);
 long fd_lseek(struct proc *p, int fd, int32_t offset, int whence);
-int fd_getdents(struct proc *p, int fd, char *name, uint32_t cap);
+int fd_regular_size(struct proc *p, int fd, uint32_t *size);
+int fd_getdents(struct proc *p, int fd, char *name, uint32_t cap, int exact);
 int fd_pipe(struct proc *p, int out[2]);
 int vfs_canon(const char *base, const char *in, char *rooted);
 int vfs_tmp_protected(const char *rooted);
@@ -24,3 +25,8 @@ int vfs_mount_path(struct proc *p, const char *path);
 int vfs_umount(const char *path);
 int vfs_move(struct proc *p, const char *src, const char *dst, int move);
 int vfs_write_absolute(const char *path, const char *data);
+
+int fd_pipe_stdio(struct proc *, int, struct pfd *);
+long pipe_end_read(struct pfd *, void *, uint32_t);
+long pipe_end_write(struct pfd *, const void *, uint32_t);
+void pipe_end_close(struct pfd *);

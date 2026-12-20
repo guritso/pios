@@ -180,6 +180,7 @@ trap_return:
 	msr	spsr_cxsf, r1
 	and	r2, r1, #0x1f
 	cmp	r2, #0x10
+	cmpne	r2, #0x1f		@ SSH continuation uses the user/system bank
 	bne	1f
 	add	r0, sp, #52
 	ldmia	r0, {sp, lr}^

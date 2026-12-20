@@ -76,7 +76,14 @@ int sys_event(int *rkey);
 void sys_brightness(unsigned val);
 void sys_framebuffer(void *base);
 void sys_start_refresh(void);
-void vita_update_rows(const uint16_t *frame, const uint16_t *old);
+/* Optional opaque plane in physical LCD coordinates, tightly packed. */
+struct vita_plane {
+    const uint16_t *pixels;
+    unsigned x, y, w, h;
+};
+void vita_update_rows(const uint16_t *frame, const uint16_t *old,
+                      const struct vita_plane *plane, const struct vita_plane *old_plane,
+                      void (*checkpoint)(void));
 void sys_wait_refresh(void);
 __attribute__((noreturn))
 void sys_exit(void);

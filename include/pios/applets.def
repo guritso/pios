@@ -34,6 +34,10 @@ APP(ps)
 APP(pwd)
 APP(rm)
 APP(rmdir)
+#ifdef PIOS_PAN
+APP(service)
+APP(sshd)
+#endif
 APP(shutdown)
 APP(start)
 APP(stop)

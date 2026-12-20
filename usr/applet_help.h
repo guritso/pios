@@ -13,7 +13,13 @@ static const char *const names[] = {
 
 /* Keep individual lines within the 26-column hardware terminal. */
 static const char *const usage[APP_COUNT] = {
-    [APP_bt] = "bt [status]\n  bt reconnect\n  bt pause\n  bt resume\nControl from tty1.",
+#ifdef PIOS_PAN
+    [APP_service] = "service --status-all\nservice NAME ACTION\n  status start stop\n  restart\nChanges require tty1.\n\n  service sshd status",
+    [APP_sshd] = "sshd\nStart the SSH service.\nSee service --help.",
+    [APP_bt] = "bt [status] | stats\n  bt scan [stop] | list\n  bt paired\n  bt pair N | connect [N]\n  bt disconnect | forget\n  bt on | off\n  bt pause | resume\nControl from tty1.\nN comes from bt list.",
+#else
+    [APP_bt] = "bt [status]\n  bt pause | resume\n  bt reconnect\nControl from tty1.",
+#endif
     [APP_grep] = "grep [-F] TEXT [FILE]\nMatch literal text.",
     [APP_head] = "head [-n N] [FILE]\nPrint the first N lines.",
     [APP_tail] = "tail [-n N] [FILE]\nPrint the last N lines.",
@@ -24,7 +30,11 @@ static const char *const usage[APP_COUNT] = {
     [APP_cp] = "cp SOURCE DEST\nCopy to a new file.\n\n  cp /tmp/a /sd/a",
     [APP_cpu] = "cpu [OFFSET]\nShow CPU measurements.",
     [APP_df] = "df [-h]\nShow volume usage.\n  -h  readable sizes",
-    [APP_dmesg] = "dmesg [OFFSET]\n  dmesg -b [INDEX]\nLast BT loss, newest first\n\n  dmesg 5",
+#ifdef PIOS_PAN
+    [APP_dmesg] = "dmesg [OFFSET | --all]\nKernel log\n\n  dmesg 5",
+#else
+    [APP_dmesg] = "dmesg [OFFSET | --all]\n  dmesg -b [INDEX]\nLast BT loss, newest first\n\n  dmesg 5",
+#endif
     [APP_echo] = "echo [TEXT ...]\nPrint arguments.\n\n  echo hello",
     [APP_env] = "env [NAME=VALUE ...]\n  [COMMAND ...]\nList or set variables.",
     [APP_nohup] = "nohup COMMAND [ARG ...]\nIgnore hangup. Append\nterminal output to\nnohup.out.",
@@ -35,12 +45,12 @@ static const char *const usage[APP_COUNT] = {
     [APP_jobs] = "jobs\nShow copy progress.",
     [APP_light] = "light LEVEL\nSet display brightness.\n\n  light 45",
     [APP_logs] = "logs [OFFSET]\n  logs -b [INDEX]\nLast BT loss, newest first\n\n  logs 5",
-    [APP_ls] = "ls [DIR [OFFSET]]\nList directory entries.\n\n  ls /bin 10",
+    [APP_ls] = "ls [DIR [OFFSET]]\n  ls --all [DIR]\nList directory entries.\n\n  ls /bin 10",
     [APP_lsblk] = "lsblk\nList storage devices.",
     [APP_mkdir] = "mkdir DIR\nCreate a directory.\n\n  mkdir /tmp/work",
     [APP_mount] = "mount [PATH]\n  mount /tmp sd\n  mount -a\nList or mount volumes.\n  -a, --all  use fstab",
     [APP_mv] = "mv SOURCE DEST\nMove to a new path.\n\n  mv a.txt b.txt",
-    [APP_net] = "net\nShow gateway status.",
+    [APP_net] = "net [speedtest URL]\nShow gateway status or\nbenchmark HTTP stream.",
     [APP_ping] = "ping [HOST]\nTest the bridge or send\nICMP via Arch. Ctrl+C\nstops repeated probes.\n\n  ping 127.0.0.1",
     [APP_procs] = "procs [PAGE]\nList user processes.",
     [APP_ps] = "ps\nList kernel tasks.",

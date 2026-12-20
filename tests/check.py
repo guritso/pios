@@ -319,9 +319,9 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.cmd("bt"), "BT unavailable")
         self.assertEqual(self.local("bt status"), "BT unavailable")
         for verb in ("pause", "resume", "reconnect"):
-            self.assertEqual(self.cmd("bt " + verb), "EPERM: use Vita keypad")
+            self.assertEqual(self.cmd("bt " + verb), "EPERM: use tty1")
             self.assertEqual(self.local("bt " + verb), "ENODEV")
-        self.assertIn("bt status", self.local("bt nonsense"))
+        self.assertIn("bt --help", self.local("bt nonsense"))
 
     def test_bridge_timeout_records_phase_and_kind_not_arguments(self):
         from unittest.mock import Mock
@@ -452,6 +452,17 @@ class Tests(unittest.TestCase):
         self.assertNotIn("hi", [r[2] for r in self.v.lines])
         self.key(*"abc", 0x103)
         self.assertEqual(self.prompt(), "")
+
+    def test_keypad_case(self):
+        self.hold(1)
+        self.key(ord("1"), ord("2"), ord("2"))
+        self.assertEqual(self.prompt(), "B")
+        self.hold(1)
+        self.key(ord("1"), ord("2"), ord("2"))
+        self.assertEqual(self.prompt(), "B22")
+        self.hold(1)
+        self.key(ord("1"), ord("2"))
+        self.assertEqual(self.prompt(), "B22a")
 
     def test_edit_rocker(self):
         self.key(*"echo ac")
@@ -1138,6 +1149,7 @@ class Tests(unittest.TestCase):
             self.assertIn("exit 0", result)
 
     def test_pkg_self_update_and_progress(self):
+        self.v.cpu.mem_write(self.v.addr["repo_source"], b"\0")  # legacy transport
         image = Path("build/pkg.elf").read_bytes()
         self.assertEqual(self.cmd("pkg version"), "pkg 1.0.0")
         self.assertEqual(self.cmd("pkg install pkg"), "EEXIST")
@@ -1157,11 +1169,11 @@ class Tests(unittest.TestCase):
                 frames = iter(packet_stream(ticket, data))
                 self.assertEqual(self.cmd(next(frames)), "OK")
                 self.assertEqual(self.cmd("@wait " + ticket),
-                                 f"pending\nDownload pkg\n0/{len(data)} B (0%)")
+                                 f"pending\nDownload pkg\n[----------] 0%\n0/{len(data)} B")
                 for _ in range(50):
                     self.assertEqual(self.cmd(next(frames)), "OK")
                 self.assertEqual(self.cmd("@wait " + ticket),
-                                 f"pending\nDownload pkg\n2000/{len(data)} B ({200000 // len(data)}%)")
+                                 f"pending\nDownload pkg\n[{'#' * (20000 // len(data))}{'-' * (10 - 20000 // len(data))}] {200000 // len(data)}%\n2000/{len(data)} B")
                 return ticket, frames
 
             ticket, frames = begin(catalog("pkg"))
@@ -1169,23 +1181,24 @@ class Tests(unittest.TestCase):
             for frame in frames:
                 self.assertEqual(self.cmd(frame), "OK")
             self.assertEqual(self.result(ticket), "updated /bin/pkg")
-            self.assertEqual(self.cmd("pkg version"), "pkg 1.0.1")
+            self.assertEqual(self.cmd("pkg version"), "pkg 1.1.0")
             self.assertEqual(self.list_bin().count("pkg"), 1)
 
-            changed = image.replace(b"1.0.1", b"1.0.2")
+            changed = image.replace(b"1.1.0", b"1.1.1")
             self.assertNotEqual(changed, image)
             ticket, frames = begin(changed)
             self.assertEqual(self.cmd("@intr " + ticket), "done\nECANCELED")
             self.assertEqual(self.cmd(next(frames)), "ENOENT")
-            self.assertEqual(self.cmd("pkg version"), "pkg 1.0.1")
+            self.assertEqual(self.cmd("pkg version"), "pkg 1.1.0")
             ticket, frames = begin(changed)
             for frame in frames:
                 self.assertEqual(self.cmd(frame), "OK")
             self.assertEqual(self.result(ticket), "updated /bin/pkg")
-            self.assertEqual(self.cmd("pkg version"), "pkg 1.0.2")
+            self.assertEqual(self.cmd("pkg version"), "pkg 1.1.1")
             self.assertEqual(Vita().command("pkg version"), "pkg 1.0.0")
 
     def test_pkg_keypad_progress(self):
+        self.v.cpu.mem_write(self.v.addr["repo_source"], b"\0")  # legacy transport
         self.key(*"pkg update pkg", 13)
         ticket, name = self.cmd("@pkgpoll").split()
         self.assertEqual(name, "pkg:update:pkg")
@@ -1193,16 +1206,20 @@ class Tests(unittest.TestCase):
         frames = packet_stream(ticket, image)
         self.assertEqual(self.cmd(next(frames)), "OK")
         self.assertEqual(self.cmd(next(frames)), "OK")
-        self.step(100)
-        rows = [text for _, _, text, _ in self.v.lines]
+        for _ in range(10):
+            self.step(100)
+            rows = [text for _, _, text, _ in self.v.lines]
+            if "Download pkg" in rows:
+                break
         self.assertIn("Download pkg", rows)
-        self.assertIn(f"40/{len(image)} B (0%)", rows)
+        self.assertIn(f"40/{len(image)} B", rows)
         self.key(0x103)
         self.step(100)
         self.assertEqual(self.cmd(next(frames)), "ENOENT")
         self.assertEqual(self.cmd("pkg version"), "pkg 1.0.0")
 
     def test_pkg_cancellation(self):
+        self.v.cpu.mem_write(self.v.addr["repo_source"], b"\0")  # legacy transport
         image = Path("build/hello.elf").read_bytes()
         t = self.submit("pkg install hello")
         self.cmd("@pkgpoll")

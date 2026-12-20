@@ -118,7 +118,13 @@ void arch_timer_init(void)
     }
     MEM4(0x80000008u) |= 1u << 4;
     MEM4(0x81000008u) = 0;
+#ifdef PIOS_PAN
+    /* Check for a pending controller mailbox every ~250 us (32 kHz clock).
+     * The scheduler independently enforces the normal user time budget. */
+    MEM4(0x81000000u) = 8u;
+#else
     MEM4(0x81000000u) = 131u;
+#endif
     MEM4(0x8100000cu) = 1u;
     /* Timer0 crosses into the RTC clock domain. Start once instead of
      * repeatedly toggling LOAD/ENABLE at the speed of the CPU. */

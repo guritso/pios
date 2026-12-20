@@ -78,12 +78,16 @@ enum {
     SYS_PKG = 43,
     /* 44 retired with the display flag. */
     SYS_SPAWNVE = 45, SYS_EXECVE = 46, SYS_GETPGRP = 47, SYS_DUP = 48, SYS_JOBCTL = 49, SYS_ISATTY = 50, SYS_READCMD = 51,
-    SYS_IOCTL = 52, SYS_SLEEP_MS = 53, SYS_PIPE2 = 54, SYS_FDTYPE = 55, SYS_PROCSTAT = 56,
+    SYS_IOCTL = 52, SYS_SLEEP_MS = 53, SYS_PIPE2 = 54, SYS_FDTYPE = 55, SYS_PROCSTAT = 56, SYS_SERVICE = 57, SYS_GETDENTS_FULL = 58, SYS_DISPLAY_HUD = 59, SYS_DISPLAY_CAPTURE = 60, SYS_ALLOC_PAGE = 61,
 };
 
 enum { SWAP_OP_STATUS = 0, SWAP_OP_OFF = 2, SWAP_OP_RAM, SWAP_OP_SD, SWAP_OP_SHOW };
 
-enum { BT_OP_STATUS, BT_OP_RECONNECT, BT_OP_PAUSE, BT_OP_RESUME };
+enum { SERVICE_LIST, SERVICE_STATUS, SERVICE_START, SERVICE_STOP, SERVICE_RESTART };
+
+enum { BT_OP_STATUS, BT_OP_RECONNECT, BT_OP_PAUSE, BT_OP_RESUME,
+       BT_OP_SCAN, BT_OP_LIST, BT_OP_PAIR, BT_OP_CONNECT, BT_OP_FORGET,
+       BT_OP_PAIRED, BT_OP_STATS, BT_OP_SCAN_STOP = 13 /* 11 and 12 retired */ };
 
 enum {
     SEEK_SET_ = 0,
@@ -119,6 +123,9 @@ enum {
     NET_OP_WAIT, /* Owner-only blocking wait for a submitted ID. */
     NET_OP_ECHO, /* Authenticated gateway payload echo. */
     NET_OP_PKG_SYNC,
+    NET_OP_SPEEDTEST,
+    NET_OP_SPEEDTEST_STATUS, /* Owner-only progress snapshot or final result. */
+    NET_OP_PKG_WATCH, /* Block until an owner-visible transfer event or completion. */
 };
 
 enum {
@@ -297,6 +304,7 @@ int proc_create_elf_mem(const void *elf, unsigned elf_size, unsigned stack_pages
                         int tty, const char *name);
 int proc_spawn_path(const char *path, unsigned stack_pages, int tty, int ppid);
 void proc_run(void);
+int proc_ssh_step(void (*run)(void *), void *arg);
 int proc_kill(int pid, int sig);
 void proc_suspend_group(int pid);
 void proc_interrupt_group(int pid);
@@ -307,11 +315,14 @@ void proc_wake_blocked(void);
 void proc_input_wake(int pid);
 void proc_net_wake(int pid);
 int tty_session_open(void);
+int tty_session_exec(const char *command, struct pfd *peer);
+int tty_session_result(int tty);
 int tty_session_lookup(unsigned id);
 void tty_session_close(int tty);
 void tty_sessions_reset(void);
 int tty_local_reading(void);
 void tty_local_input(const char *text, unsigned char end);
+int tty_master_io(int tty, const uint8_t *, unsigned *, uint8_t *, unsigned, int *);
 void tty_master(int tty, const char *command, char *reply);
 void tty_drain(int tty, char *out, int hex);
 void tty_foreground(int tty, const char *ticket, int interrupt, char *reply);

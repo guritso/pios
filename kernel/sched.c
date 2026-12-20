@@ -1,9 +1,15 @@
 #include <string.h>
 #include <stdio.h>
+#ifndef PIOS_PAN
 #include "net/bluetooth/channel.h"
+#endif
 #include "pios/storage.h"
 #include "pios.h"
 #include "pios/net.h"
+#ifdef PIOS_PAN
+#include "pios/service.h"
+#include "pan.h"
+#endif
 
 #ifdef __arm__
 volatile unsigned platform = VITA_BOARD;
@@ -15,7 +21,10 @@ int online, shutdown_pending;
 struct task tasks[] = {
     {"bt", radio, 0, 0, 0, 0},        {"tty1", keyboard, 5, 0, 0, 0},
     {"lcd", refresh, 40, 0, 0, 0},    {"net", net_tick, 100, 0, 0, 0},
-    {"remoted", remoted, 0, 0, 0, 0}, {"copy", copy_tick, 1, 0, 0, 0},
+#ifndef PIOS_PAN
+    {"remoted", remoted, 0, 0, 0, 0},
+#endif
+    {"copy", copy_tick, 1, 0, 0, 0},
 };
 
 /* Measure wall time, including kernel and device waits. Emit at most
@@ -27,13 +36,18 @@ static uint32_t task_clock(void)
     return platform == VITA_BOARD ? sys_timer_ms() : 0;
 }
 
+unsigned lcd_busy_ms, user_dispatch_ms;
 static void task_elapsed(unsigned id, unsigned start)
 {
     static unsigned last[TASK_COUNT + 2];
     unsigned end = task_clock(), elapsed = end - start;
     if (!elapsed) return;
+    if (id == TASK_LCD) lcd_busy_ms += elapsed;
+    if (id == TASK_COUNT + 1) user_dispatch_ms += elapsed;
     const char *name = id < TASK_COUNT ? tasks[id].name : id == TASK_COUNT ? "disk" : "proc";
+#ifndef PIOS_PAN
     channel_work(name, elapsed);
+#endif
     if (elapsed < 50 || (last[id] && end - last[id] < 1000)) return;
     last[id] = end;
     char status[32];
@@ -80,7 +94,14 @@ __attribute__((noinline, used)) void schedule(unsigned now)
 #ifdef __arm__
     unsigned start = task_clock();
 #endif
+#ifdef PIOS_PAN
+    services_poll();
+#endif
     disk_scan_tick();
+#if defined(PIOS_PAN) && defined(__arm__)
+    if (platform == VITA_BOARD && online && !tasks[TASK_BT].paused)
+        pan_service_pending();
+#endif
 #ifdef __arm__
     task_elapsed(TASK_COUNT, start);
     if (!shutdown_pending) {
@@ -88,5 +109,15 @@ __attribute__((noinline, used)) void schedule(unsigned now)
         proc_run();
         task_elapsed(TASK_COUNT + 1, start);
     }
+#endif
+}
+
+/* Short, nonblocking driver top halves only. Safe in long PIO loops
+ * and in the masked timer trap, never dispatch a task from here. */
+void board_io_checkpoint(void)
+{
+#ifdef PIOS_PAN
+    if (platform == VITA_BOARD && online && !tasks[TASK_BT].paused)
+        pan_rx_capture();
 #endif
 }

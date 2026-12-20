@@ -30,6 +30,8 @@ static BYTE nv_dirty[(NV_SECTORS+7)/8];
 static int sd_failed, counted_sd;
 static int tmp_sd_guard, fstab_guard;
 static DIR tmp_container, tmp_session;
+static unsigned tmp_next;
+static int tmp_scanning;
 static char tmp_native[24];
 static unsigned scan_entry, scan_free;
 static BYTE scan_buf[512];
@@ -116,7 +118,7 @@ static DRESULT check_data_fat(const FATFS *fs, LBA_t sector)
     return RES_OK;
 }
 
-static int sd_health(const char *origin)
+int sd_health(const char *origin)
 {
     static DIR root;
     fs_init();
@@ -463,6 +465,7 @@ static const char tmp_owner_path[]="1:/PIOS-TMP/OWNER.PIO";
 static const char tmp_owner[]="PiOS temporary volume v1\r\n";
 
 const char *tmp_sd_path(void) { return tmp_native[0] ? tmp_native : NULL; }
+int tmp_mount_pending(void) { return tmp_scanning; }
 
 static int sd_volume_busy(unsigned drive)
 {
@@ -523,11 +526,58 @@ static unsigned tmp_index(const char *name)
     return n+1;
 }
 
+static int tmp_scan_end(int err)
+{
+    (void)f_closedir(&tmp_container);
+    tmp_scanning = tmp_sd_guard = 0;
+    if (err) klog("/tmp", "SD mount", errno_text(err));
+    return err;
+}
+
+static int tmp_scan_step(void)
+{
+    FILINFO info;
+    /* A directory may have thousands of old sessions. Keep its cursor
+     * across scheduler turns rather than treating a work budget as ENOSPC. */
+    for (unsigned budget = 16; budget; --budget) {
+        FRESULT fr = f_readdir(&tmp_container, &info);
+        if (fr) return tmp_scan_end(fs_errno(fr));
+        if (info.fname[0]) {
+            unsigned a = tmp_index(info.fname), b = tmp_index(info.altname);
+            if (a > tmp_next) tmp_next = a;
+            if (b > tmp_next) tmp_next = b;
+            continue;
+        }
+        /* Never replace the fallback after an app has opened/populated it
+         * while we were scanning the card. */
+        if (sd_volume_busy(RAM)) return tmp_scan_end(-EBUSY_);
+        int err = ram_has_files();
+        if (err) return tmp_scan_end(err > 0 ? -EBUSY_ : err);
+        if (tmp_next > 0xfffffffu) return tmp_scan_end(-ENOSPC_);
+        char path[sizeof tmp_native];
+        sprintf(path, "%s/T%07X", tmp_container_path, tmp_next);
+        fr = f_mkdir(path);
+        if (fr) return tmp_scan_end(fr == FR_DENIED ? -ENOSPC_ : fs_errno(fr));
+        fr = f_opendir(&tmp_session, path);
+        if (fr) return tmp_scan_end(fs_errno(fr));
+        strcpy(tmp_native, path);
+        tmp_scanning = 0;
+        f_mount(NULL, "0:", 0);
+        for (unsigned i = 0; i < RAM_BLOCKS; ++i) ram_release(i);
+        f_mount(&volumes[RAM], "0:", 0);
+        klog("/tmp", "SD", path + 2);
+        if (repo_enabled()) { repo_restore(); bin_restore(); }
+        return 0;
+    }
+    return 1;
+}
+
 /* The automatic call is made before userspace runs. Later mounts are
  * explicit, and refuse to hide a populated or referenced RAM disk. */
 __attribute__((noinline,used)) int tmp_mount_sd(void)
 {
     if (tmp_native[0]) return sd_failed ? -EIO_ : 0;
+    if (tmp_scanning) return 1;
     if (copy_busy() || sd_volume_busy(RAM)) return -EBUSY_;
     int err=ram_has_files();
     if (err) return err > 0 ? -EBUSY_ : err;
@@ -554,42 +604,25 @@ __attribute__((noinline,used)) int tmp_mount_sd(void)
     fr=f_opendir(&tmp_container,tmp_container_path);
     if (fr) { err=fs_errno(fr); goto fail; }
 
-    unsigned next=0, seen=0;
-    do {
-        fr=f_readdir(&tmp_container,&info);
-        if (fr || !info.fname[0]) break;
-        unsigned a=tmp_index(info.fname), b=tmp_index(info.altname);
-        if (a>next) next=a;
-        if (b>next) next=b;
-        if (++seen >= 1024) { err=-ENOSPC_; goto fail_open; }
-    } while (1);
-    if (fr) { err=fs_errno(fr); goto fail_open; }
-    if (next > 0xfffffffu) { err=-ENOSPC_; goto fail_open; }
+    tmp_next = 0;
+    tmp_scanning = 1;
+    err = tmp_scan_step();
+    if (err > 0) klog("/tmp", "SD scan", "pending");
+    return err;
 
-    char path[sizeof tmp_native];
-    sprintf(path,"%s/T%07X",tmp_container_path,next);
-    fr=f_mkdir(path);
-    if (fr) { err=fr == FR_DENIED ? -ENOSPC_ : fs_errno(fr); goto fail_open; }
-    fr=f_opendir(&tmp_session,path);
-    if (fr) { err=fs_errno(fr); goto fail_open; }
-    strcpy(tmp_native,path);
-    f_mount(NULL,"0:",0);
-    for (unsigned i=0;i<RAM_BLOCKS;++i) ram_release(i);
-    f_mount(&volumes[RAM],"0:",0);
-    klog("/tmp","SD",path+2);
-    if (repo_enabled()) { repo_restore(); bin_restore(); }
-    return 0;
-
-fail_open:
-    (void)f_closedir(&tmp_container);
 fail:
-    tmp_sd_guard=0;
-    klog("/tmp","SD mount",err == -EEXIST_ ? "PIOS-TMP is not ours" : errno_text(err));
+    tmp_sd_guard = 0;
+    klog("/tmp", "SD mount", err == -EEXIST_ ? "PIOS-TMP is not ours" : errno_text(err));
     return err;
 }
 
 int tmp_umount(void)
 {
+    if (tmp_scanning) {
+        tmp_scan_end(0);
+        klog("/tmp", "SD scan", "cancelled");
+        return 0;
+    }
     if (!tmp_native[0]) return 0;
     if (copy_busy() || sd_volume_busy(SD)) return -EBUSY_;
     if (bin_tmp_detach()) return -EBUSY_;
@@ -606,7 +639,7 @@ void mount_status(char *out)
 {
     static const char *const kinds[] = {"unmounted", "FAT12", "FAT16", "FAT32"};
     static const char *const paths[] = {"/tmp", "/sd", "/internal", "/stock"};
-    const char *source[] = {"sparse RAM", platform == VITA_BOARD ? "card" : "image", "RAM overlay",
+    const char *source[] = {tmp_scanning ? "SD scan pending" : "sparse RAM", platform == VITA_BOARD ? "card" : "image", "RAM overlay",
                             platform == VITA_BOARD ? "NV ro" : "backup ro"};
     *out = 0;
     for (unsigned i = 0; i < FF_VOLUMES; i++) {
@@ -629,6 +662,10 @@ void mount_status(char *out)
  * buffer so lookups and the FAT window can run between reads. */
 void disk_scan_tick(void)
 {
+    if (tmp_scanning && !copy_busy()) {
+        tmp_scan_step();
+        return;
+    }
     FATFS *fs = &volumes[SD];
     if (!scan_entry || copy_busy())
         return;

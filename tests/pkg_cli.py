@@ -13,6 +13,8 @@ from tty_wire import foreground_id
 class PackageCLI(unittest.TestCase):
     def setUp(self):
         v = Vita()
+        # These fixtures exercise the legacy bridge catalog.
+        v.cpu.mem_write(v.addr["repo_source"], b"\0")
         self.addCleanup(v.close)
         self.cmd = v.command
 
@@ -59,8 +61,8 @@ class PackageCLI(unittest.TestCase):
         self.assertEqual(self.cmd("pkg -R ls"), "EROFS")
         self.assertEqual(self.cmd("pkg -Q"), "pkg 1.0.0\nother unknown")
         self.transfer("pkg", "update", Path("build/pkg.elf").read_bytes())
-        self.assertEqual(self.cmd("pkg -V"), "pkg 1.0.1")
-        self.assertEqual(self.cmd("pkg -Q pkg"), "pkg 1.0.1")
+        self.assertEqual(self.cmd("pkg -V"), "pkg 1.1.0")
+        self.assertEqual(self.cmd("pkg -Q pkg"), "pkg 1.1.0")
         self.assertEqual(self.cmd("pkg remove pkg"), "removed pkg")
         self.assertEqual(self.cmd("pkg --version"), "pkg 1.0.0")
         self.assertEqual(self.cmd("pkg -R pkg"), "EROFS")

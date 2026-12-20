@@ -8,9 +8,11 @@ int media_close(void);
 unsigned nv_open(void);
 int nv_read(unsigned, unsigned char *);
 void fs_init(void);
+int fat_read_record(const char *, void *, unsigned);
 unsigned ramdisk_bytes(void);
 const char *tmp_sd_path(void);
-int tmp_mount_sd(void);
+int tmp_mount_sd(void); /* 1 while a large directory is being scanned. */
+int tmp_mount_pending(void);
 int tmp_sd_reserved(const char *rooted);
 int sd_read_fstab(char *buf, unsigned capacity);
 void fstab_boot(void);
@@ -21,6 +23,7 @@ void disk_scan_tick(void);
 void disk_report(char *, unsigned);
 int eject_sd(void);
 int sd_swap_health(void);
+int sd_health(const char *origin); /* Preflight FAT state before managed writes. */
 void copy_tick(void);
 int copy_busy(void);
 #define PATH_CAP 160

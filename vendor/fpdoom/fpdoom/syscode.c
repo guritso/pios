@@ -562,14 +562,29 @@ static void vita_window(unsigned left, unsigned top, unsigned right, unsigned bo
     lcm_send_cmd(0x2c);
 }
 
-void vita_update_rows(const uint16_t *frame, const uint16_t *old) {
+static const uint16_t *vita_compose_row(const uint16_t *row, int width, unsigned y,
+                                        const struct vita_plane *plane, uint16_t *scratch)
+{
+    if (!plane || y < plane->y || y - plane->y >= plane->h)
+        return row;
+    memcpy(scratch, row, width * sizeof *row);
+    memcpy(scratch + plane->x, plane->pixels + (y - plane->y) * plane->w,
+           plane->w * sizeof *row);
+    return scratch;
+}
+
+void vita_update_rows(const uint16_t *frame, const uint16_t *old,
+                      const struct vita_plane *plane, const struct vita_plane *old_plane,
+                      void (*checkpoint)(void)) {
     int w = sys_data.display.w2, h = sys_data.display.h2;
+    uint16_t scratch[w], previous[w];
     lcm_set_mode(1);
     for (int y = 0; y < h; ++y) {
+        if (checkpoint && !(y & 7)) checkpoint();
         int left = 0, right = w - 1;
-        const uint16_t *row = frame + y * w;
+        const uint16_t *row = vita_compose_row(frame + y * w, w, y, plane, scratch);
         if (old) {
-            const uint16_t *prev = old + y * w;
+            const uint16_t *prev = vita_compose_row(old + y * w, w, y, old_plane, previous);
             while (left < w && row[left] == prev[left]) ++left;
             if (left == w) continue;
             while (right > left && row[right] == prev[right]) --right;

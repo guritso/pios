@@ -78,6 +78,11 @@ static inline int sys_getdents(int fd, char *name, unsigned cap)
     return (int)svc3(SYS_GETDENTS, (uint32_t)fd, (uint32_t)(uintptr_t)name, cap);
 }
 
+static inline int sys_getdents_full(int fd, char *name, unsigned cap)
+{
+    return (int)svc3(SYS_GETDENTS_FULL, (uint32_t)fd, (uint32_t)(uintptr_t)name, cap);
+}
+
 static inline int sys_mkdir(const char *path)
 {
     return (int)svc3(SYS_MKDIR, (uint32_t)(uintptr_t)path, 0, 0);

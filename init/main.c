@@ -1,5 +1,6 @@
 #ifdef PIOS_PAN
 #include "pan.h"
+#include "pios/service.h"
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,7 +11,9 @@
 #include "pios/layout.h"
 #include "pios/proc.h"
 #include "drivers/bluetooth/bluetooth.h"
+#ifndef PIOS_PAN
 #include "net/bluetooth/channel.h"
+#endif
 #include "crypto/monocypher.h"
 #include "update.h"
 
@@ -76,12 +79,14 @@ done:
     crypto_wipe(buf, capacity);
     free(buf);
 }
+#ifndef PIOS_PAN
 void channel_request(const uint8_t *data, unsigned n) { remote_enqueue(data, n); }
 
 __attribute__((noinline, used)) int remote_send(const uint8_t *data, unsigned n)
 {
     return channel_send(data, n);
 }
+#endif
 __attribute__((noinline, used)) void radio(void)
 {
     if (ready) {
@@ -111,6 +116,13 @@ int main(void)
     refresh();
     provision();
     fstab_boot();
+#ifdef PIOS_PAN
+    if (ready) {
+        service_register(&bluetooth_service);
+        service_register(&sshd_service);
+        services_poll();
+    }
+#endif
     klog("bt", "provision", ready ? "ready" : "unavailable");
     printf("PiOS USB done, BT=%d\n", ready);
     fflush(stdout);

@@ -2,7 +2,9 @@
 #include "cli.h"
 #include "env.h"
 
-static char line[LINE_CAP];
+/* Independent of the old 112-byte command-message protocol. */
+enum { SHELL_LINE_CAP = 512 };
+static char line[SHELL_LINE_CAP], words[PROC_ARG_BYTES];
 static unsigned exported;
 static char *child_env[PROC_ENVC + 1];
 static char resolved[PROC_PATH];
@@ -13,17 +15,22 @@ static int identifier(char c, int first)
            (!first && c >= '0' && c <= '9');
 }
 
-struct redirect { int fd, flags; char *path; };
+struct redirect { uint16_t path; uint8_t fd, flags; };
 /* The shortest valid redirect consumes two source bytes (>x). Reserve
  * one entry for the parser to reject a trailing operator without a path. */
-static struct redirect redirects[LINE_CAP / 2 + 1];
+static struct redirect redirects[SHELL_LINE_CAP / 2 + 1];
 static unsigned nredirect, last_job;
 static int background;
-static int pipeline, stage_pid;
+static int pipeline, stage_pid, command_status, one_shot;
+
+static void shell_error(int rc)
+{
+    if (rc < 0) command_status = 1;
+    put_err(rc);
+}
 
 static int split(char *s, char **argv)
 {
-    static char words[PROC_ARG_BYTES];
     char *out = words, *end = words + sizeof words;
     int argc = 0, target = 0;
     nredirect = background = 0;
@@ -59,7 +66,7 @@ static int split(char *s, char **argv)
             continue;
         }
         if (target) {
-            redirects[nredirect - 1].path = out;
+            redirects[nredirect - 1].path = 1 + (unsigned)(out - words);
             target = 0;
         } else {
             if (argc == PROC_ARGC) return -E2BIG_;
@@ -157,11 +164,11 @@ static void help(int argc, char **argv)
 {
     unsigned offset = 0;
     if (argc > 2 || (argc == 2 && (!*argv[1] || !parse_u32(argv[1], &offset)))) {
-        put_err(-EINVAL_);
+        shell_error(-EINVAL_);
         return;
     }
     int fd = sys_open("/bin", O_RDONLY | O_DIRECTORY);
-    if (fd < 0) { put_err(fd); return; }
+    if (fd < 0) { shell_error(fd); return; }
     char out[OUT_CAP] = "", name[PROC_NAME];
     unsigned used = 0, pos = 0;
     if (!offset) append_text(out, &used, sizeof out, "cd exit help run export unset fg bg wait kill disown");
@@ -178,7 +185,7 @@ static void help(int argc, char **argv)
         append_text(out, &used, sizeof out, name);
     }
     sys_close(fd);
-    if (kind < 0) put_err(kind);
+    if (kind < 0) shell_error(kind);
     else put(out);
 }
 
@@ -217,7 +224,8 @@ static void wait_child(int pid, unsigned id, int legacy)
 {
     int status = 0, rc;
     do { rc = sys_wait(pid, &status); } while (rc == -EINTR_);
-    if (rc < 0) put_err(rc);
+    command_status = status;
+    if (rc < 0) shell_error(rc);
     else if (status == -SIGTSTP) {
         if (!id) id = ++last_job;
         svc3(SYS_JOBCTL, JOB_TRACK, pid, id);
@@ -241,10 +249,10 @@ static int jobs(int argc, char **argv)
     int by_id = argc > 1 && argv[1][0] == '%';
     if (argc > 2 || (list && argc > 1) || (kill && argc == 1) ||
         (argc == 2 && (!parse_u32(argv[1] + by_id, &target) || !target))) {
-        put_err(-EINVAL_); return 1;
+        shell_error(-EINVAL_); return 1;
     }
     if (kill && !by_id) {
-        put_err(svc3(SYS_KILL, target, SIGTERM, 0));
+        shell_error(svc3(SYS_KILL, target, SIGTERM, 0));
         return 1;
     }
     struct job_info j, selected = {0};
@@ -260,17 +268,17 @@ static int jobs(int argc, char **argv)
         selected = j;
         if (wait) {
             int status, rc = sys_wait(j.pid, &status);
-            if (rc < 0) { put_err(rc); return 1; }
+            if (rc < 0) { shell_error(rc); return 1; }
         }
     }
     if (list) return !!cursor; /* keep the file-copy applet available */
     if (!selected.id) {
-        if (!wait || target) put_err(-ECHILD_);
-    } else if (disown) put_err(svc3(SYS_JOBCTL, JOB_DISOWN, selected.pid, 0));
-    else if (kill) put_err(svc3(SYS_JOBCTL, JOB_SIGNAL, selected.pid, SIGTERM));
+        if (!wait || target) shell_error(-ECHILD_);
+    } else if (disown) shell_error(svc3(SYS_JOBCTL, JOB_DISOWN, selected.pid, 0));
+    else if (kill) shell_error(svc3(SYS_JOBCTL, JOB_SIGNAL, selected.pid, SIGTERM));
     else if (!wait) {
         int rc = svc3(SYS_JOBCTL, fg ? JOB_FG : JOB_BG, selected.pid, 0);
-        if (rc < 0) put_err(rc);
+        if (rc < 0) shell_error(rc);
         else if (fg) wait_child(selected.pid, selected.id, 0);
     }
     return 1;
@@ -280,7 +288,7 @@ static void dispatch(int argc, char **argv)
 {
     if (pipeline) {
         stage_pid = exec_name(argc, argv, 0);
-        if (stage_pid < 0) put_err(stage_pid);
+        if (stage_pid < 0) shell_error(stage_pid);
         return;
     }
     if (jobs(argc, argv)) return;
@@ -299,10 +307,17 @@ static void dispatch(int argc, char **argv)
     }
     if (str_eq(argv[0], "export") || str_eq(argv[0], "unset")) {
         int rc = argc == 2 ? assign(argv[1], 1, str_eq(argv[0], "unset")) : -EINVAL_;
-        if (rc) put_err(rc);
+        if (rc) shell_error(rc);
         return;
     }
-    if (str_eq(argv[0], "exit") && argc == 1) sys_exit(0);
+    if (str_eq(argv[0], "exit")) {
+        unsigned code = 0;
+        if (argc > 2 || (argc == 2 && !parse_u32(argv[1], &code))) {
+            shell_error(-EINVAL_);
+            return;
+        }
+        sys_exit(code & 255);
+    }
     if (str_eq(argv[0], "help")) {
         help(argc, argv);
         return;
@@ -310,21 +325,22 @@ static void dispatch(int argc, char **argv)
     if (str_eq(argv[0], "cd")) {
         int rc = argc == 2 && *argv[1] ? sys_chdir(argv[1]) : -EINVAL_;
         sys_fslog(FSLOG_CD, rc);
-        if (rc) put_err(rc); else put("OK");
+        if (rc) shell_error(rc); else if (!one_shot) put("OK");
         return;
     }
     int legacy = str_eq(argv[0], "run");
     if (background) {
         int rc = svc3(SYS_JOBCTL, JOB_PREPARE, last_job + 1, 0);
-        if (rc < 0) { put_err(rc); return; }
+        if (rc < 0) { shell_error(rc); return; }
     }
     int pid = argc > legacy ? exec_name(argc - legacy, argv + legacy, legacy) : -EINVAL_;
     if (pid < 0) {
         if (background) svc3(SYS_JOBCTL, JOB_PREPARE, 0, 0);
         if (!legacy && pid == -ENOENT_) {
             sys_fslog(FSLOG_UNKNOWN, pid);
+            command_status = 127;
             err_text("ENOENT: help");
-        } else put_err(pid);
+        } else shell_error(pid);
         return;
     }
     if (background) {
@@ -352,7 +368,7 @@ static void execute(int argc, char **argv)
     int rc = 0;
     for (int i = 0; !rc && i < n; i++) rc = assign(argv[i], n < argc, 0);
     if (!rc && n == argc) { put("OK"); return; }
-    if (rc) put_err(rc);
+    if (rc) shell_error(rc);
     else dispatch(argc - n, argv + n);
     for (unsigned i = 0; i < sizeof saved; i++) b[i] = a[i];
     exported = flags;
@@ -368,10 +384,10 @@ static void stage(char *text, int in, int out)
 {
     char *argv[PROC_ARGC + 1];
     int argc = split(text, argv);
-    if (argc < 0) { put_err(argc); return; }
+    if (argc < 0) { shell_error(argc); return; }
     int saved[3] = {-1, -1, -1};
     int rc = 0;
-    if (pipeline && (!argc || background)) { put_err(-EINVAL_); return; }
+    if (pipeline && (!argc || background)) { shell_error(-EINVAL_); return; }
     for (int i = 0; i < 2; i++) {
         int fd = i ? out : in;
         if (fd < 0) continue;
@@ -383,13 +399,13 @@ static void stage(char *text, int in, int out)
         struct redirect *r = &redirects[i];
         int *old = &saved[r->fd];
         if (*old < 0 && (*old = duplicate(r->fd, -1)) < 0) { rc = *old; break; }
-        int fd = r->path ? sys_open(r->path, r->flags) : r->flags;
+        int fd = r->path ? sys_open(words + r->path - 1, r->flags) : r->flags;
         if (fd < 0) { rc = fd; break; }
         rc = duplicate(fd, r->fd);
         if (r->path) sys_close(fd);
         if (rc < 0) break;
     }
-    if (rc < 0) put_err(rc);
+    if (rc < 0) shell_error(rc);
     else if (argc) execute(argc, argv);
     for (int i = 0; i < 3; i++) if (saved[i] >= 0) {
         duplicate(saved[i], i);
@@ -410,18 +426,18 @@ static void run_line(char *text)
         if (quote) { if (*s == quote) quote = 0; continue; }
         if (*s == 39 || *s == '"') { quote = *s; continue; }
         if (*s == '|') {
-            if (stages == MAX_PIPES + 1) { put_err(-E2BIG_); return; }
+            if (stages == MAX_PIPES + 1) { shell_error(-E2BIG_); return; }
             *s = 0;
             parts[stages++] = s + 1;
         } else if (*s == '&' && stages > 1 && s[-1] != '>') {
             *s++ = 0;
             while (*s == ' ' || *s == '\t') s++;
-            if (*s) { put_err(-EINVAL_); return; }
+            if (*s) { shell_error(-EINVAL_); return; }
             bg = 1;
             break;
         }
     }
-    if (quote) { put_err(-EINVAL_); return; }
+    if (quote) { shell_error(-EINVAL_); return; }
     if (stages == 1) { stage(text, -1, -1); return; }
     int leader = 0, prev = -1;
     pipeline = 1;
@@ -431,7 +447,7 @@ static void run_line(char *text)
         if (!rc && leader) rc = svc3(SYS_JOBCTL, JOB_JOIN, leader, 0);
         if (!rc && !leader && bg) rc = svc3(SYS_JOBCTL, JOB_PREPARE, last_job + 1, 0);
         stage_pid = 0;
-        if (rc < 0) put_err(rc);
+        if (rc < 0) shell_error(rc);
         else stage(parts[i], prev, fds[1]);
         if (prev >= 0) sys_close(prev);
         if (fds[1] >= 0) sys_close(fds[1]);
@@ -456,13 +472,23 @@ static void run_line(char *text)
     }
 }
 
+static void command_too_long(void)
+{
+    err_text("E2BIG: command too long; not executed\n");
+}
+
 #include "line_edit.h"
 
 __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
 {
     env_init(envp);
     exported = (1u << process_env.count) - 1;
-    if (argc == 2 && cli_info("sh", argv[1], "sh\nRead commands from stdin.\nType help for commands.", 1))
+    if (argc == 3 && str_eq(argv[1], "-c")) {
+        one_shot = 1;
+        run_line(argv[2]);
+        sys_exit(command_status & 255);
+    }
+    if (argc == 2 && cli_info("sh", argv[1], "sh [-c COMMAND]\nRead commands from stdin.\nType help for commands.", 1))
         sys_exit(0);
     for (;;) {
         int interactive = sys_ioctl(0, TIOCGPTY, 0) == 1;
@@ -476,19 +502,25 @@ __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
             continue;
         }
         unsigned used = 0;
-        int interrupted = 0;
+        int interrupted = 0, overflow = 0, eof = 0;
         for (;;) {
             char c = 0;
             int n = svc3(SYS_READCMD, 0, (uintptr_t)&c, 1);
-            if (!n) sys_exit(0); /* EOF on a pipe; consoles block instead. */
+            if (!n) { eof = 1; break; } /* Pipe EOF; consoles block. */
             if (n == 1) {
                 if (c == '\n') break;
-                if (c != '\r' && used + 1 < sizeof line) line[used++] = c;
+                if (c == '\r') continue;
+                if (used + 1 == sizeof line || !c) overflow = 1;
+                if (!overflow) line[used++] = c;
             } else if (n == -EINTR_) { interrupted = 1; break; }
             else sys_exit(1);
         }
-        if (interrupted || !used) continue;
-        line[used] = 0;
-        run_line(line);
+        if (interrupted) continue;
+        if (overflow) command_too_long();
+        else if (used) {
+            line[used] = 0;
+            run_line(line);
+        }
+        if (eof) sys_exit(!!overflow);
     }
 }

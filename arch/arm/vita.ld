@@ -10,7 +10,12 @@ ENTRY(_start)
 SECTIONS {
 	.text IMAGE_START : {
 		__image_start = .;
-		*(.text._start) *(.text .text.*)
+		*(.text._start)
+		. = ALIGN(4);
+		__ssh_slice_begin = .;
+		*arm/pan/wolfssl/wolfcrypt/src/*.o(.text .text.*)
+		__ssh_slice_end = .;
+		*(.text .text.*)
 
 		. = ALIGN(4);
 		__init_array_start = .;

@@ -1,5 +1,10 @@
+#define PIOS_DISPLAY_DRIVER
+#include "pios/display.h"
+#define PIOS_INPUT_DRIVER
+#include "pios/input.h"
 #ifdef PIOS_PAN
 #include "pan.h"
+#include "pios/service.h"
 #endif
 #include <limits.h>
 #include <stdio.h>
@@ -14,7 +19,9 @@
 #include "pios/proc.h"
 #include "pios/storage.h"
 #include "pios/swap.h"
+#ifndef PIOS_PAN
 #include "net/bluetooth/channel.h"
+#endif
 
 void arch_sched_enter(struct trapframe *tf);
 void arch_sched_leave(void) __attribute__((noreturn));
@@ -81,6 +88,16 @@ static void switch_current(struct proc *next)
     current = next;
     if (next)
         dispatch_after = next->pid;
+}
+
+int display_hud_cpu(int pid, unsigned *ms)
+{
+    struct proc *p = pid > 0 ? proc_by_pid(pid) : NULL;
+    if (platform != VITA_BOARD || !p)
+        return 0;
+    charge_cpu(cpu_now());
+    *ms = p->cpu_ms;
+    return 1;
 }
 
 /* Per-terminal windows prevent one top from resetting the other. */
@@ -283,6 +300,7 @@ struct ttybuf {
     char job_out[MSG];
     unsigned job_len;
     int job_pid, job_parent, job_live, job_status, foreground_pgid;
+    int result;
     unsigned session; /* Root shell PID/generation, zero means no private tab. */
     struct cpu_sample sample;
 };
@@ -565,6 +583,8 @@ static struct proc *terminate_one(struct proc *p, int status)
 {
     if (!p || p->state == PROC_ZOMBIE || p->state == PROC_UNUSED)
         return NULL;
+    struct ttybuf *screen_tty = find_tty(p->tty);
+    if (screen_tty && screen_tty->pty) pty_leave_alt(screen_tty->pty, p->pid);
     if (current == p)
         mmu_switch_user(0);
     if (status >= 128) {
@@ -582,6 +602,7 @@ static struct proc *terminate_one(struct proc *p, int status)
     struct proc *child = NULL;
     struct ttybuf *t = find_tty(p->tty);
     if (t) {
+        if (t->session == (unsigned)p->pid) t->result = status & 255;
         if (t->job_live && t->job_pid == p->pid)
             t->job_status = status;
         child = proc_by_pid(p->waiting_pid);
@@ -609,6 +630,7 @@ static void proc_terminate(struct proc *p, int status)
         p->waiting_pid = 0;
         for (struct proc *q = procs; q; q = q->next) {
             if (p == q || q->tty != p->tty) continue;
+            if (tty && tty->pty) pty_leave_alt(tty->pty, q->pid);
             q->tty = -2;
             if (q->ppid == p->pid) q->ppid = 0;
             for (unsigned i = 0; i < MAX_FDS; i++)
@@ -1212,6 +1234,8 @@ __attribute__((noinline, used)) int proc_kill(int pid, int sig)
         if (sig == SIGCONT && !p->sig_handler[sig]) return 0;
     }
     if (sig == SIGSTOP || ((sig == SIGTSTP || sig == SIGTTIN) && !p->sig_handler[sig])) {
+        struct ttybuf *screen_tty = find_tty(p->tty);
+        if (screen_tty && screen_tty->pty) pty_leave_alt(screen_tty->pty, p->pid);
         p->state = PROC_STOPPED;
         struct proc *parent = proc_by_pid(p->ppid);
         if (parent) {
@@ -1311,6 +1335,8 @@ static void deliver_signals(struct proc *p)
             proc_terminate(p, 128 + sig);
     }
 }
+
+int log_cursor(const char *arg, char *out);
 
 static int copy_reply(struct proc *p, const char *text, uint32_t va, uint32_t cap)
 {
@@ -1462,17 +1488,17 @@ static int net_service(struct proc *p, unsigned op, uint32_t in_va, uint32_t out
         int rc = copy_string_from_user(p, in_va, arg, sizeof arg);
         if (rc) return rc;
     }
-    if (op == NET_OP_PKG_SYNC || op == NET_OP_ECHO || op == NET_OP_PING || op == NET_OP_GET || op == NET_OP_GSM || op == NET_OP_CANCEL || op == NET_OP_PKG_INSTALL || op == NET_OP_PKG_UPDATE || op == NET_OP_PKG_LIST) {
+    if (op == NET_OP_PKG_SYNC || op == NET_OP_ECHO || op == NET_OP_PING || op == NET_OP_GET || op == NET_OP_GSM || op == NET_OP_CANCEL || op == NET_OP_PKG_INSTALL || op == NET_OP_PKG_UPDATE || op == NET_OP_PKG_LIST || op == NET_OP_SPEEDTEST) {
         unsigned n = op == NET_OP_CANCEL ? 3 : sizeof "queued 12345678";
         if (cap < n) return -ENOSPC_;
         if (!user_range_ok(p, out_va, n, 1)) return -EFAULT_;
     }
-    if (op == NET_OP_WAIT) {
+    if (op == NET_OP_WAIT || op == NET_OP_PKG_WATCH) {
         if (!cap) return -EINVAL_;
         if (!user_range_ok(p, out_va, cap < MSG ? cap : MSG, 1)) return -EFAULT_;
     }
     int rc = net_call(p->pid, 0, op, arg, out);
-    if (op == NET_OP_WAIT && rc == -EAGAIN_) {
+    if ((op == NET_OP_WAIT || op == NET_OP_PKG_WATCH) && rc == -EAGAIN_) {
         strcpy(p->waiting_ticket, arg);
         capture_foreground(p, arg);
     }
@@ -1494,6 +1520,7 @@ static int task_service(unsigned op, const char *name)
     return -EINVAL_;
 }
 
+#ifndef PIOS_PAN
 static const char *bt_state(enum bt_arch_state state)
 {
     switch (state) {
@@ -1507,9 +1534,19 @@ static const char *bt_state(enum bt_arch_state state)
     }
     return "unavailable";
 }
+#endif
 
-static int bt_service(struct proc *p, unsigned op, uint32_t out_va, unsigned cap)
+static int bt_service(struct proc *p, unsigned op, uint32_t out_va, unsigned cap, unsigned index)
 {
+#ifdef PIOS_PAN
+    if (op != BT_OP_STATUS && op != BT_OP_LIST && op != BT_OP_PAIRED &&
+        op != BT_OP_STATS && p->tty != TTY_LOCAL)
+        return -EPERM_;
+    char result[MSG];
+    int rc = pan_control(op, index, result);
+    return rc ? rc : copy_reply(p, result, out_va, cap);
+#else
+    (void)index;
     if (op > BT_OP_RESUME)
         return -EINVAL_;
     /* Observation is useful over the bridge, but remote clients must not
@@ -1519,10 +1556,6 @@ static int bt_service(struct proc *p, unsigned op, uint32_t out_va, unsigned cap
     struct bt_menu_status s = channel_bt_status();
     if (op == BT_OP_STATUS) {
         char out[MSG];
-#ifdef PIOS_PAN
-        pan_info(out);
-        return copy_reply(p,out,out_va,cap);
-#endif
         if (channel_listener(out, sizeof out)) return copy_reply(p, out, out_va, cap);
         if (s.arch == BT_ARCH_UNAVAILABLE)
             strcpy(out, "BT unavailable");
@@ -1562,6 +1595,7 @@ static int bt_service(struct proc *p, unsigned op, uint32_t out_va, unsigned cap
         return -EBUSY_;
     klog("bt", event, "requested");
     return 0;
+#endif
 }
 
 static void block_current(void)
@@ -1685,6 +1719,45 @@ static int terminal_ioctl(unsigned fd, unsigned op, uint32_t va)
     struct winsize size;
     switch (op) {
     case TIOCGPTY: return 1;
+    case TIOCENTERALT: {
+        if (!t->pty) return -25;
+        if (current->background) return -EBUSY_;
+        if (current->pgid != p->foreground) {
+            /* A child can run between spawn and its shell's foreground wait.
+             * Wait for that handoff rather than switching to batch mode. */
+            struct proc *leader = proc_by_pid(current->pgid);
+            if (p->foreground == p->session &&
+                (current->ppid == p->session || (leader && leader->ppid == p->session)))
+                return -EAGAIN_;
+            return -EBUSY_;
+        }
+        return pty_enter_alt(p, current->pid, va);
+    }
+    case TIOCLEAVEALT:
+        if (!t->pty) return -25;
+        if (p->alt_owner == current->pid) current->sleeping = 0;
+        pty_leave_alt(p, current->pid);
+        return 0;
+    case TIOCALTWAIT: {
+        /* Byte plus one, zero at timeout. Keep the same deadline across
+         * keys so input cannot indefinitely defer a visual update. */
+        if (!t->pty || p->alt_owner != current->pid || p->foreground != current->pgid) {
+            current->sleeping = 0;
+            return -EINTR_;
+        }
+        if (!current->sleeping) {
+            if (va > 0x7fffffffu) return -EINVAL_;
+            current->wake_ms = uptime_ms + va;
+            current->sleeping = 1;
+        }
+        if ((int32_t)(uptime_ms - current->wake_ms) >= 0) {
+            current->sleeping = 0;
+            return 0;
+        }
+        unsigned char key;
+        int n = pty_slave_read(p, &key, 1);
+        return n == 1 ? (int)key + 1 : -EAGAIN_;
+    }
     case TIOCGPGRP: return copy_to_user(current, va, &p->foreground, sizeof(int));
     case TIOCGWINSZ: return copy_to_user(current, va, &p->size, sizeof size);
     case TIOCSWINSZ:
@@ -1721,6 +1794,32 @@ static void handle_syscall(struct trapframe *tf)
     case SYS_YIELD:
         current->state = PROC_READY;
         break;
+    case SYS_ALLOC_PAGE: {
+        /* Anonymous, zero-filled process page. Fork, swap, exec and exit
+         * use the same page table and lifetime as writable ELF pages. */
+        tf->r[0] = (uint32_t)-ENOMEM_;
+        unsigned i = current->n_pages;
+        if (i >= MAX_USER_PAGES || page_free_count() <= 8) break;
+        for (uint32_t va = USER_BASE + PAGE_SIZE; va < USER_BASE + USER_SPAN; va += PAGE_SIZE) {
+            unsigned j = 0;
+            while (j < i && current->user_vas[j] != va) j++;
+            if (j != i) continue;
+            uintptr_t pa = page_alloc();
+            if (!pa) break;
+            if (mmu_map_user(current->l2_table, va, pa, 1) < 0) {
+                page_free(pa);
+                break;
+            }
+            current->user_pages[i] = pa;
+            current->user_vas[i] = va;
+            current->user_prot[i] = 1;
+            current->n_pages++;
+            arch_mmu_flush();
+            tf->r[0] = va;
+            break;
+        }
+        break;
+    }
     case SYS_GETPID:
         tf->r[0] = (uint32_t)current->pid;
         break;
@@ -1777,7 +1876,26 @@ static void handle_syscall(struct trapframe *tf)
         break;
     }
     case SYS_IOCTL: {
-        int rc = terminal_ioctl(tf->r[0], tf->r[1], tf->r[2]);
+        unsigned fd = tf->r[0], op = tf->r[1], arg = tf->r[2];
+        if (fd < MAX_FDS && op == INPUTIO_POLL && current->fds[fd].type == FD_INPUT) {
+            struct input_poll poll = {.now_ms = cpu_now()};
+            if (!user_range_ok(current, arg, sizeof poll, 1)) {
+                tf->r[0] = -EFAULT_;
+                break;
+            }
+            int rc = input_read(&poll.event, sizeof poll.event);
+            if (rc == -EAGAIN_) rc = 0;
+            else if (rc == sizeof poll.event) rc = 1;
+            if (rc >= 0 && copy_to_user(current, arg, &poll, sizeof poll)) rc = -EFAULT_;
+            tf->r[0] = rc;
+            break;
+        }
+        if (fd < MAX_FDS && op == FBIO_IMMEDIATE && current->fds[fd].type == FD_FB) {
+            if (arg <= 1) fb_set_immediate(arg);
+            tf->r[0] = arg <= 1 ? 0 : -EINVAL_;
+            break;
+        }
+        int rc = terminal_ioctl(fd, op, arg);
         if (rc == -EAGAIN_) { block_current(); return; }
         tf->r[0] = rc;
         break;
@@ -1857,7 +1975,14 @@ static void handle_syscall(struct trapframe *tf)
             }
             if (current->is_shell && t && t->pty) {
                 struct proc *child = proc_by_pid(current->waiting_pid);
-                if (child && !child->background) t->pty->foreground = child->pgid;
+                if (child && !child->background) {
+                    t->pty->foreground = child->pgid;
+                    for (struct proc *q = procs; q; q = q->next)
+                        if (q->tty == child->tty && q->pgid == child->pgid &&
+                            q->state == PROC_BLOCKED && q->blocked &&
+                            q->tf->r[7] == SYS_IOCTL && q->tf->r[1] == TIOCENTERALT)
+                            q->state = PROC_READY;
+                }
             }
             if (current->is_shell && t && t->job_live && !t->foreground_pgid) {
                 t->job_pid = current->waiting_pid;
@@ -1933,11 +2058,16 @@ static void handle_syscall(struct trapframe *tf)
         tf->r[0] = (uint32_t)(int)fd_lseek(current, (int)tf->r[0], (int32_t)tf->r[1],
                                            (int)tf->r[2]);
         break;
+    case SYS_GETDENTS_FULL:
     case SYS_GETDENTS: {
-        int fd = (int)tf->r[0];
+        int fd = (int)tf->r[0], exact = num == SYS_GETDENTS_FULL;
         uint32_t va = tf->r[1], cap = tf->r[2];
-        char name[PROC_PATH];
-        int rc = fd_getdents(current, fd, name, sizeof name);
+        char name[FF_LFN_BUF + 1];
+        if (exact && cap < sizeof name) {
+            tf->r[0] = (uint32_t)-EINVAL_;
+            break;
+        }
+        int rc = fd_getdents(current, fd, name, sizeof name, exact);
         if (rc > 0) {
             unsigned len = (unsigned)strlen(name) + 1;
             if (len > cap)
@@ -2006,7 +2136,10 @@ static void handle_syscall(struct trapframe *tf)
         int rc = copy_string_from_user(current, tf->r[1], name, sizeof name);
         if (!rc && tf->r[3] < MSG) rc = -ENOSPC_;
         if (!rc && !user_range_ok(current, tf->r[2], MSG, 1)) rc = -EFAULT_;
-        if (!rc) rc = bin_manage(tf->r[0], name, out);
+        if (!rc) {
+            rc = bin_manage(tf->r[0], name, out);
+            if (tf->r[0] == 1) klog("pkg", "remove", rc ? errno_text(rc) : name);
+        }
         if (!rc) rc = copy_reply(current, out, tf->r[2], tf->r[3]);
         tf->r[0] = (uint32_t)rc;
         break;
@@ -2036,7 +2169,7 @@ static void handle_syscall(struct trapframe *tf)
     }
     case SYS_NET: {
         int rc = net_service(current, tf->r[0], tf->r[1], tf->r[2], tf->r[3]);
-        if (tf->r[0] == NET_OP_WAIT && rc == -EAGAIN_) {
+        if ((tf->r[0] == NET_OP_WAIT || tf->r[0] == NET_OP_PKG_WATCH) && rc == -EAGAIN_) {
             block_current();
             return;
         }
@@ -2044,8 +2177,34 @@ static void handle_syscall(struct trapframe *tf)
         tf->r[0] = (uint32_t)rc;
         break;
     }
+    case SYS_SERVICE: {
+#ifdef PIOS_PAN
+        unsigned op = tf->r[0];
+        char name[PROC_NAME], reply[MSG];
+        if (op == SERVICE_LIST_ENTRY) {
+            int rc = service_list_at(tf->r[1], reply);
+            if (rc > 0) {
+                int copy = copy_reply(current, reply, tf->r[2], tf->r[3]);
+                if (copy < 0) rc = copy;
+            }
+            tf->r[0] = (uint32_t)rc;
+            break;
+        }
+        int rc = copy_string_from_user(current, tf->r[1], name, sizeof name);
+        if (!rc && op != SERVICE_LIST && op != SERVICE_STATUS && current->tty != TTY_LOCAL)
+            rc = -EPERM_;
+        if (!rc)
+            rc = service_request(name, op, reply);
+        if (!rc)
+            rc = copy_reply(current, reply, tf->r[2], tf->r[3]);
+        tf->r[0] = (uint32_t)rc;
+#else
+        tf->r[0] = (uint32_t)-ENOSYS_;
+#endif
+        break;
+    }
     case SYS_BT:
-        tf->r[0] = (uint32_t)bt_service(current, tf->r[0], tf->r[1], tf->r[2]);
+        tf->r[0] = (uint32_t)bt_service(current, tf->r[0], tf->r[1], tf->r[2], tf->r[3]);
         break;
     case SYS_SHUTDOWN:
         if (copy_busy())
@@ -2059,9 +2218,16 @@ static void handle_syscall(struct trapframe *tf)
         char arg[PROC_PATH], out[MSG];
         int rc = copy_string_from_user(current, tf->r[0], arg, sizeof arg);
         if (!rc) {
-            if (!strncmp(arg, "-b", 2)) channel_incident(arg + 2, out);
+            if (arg[0] == '@') rc = log_cursor(arg, out);
+            else if (!strncmp(arg, "-b", 2)) {
+#ifdef PIOS_PAN
+                rc = -ENOSYS_; /* Legacy custom-channel incident snapshots only. */
+#else
+                channel_incident(arg + 2, out);
+#endif
+            }
             else log_read(arg, out);
-            rc = copy_reply(current, out, tf->r[1], tf->r[2]);
+            if (!rc) rc = copy_reply(current, out, tf->r[1], tf->r[2]);
         }
         tf->r[0] = (uint32_t)rc;
         break;
@@ -2117,6 +2283,36 @@ static void handle_syscall(struct trapframe *tf)
         char out[MSG];
         copy_status(out);
         tf->r[0] = (uint32_t)copy_reply(current, out, tf->r[0], tf->r[1]);
+        break;
+    }
+    case SYS_DISPLAY_CAPTURE: {
+        unsigned address = tf->r[0];
+        int rc;
+        if (tf->r[1] != FB_BYTES || tf->r[2])
+            rc = -EINVAL_;
+        else if (!tty_device_access(current))
+            rc = -EPERM_;
+        else if (!user_range_ok(current, address, FB_BYTES, 1))
+            rc = -EFAULT_;
+        else
+            rc = display_capture((uint8_t *)(uintptr_t)address);
+        tf->r[0] = rc;
+        break;
+    }
+    case SYS_DISPLAY_HUD: {
+        struct display_hud_status state;
+        int rc = -EINVAL_;
+        if (tf->r[0] <= HUD_TOGGLE && tf->r[2] == sizeof state) {
+            if (!tty_device_access(current))
+                rc = -EPERM_;
+            else if (!user_range_ok(current, tf->r[1], sizeof state, 1))
+                rc = -EFAULT_;
+            else {
+                display_hud_apply(tf->r[0], &state);
+                rc = copy_to_user(current, tf->r[1], &state, sizeof state);
+            }
+        }
+        tf->r[0] = (uint32_t)rc;
         break;
     }
     case SYS_RAM: {
@@ -2202,29 +2398,120 @@ static int resume_proc(struct proc *p)
     return p->state == PROC_RUNNING;
 }
 
+#ifdef PIOS_PAN
+/* Link-time region containing only wolfCrypt C code. PiOS callbacks,
+ * libc, FAT and lwIP are outside it and cannot be interrupted by this worker. */
+extern const char __ssh_slice_begin[], __ssh_slice_end[];
+static int ssh_running, ssh_complete;
+static unsigned ssh_started, ssh_budget_ms;
+static uint32_t ssh_work_stack[8192 / 4] __attribute__((aligned(8)));
+static uint32_t ssh_trap_stack[4096 / 4] __attribute__((aligned(8)));
+
+static void ssh_worker_entry(void (*run)(void *), void *arg)
+{
+    run(arg);
+    ssh_complete = 1;
+    arch_sched_leave();
+}
+
+/* Called by the single service owner, outside a user timeslice. A separate
+ * SYS-mode stack retains the vendor call; the SVC trap stack retains its CPU
+ * registers. The normal scheduler owns all context switches. */
+int proc_ssh_step(void (*run)(void *), void *arg)
+{
+    struct trapframe *tf = (void *)((char *)(ssh_trap_stack + 1024) - 80);
+    if (run) {
+        memset(tf, 0, 80);
+        ssh_complete = 0;
+        tf->r[0] = (uintptr_t)run;
+        tf->r[1] = (uintptr_t)arg;
+        tf->pc = (uintptr_t)ssh_worker_entry & ~1u;
+        tf->sp_usr = (uintptr_t)(ssh_work_stack + 2048);
+        tf->cpsr = 0x5fu | (((uintptr_t)ssh_worker_entry & 1u) << 5);
+    }
+    /* Batch a few timer periods per SSH turn instead of bouncing through
+     * MMU/user setup after every tick. Keep the tighter budget while a game
+     * owns the LCD; even the idle budget still returns to the board loop. */
+    ssh_started = cpu_now();
+    ssh_budget_ms = fb_owner ? 8u : 12u;
+    ssh_running = 1;
+    arch_sched_enter(tf);
+    ssh_running = 0;
+    if (ssh_complete) {
+        /* Wipe saved registers and stack contents before any other client
+         * can reuse these two dedicated stacks. */
+        volatile unsigned *work = ssh_work_stack, *saved = ssh_trap_stack;
+        for (unsigned i = 0; i < 2048; i++) work[i] = 0;
+        for (unsigned i = 0; i < 1024; i++) saved[i] = 0;
+    }
+    return ssh_complete;
+}
+#endif
+
+static int user_slice_due(void)
+{
+    if (platform != VITA_BOARD) return 1;
+#ifdef PIOS_PAN
+    /* Capture a single slot in IRQ mode. Parsing stays in the radio task. */
+    board_io_checkpoint();
+    /* Run the network bottom half promptly, but guarantee user progress
+     * across a continuous receive stream. */
+    if (pan_rx_pending() && cpu_now() != slice_started) return 1;
+#endif
+    return cpu_now() - slice_started >= 3u;
+}
+
+/* Leave the user dispatch loop before picking another task. In particular,
+ * an explicit yield must not immediately reinstall the same address space
+ * while a display submission or network packet waits for the board loop. */
+static void return_to_scheduler(void)
+{
+    current->state = PROC_READY;
+    capture_sliced_child(current);
+    switch_current(NULL);
+    mmu_switch_user(0);
+    arch_sched_leave();
+}
+
 struct trapframe *trap_dispatch(struct trapframe *tf)
 {
+#ifdef PIOS_PAN
+    if (ssh_running && (tf->cpsr & 0x1fu) == 0x1fu) {
+        /* Hardware IRQ may arrive inside a callback. Acknowledge it there
+         * but do not switch away with a shared subsystem on the stack. */
+        if (tf->kind != TRAP_IRQ) {
+            /* Cannot safely unwind arbitrary library frames. Match the
+             * kernel's fail-closed behavior for this privileged context. */
+            klog("kernel", "fault", "sshd service");
+            for (;;) {}
+        }
+        if (arch_timer_ack() && tf->pc >= (uintptr_t)__ssh_slice_begin &&
+            tf->pc < (uintptr_t)__ssh_slice_end &&
+            (platform != VITA_BOARD || cpu_now() - ssh_started >= ssh_budget_ms))
+            arch_sched_leave();
+        return tf;
+    }
+#endif
     if (!current)
         arch_sched_leave();
     current->tf = tf;
     switch (tf->kind) {
     case TRAP_SWI:
         handle_syscall(tf);
+        /* IRQs are masked during SVC. Account for long writes at the
+         * syscall exit as well as on user timer interrupts. */
+        if (platform == VITA_BOARD && current &&
+            ((tf->r[7] == SYS_YIELD && current->state == PROC_READY) ||
+             (current->state == PROC_RUNNING && cpu_now() - slice_started >= 3u)))
+            return_to_scheduler();
         break;
     case TRAP_IRQ:
         if (arch_timer_ack()) {
             ++proc_ticks;
             ++current->cpu_ticks;
             if (current->state == PROC_RUNNING && (tf->cpsr & 0x1fu) == 0x10u &&
-                (platform != VITA_BOARD || cpu_now() - slice_started >= 3u)) {
-                struct proc *p = current;
-                p->state = PROC_READY;
-                capture_sliced_child(p);
-                /* Give due board tasks a turn even when every slice has
-                 * runnable user work. Never execute these tasks in IRQ mode. */
-                switch_current(NULL);
-                mmu_switch_user(0);
-                arch_sched_leave();
+                user_slice_due()) {
+                return_to_scheduler();
             }
         }
         break;
@@ -2294,8 +2581,12 @@ static void proc_dispatch(void)
     for (;;) {
         struct proc *next = pick_next();
         if (!next) {
-            switch_current(NULL);
-            mmu_switch_user(0);
+            /* A poll with no runnable user never installed a mapping.
+             * A failed resume, however, still owns the previous L2. */
+            if (current) {
+                switch_current(NULL);
+                mmu_switch_user(0);
+            }
             return;
         }
         switch_current(next);
@@ -2588,8 +2879,9 @@ static void reap_shell_zombies(void)
     }
 }
 
-static int spawn_shell(int tty)
+static int spawn_shell(int tty, const char *command)
 {
+    if (command && strlen(command) >= PROC_ARG_BYTES - 6) return -E2BIG_;
     if (!sh_elf_len)
         return -ENOENT_;
     reap_shell_zombies();
@@ -2597,6 +2889,15 @@ static int spawn_shell(int tty)
     if (rc)
         return rc;
     prepare_args("sh", 0, 0);
+    if (command) {
+        startup.offset[1] = startup.used;
+        memcpy(startup.text + startup.used, "-c", 3);
+        startup.used += 3;
+        startup.offset[2] = startup.used;
+        strcpy(startup.text + startup.used, command);
+        startup.used += strlen(command) + 1;
+        startup.argc = 3;
+    }
     strcpy(startup.env, "PATH=/bin");
     startup.env_used = sizeof "PATH=/bin";
     startup.envc = 1;
@@ -2649,7 +2950,15 @@ void tty_sessions_reset(void)
     while (tabs) tty_session_close(tabs->tty);
 }
 
-int tty_session_open(void)
+int tty_session_open(void) { return tty_session_exec(NULL, NULL); }
+
+int tty_session_result(int tty)
+{
+    struct ttybuf *t = find_tty(tty);
+    return t ? t->result : 255;
+}
+
+int tty_session_exec(const char *command, struct pfd *peer)
 {
     /* Preserve enough user pages to run a normal command after saturation. */
     enum { COMMAND_RESERVE = 8 };
@@ -2664,7 +2973,7 @@ int tty_session_open(void)
     struct tab *tab = malloc(sizeof *tab);
     if (!tab) return -ENOMEM_;
     memset(tab, 0, sizeof *tab);
-    int pid = spawn_shell(tty);
+    int pid = spawn_shell(tty, command);
     if (pid < 0) {
         free(tab);
         return pid;
@@ -2677,9 +2986,20 @@ int tty_session_open(void)
         return -ENOMEM_;
     }
     tab->tty = tty;
+    tab->buf.result = -1;
     tab->buf.session = (unsigned)pid;
     tab->next = *link;
     *link = tab;
+    if (peer) {
+        for (int fd = 0; fd < 3; fd++) {
+            int rc = fd_pipe_stdio(proc_by_pid(pid), fd, &peer[fd]);
+            if (rc < 0) {
+                while (fd) pipe_end_close(&peer[--fd]);
+                tty_session_close(tty);
+                return rc;
+            }
+        }
+    }
     return pid;
 }
 
@@ -2738,12 +3058,40 @@ void tty_master(int tty, const char *cmd, char *reply)
     cmd += 3;
     unsigned len = strlen(cmd);
     if (len % 2 || len > 108) return;
-    for (unsigned i = 0; i < len; i += 2)
-        if (unhex(cmd+i, 2) < 0) return;
+    unsigned char input[54], data[(MSG - 4) / 2];
+    for (unsigned i = 0; i < len/2; i++) {
+        int byte = unhex(cmd + 2*i, 2);
+        if (byte < 0) return;
+        input[i] = byte;
+    }
+    unsigned consumed = len/2;
+    int closed;
+    int got = tty_master_io(tty, input, &consumed, data, sizeof data, &closed);
+    if (got < 0) return;
+    unsigned n = got;
+    static const char digits[] = "0123456789abcdef";
+    reply[0] = closed ? '-' : '+';
+    reply[1] = digits[consumed >> 4];
+    reply[2] = digits[consumed & 15];
+    for (unsigned i = 0; i < n; i++) {
+        reply[3+i*2] = digits[data[i] >> 4];
+        reply[4+i*2] = digits[data[i] & 15];
+    }
+    reply[3+n*2] = 0;
+}
+
+/* Native byte interface. Only the legacy command transport needs hex. */
+int tty_master_io(int tty, const uint8_t *input, unsigned *len, uint8_t *data,
+                  unsigned capacity, int *closed)
+{
+    struct ttybuf *t = find_tty(tty);
+    if (!t || !t->session || !t->pty) return -EINVAL_;
+    struct pty *p = t->pty;
+    struct proc *sh = find_shell(tty);
     unsigned consumed = 0;
-    while (sh && consumed < len/2) {
+    while (sh && consumed < *len) {
         int sig;
-        unsigned char byte = unhex(cmd + 2*consumed, 2);
+        unsigned char byte = input[consumed];
         if (!pty_receive(p, byte, &sig)) break;
         consumed++;
         if (sig && p->foreground != p->session) signal_group(tty, p->foreground, sig);
@@ -2759,20 +3107,19 @@ void tty_master(int tty, const char *cmd, char *reply)
     if (consumed)
         for (struct proc *q = procs; q; q = q->next)
             if (q->tty == tty && q->state == PROC_BLOCKED &&
-                (q->tf->r[7] == SYS_READ || q->tf->r[7] == SYS_READCMD))
+                (q->tf->r[7] == SYS_READ || q->tf->r[7] == SYS_READCMD ||
+                 (q->tf->r[7] == SYS_IOCTL && q->tf->r[1] == TIOCALTWAIT)))
                 q->state = PROC_READY;
-    proc_run_tty(tty);
-    static const char digits[] = "0123456789abcdef";
-    unsigned char data[(MSG - 4) / 2];
-    unsigned n = pty_master_read(p, data, sizeof data);
-    reply[0] = find_shell(tty) || p->used ? '+' : '-';
-    reply[1] = digits[consumed >> 4];
-    reply[2] = digits[consumed & 15];
-    for (unsigned i = 0; i < n; i++) {
-        reply[3+i*2] = digits[data[i] >> 4];
-        reply[4+i*2] = digits[data[i] & 15];
-    }
-    reply[3+n*2] = 0;
+    /* On PAN, output polling must not grant each SSH terminal another
+     * CPU slice. The scheduler runs ready producers fairly across sessions.
+     * Dispatch fresh input immediately for the cooked-mode handoff above. */
+#ifdef PIOS_PAN
+    if (consumed)
+#endif
+        proc_run_tty(tty);
+    *len = consumed;
+    unsigned n = pty_master_read(p, data, capacity);
+    *closed = !(consumed ? find_shell(tty) : sh) && !p->used;
     if (n) {
         wake_writers(tty);
         if (!p->used)
@@ -2780,6 +3127,7 @@ void tty_master(int tty, const char *cmd, char *reply)
                 if (q->tty == tty && q->state == PROC_BLOCKED && q->tf->r[7] == SYS_IOCTL)
                     q->state = PROC_READY;
     }
+    return n;
 }
 
 __attribute__((noinline, used)) void shell_service(int tty, const char *input, char *reply)
@@ -2802,7 +3150,7 @@ __attribute__((noinline, used)) void shell_service(int tty, const char *input, c
             strcpy(reply, "ENOTCONN: terminal closed");
             return;
         }
-        int pid = spawn_shell(tty);
+        int pid = spawn_shell(tty, NULL);
         if (pid < 0) {
             klog("proc", "shell", "failed");
             strcpy(reply, "ENOMEM");

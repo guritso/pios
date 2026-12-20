@@ -1,17 +1,21 @@
-"""Desktop front end. The LCD and command responses come from build/pios.bin."""
+"""Desktop front end for the emulated ARM handset and local SSH client."""
 
+import argparse
 import os
 import re
 import textwrap
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from functools import lru_cache
+from functools import lru_cache, partial
+from itertools import groupby
 
 import pygame as pg
 from arm import Vita
 from bridge import NetPump, clock_request
 from diagnostics import LOGGER, configure
 from emu_socket import Console
+from emulator_ssh import EmulatorSSH
+from emulator_worker import PreviewWorker
 from storage import default_image
 from term_sessions import OPENED
 from tty_wire import foreground_id, foreground_output, pending_status
@@ -28,7 +32,11 @@ native = False
 fg, muted, green, blue = "#e9f0f9", "#9baec2", "#83f8bc", "#80cffa"
 panel, bg = "#16202d", "#0d141e"
 pool = ThreadPoolExecutor(1)
-console = None if os.getenv("PIOS_PREVIEW") else Console()
+console = None
+ssh = None
+worker = None
+frame = None
+announced_port = 0
 pg.key.set_repeat(420, 55)
 CTRL_CODES = {
     pg.K_a: 0x101,
@@ -47,7 +55,7 @@ CTRL_CODES = {
     pg.K_RIGHT: 0x11D,
 }
 vita = None
-sd_path = default_image() if console else None
+sd_path = None
 
 
 @lru_cache(None)
@@ -57,12 +65,18 @@ def font(size, mono, bold):
     return pg.font.Font(path if os.path.exists(path) else None, size)
 
 
-def label(x, y, s, color=fg, size=14, mono=False, bold=False):
-    screen.blit(font(size, mono, bold).render(s, True, color), (x, y))
+@lru_cache(maxsize=256)
+def rendered_label(s, color, size, mono, bold):
+    return font(size, mono, bold).render(s, True, color)
 
 
-def box(rect, color, r=10):
-    pg.draw.rect(screen, color, rect, border_radius=r)
+def label(x, y, s, color=fg, size=14, mono=False, bold=False, *, target=None):
+    (screen if target is None else target).blit(
+        rendered_label(s, color, size, mono, bold), (x, y))
+
+
+def box(rect, color, r=10, *, target=None):
+    pg.draw.rect(screen if target is None else target, color, rect, border_radius=r)
 
 
 def word_left(text, pos):
@@ -153,16 +167,21 @@ def close_tab(index):
 
 def reset():
     global sync_at, release_power, mouse_key, selected, tab_notice
-    global vita, start, request, off, last, lcd, remote_focus
+    global vita, start, request, off, last, lcd, remote_focus, frame
     release_power = False
     mouse_key = 0
     tabs.clear()
     selected = 0
     tab_notice = ""
-    if vita is not None:
-        vita.close()
-    LOGGER.info("ARM reset, simulated peripherals")
-    vita = Vita(sd_path=sd_path, auto_tmp=sd_path is not None)
+    if worker:
+        ssh.close_terminal()
+        worker.reset()
+        frame = worker.read()
+    else:
+        if vita is not None:
+            vita.close()
+        LOGGER.info("ARM reset, simulated peripherals")
+        vita = ssh.boot() if ssh else Vita(sd_path=sd_path, auto_tmp=sd_path is not None)
     start = pg.time.get_ticks()
     sync_at = start + 60000
     request = NetPump(pool)
@@ -170,8 +189,9 @@ def reset():
     last = -1
     lcd = None
     remote_focus = True
-    for _ in range(2):
-        open_tab()
+    if not ssh:
+        for _ in range(2):
+            open_tab()
     selected = 0
 
 
@@ -281,13 +301,43 @@ def show_reply(tab, command, reply):
 
 
 def tick():
-    global off, sync_at, release_power
+    global off, sync_at, release_power, frame, announced_port
+    if worker:
+        frame = worker.read()
+        off = frame.off
+        if frame.port and frame.port != announced_port:
+            print(f"PiOS SSH on 127.0.0.1:{frame.port}. Run make emu-console.", flush=True)
+            announced_port = frame.port
+        if off:
+            ssh.close_terminal()
+        elif frame.online:
+            cols, rows = terminal_size()
+            if ssh.terminal is None:
+                ssh.open_terminal(cols, rows)
+            ssh.terminal.resize(cols, rows)
+            ssh.terminal.poll()
+        return
     if off:
         return
-    vita.call("schedule", pg.time.get_ticks() - start)
+    now = pg.time.get_ticks() - start
+    if ssh:
+        ssh.step(vita, now)
+    else:
+        vita.call("schedule", now)
     if release_power:
         vita.power_pressed = False
         release_power = False
+    if ssh:
+        off = bool(vita.cpu.mem_read(vita.addr["shutdown_pending"], 1)[0])
+        if off:
+            ssh.stop()
+        elif vita.cpu.mem_read(vita.addr["online"], 1)[0]:
+            cols, rows = terminal_size()
+            if ssh.terminal is None:
+                ssh.open_terminal(cols, rows)
+            ssh.terminal.resize(cols, rows)
+            ssh.terminal.poll()
+        return
     if pg.time.get_ticks() >= sync_at:
         vita.command(clock_request())
         sync_at = pg.time.get_ticks() + 60000
@@ -327,33 +377,170 @@ def tick():
             show_reply(tab, tab.live, reply)
 
 
-def display():
+PHONE = pg.Rect(28, 72, 360, 632)
+PHONE_LCD = pg.Rect(48, 118, 320, 256)
+PHONE_MODE = pg.Rect(240, 80, 120, 32)
+MIN_WINDOW = (940, 724)
+PHONE_GAP = 18
+TERMINAL_MIN_WIDTH = 506
+phone_surface = pg.Surface(PHONE.bottomright)
+phone_crop = phone_surface.subsurface(PHONE)
+
+
+@dataclass
+class EmulatorLayout:
+    phone: pg.Rect
+    terminal: pg.Rect
+
+    @classmethod
+    def for_window(cls, size, responsive):
+        if not responsive:
+            return cls(PHONE.copy(), pg.Rect(406, 72, 506, 632))
+        width, height = size
+        phone_max_width = width - PHONE.left - PHONE_GAP - TERMINAL_MIN_WIDTH - 28
+        scale = max(1, min((height - 92) / PHONE.h, phone_max_width / PHONE.w))
+        phone = pg.Rect(PHONE.topleft, (round(PHONE.w * scale), round(PHONE.h * scale)))
+        term_left = phone.right + PHONE_GAP
+        return cls(phone, pg.Rect(term_left, PHONE.top, width - term_left - 28, height - 92))
+
+    def phone_rect(self, logical):
+        x = self.phone.x + round((logical.x - PHONE.x) * self.phone.w / PHONE.w)
+        y = self.phone.y + round((logical.y - PHONE.y) * self.phone.h / PHONE.h)
+        right = self.phone.x + round((logical.right - PHONE.x) * self.phone.w / PHONE.w)
+        bottom = self.phone.y + round((logical.bottom - PHONE.y) * self.phone.h / PHONE.h)
+        return pg.Rect(x, y, right - x, bottom - y)
+
+    @property
+    def terminal_body(self):
+        t = self.terminal
+        return pg.Rect(t.x + 10, t.y + 76, t.w - 18, t.h - 119)
+
+    @property
+    def terminal_origin(self):
+        return self.terminal.x + 18, self.terminal.y + 86
+
+
+def window_layout():
+    return EmulatorLayout.for_window(screen.get_size(), bool(ssh))
+
+
+ANSI_COLORS = {
+    "black": "#0b1018", "red": "#fd7772", "green": "#83f8bc",
+    "brown": "#e7c477", "blue": "#75acff", "magenta": "#ed9af4",
+    "cyan": "#80cffa", "white": "#e9f0f9", "brightblack": "#6d8099",
+    "brightred": "#ff9994", "brightgreen": "#a5ffca", "brightbrown": "#f4dd91",
+    "brightblue": "#9cc4ff", "brightmagenta": "#f5b4fa", "brightcyan": "#a3ebff",
+    "brightwhite": "#ffffff",
+}
+SSH_KEYS = {
+    pg.K_RETURN: b"\r", pg.K_KP_ENTER: b"\r", pg.K_TAB: b"\t",
+    pg.K_ESCAPE: b"\x1b", pg.K_BACKSPACE: b"\x7f", pg.K_DELETE: b"\x1b[3~",
+    pg.K_UP: b"\x1b[A", pg.K_DOWN: b"\x1b[B", pg.K_RIGHT: b"\x1b[C",
+    pg.K_LEFT: b"\x1b[D", pg.K_HOME: b"\x1b[H", pg.K_END: b"\x1b[F",
+    pg.K_PAGEUP: b"\x1b[5~", pg.K_PAGEDOWN: b"\x1b[6~",
+}
+
+
+def terminal_cell():
+    face = font(15, True, False)
+    return face.size("M")[0], face.get_linesize() + 1
+
+
+def terminal_size():
+    w, h = terminal_cell()
+    t = window_layout().terminal
+    cols = min(240, max(22, (t.w - 33) // w))
+    rows = min(100, max(8, (t.h - 145) // h))
+    return cols, rows
+
+
+def terminal_color(value, default):
+    if value == "default":
+        return default
+    if value in ANSI_COLORS:
+        return ANSI_COLORS[value]
+    if len(value) == 6 and all(c in "0123456789abcdefABCDEF" for c in value):
+        return "#" + value
+    return default
+
+
+def terminal_display(layout):
+    term_x, term_y = layout.terminal_origin
+    terminal = ssh.terminal
+    if terminal is None:
+        message = "Starting the guest network…" if not off else "Guest turned off"
+        if frame and frame.error:
+            message = "Guest stopped. See console log."
+        label(term_x + 8, term_y + 8, message, muted, 15)
+        return
+    view = terminal.screen.active
+    cell_w, cell_h = terminal_cell()
+    def style(cell):
+        return cell.fg, cell.bg, cell.bold, cell.reverse, cell.underscore
+
+    for y, line in view.buffer.items():
+        if not 0 <= y < terminal.screen.rows:
+            continue
+        x = 0
+        for (fore, back, bold, reverse, underline), cells in groupby(
+                (line[i] for i in range(terminal.screen.cols)), style):
+            cells = list(cells)
+            fore, back = terminal_color(fore, fg), terminal_color(back, "#101923")
+            if reverse:
+                fore, back = back, fore
+            px, py = term_x + x * cell_w, term_y + y * cell_h
+            if back != "#101923":
+                pg.draw.rect(screen, back, (px, py, len(cells) * cell_w, cell_h))
+            text = "".join(cell.data for cell in cells)
+            if text.strip():
+                label(px, py, text, fore, 15, True, bold)
+            if underline:
+                pg.draw.line(screen, fore, (px, py + cell_h - 2), (px + len(cells) * cell_w - 1, py + cell_h - 2))
+            x += len(cells)
+    if remote_focus and not view.cursor.hidden and terminal.process.poll() is None:
+        px = term_x + min(view.cursor.x, terminal.screen.cols - 1) * cell_w
+        py = term_y + view.cursor.y * cell_h
+        pg.draw.line(screen, blue, (px, py + cell_h - 2), (px + cell_w - 1, py + cell_h - 2), 2)
+
+
+def terminal_input(event):
+    if ssh.terminal is None:
+        return
+    ctrl = event.mod & pg.KMOD_CTRL
+    if ctrl and pg.K_a <= event.key <= pg.K_z:
+        key = bytes((event.key - pg.K_a + 1,))
+    else:
+        key = SSH_KEYS.get(event.key) or event.unicode.encode()
+        if event.mod & pg.KMOD_ALT and event.unicode:
+            key = b"\x1b" + key
+    if key:
+        ssh.terminal.send(key)
+
+
+def display_phone(layout):
     global last, lcd
-    tab = active_tab()
-    screen.fill(bg)
-    label(28, 16, "PiOS", green, 25, False, True)
-    label(105, 25, "VITA IV   /   tty1", fg, 14, True)
-    box((303, 16, 85, 34), "#263447")
-    label(318, 23, "Restart", fg, 13)
-    label(434, 24, "Emulated ARM  ·  Linux bridge", blue, 14)
-    label(682, 24, "Tab: LCD   Ctrl+Tab: tabs", muted, 14, True)
-    box((28, 72, 360, 632), panel, 18)
-    label(48, 86, "LCD    160 × 128", muted, 13, True)
-    label(243, 86, "F2  " + ("RGB565" if native else "Smooth"), blue, 13, True)
-    box((44, 114, 328, 264), "#03070b")
-    if not off:
-        if last != vita.frames:
-            last = vita.frames
-            if native or any(vita.cpu.mem_read(vita.addr["fb_owner"], 4)):
+    paint_label = partial(label, target=phone_surface)
+    paint_box = partial(box, target=phone_surface)
+    phone_surface.fill(bg, PHONE)
+    paint_box(PHONE, panel, 18)
+    paint_label(48, 86, "LCD    160 × 128", muted, 13, True)
+    paint_label(243, 86, "F2  " + ("RGB565" if native else "Smooth"), blue, 13, True)
+    paint_box((44, 114, 328, 264), "#03070b")
+    if not off and (frame is None or frame.number >= 0):
+        number = (frame.generation, frame.number) if frame else vita.frames
+        if last != number:
+            last = number
+            graphics = frame.graphics if frame else any(vita.cpu.mem_read(vita.addr["fb_owner"], 4))
+            if native or graphics:
                 raw = pg.Surface((128, 160), depth=16, masks=(0xF800, 0x7E0, 0x1F, 0))
-                raw.get_buffer().write(bytes(vita.pixels()))
+                raw.get_buffer().write(frame.pixels if frame else bytes(vita.display_pixels()))
                 lcd = pg.transform.scale(
                     pg.transform.rotate(raw, 90), (320, 256)
                 ).convert()
             else:
                 lcd = pg.Surface((320, 256))
                 face = font(18, True, False)
-                for x, y, text, rgb in vita.lines:
+                for x, y, text, rgb in (frame.lines if frame else vita.lines):
                     color = (
                         (rgb >> 11) * 255 // 31,
                         ((rgb >> 5) & 63) * 255 // 63,
@@ -362,12 +549,15 @@ def display():
                     for i, ch in enumerate(text):
                         glyph = face.render(ch, True, color)
                         lcd.blit(glyph, (2 * x + 12 * i, 2 * y - 1))
-                if vita.cursor_x >= 0:
-                    pg.draw.rect(lcd, (74, 251, 0), (2 * vita.cursor_x, 230, 2, 20))
-        lcd.set_alpha(36 + int(219 * (vita.light / 100) ** 0.4))
-        screen.blit(lcd, (48, 118))
+                cursor = frame.cursor if frame else vita.cursor_x
+                if cursor >= 0:
+                    pg.draw.rect(lcd, (74, 251, 0), (2 * cursor, 230, 2, 20))
+        light = frame.light if frame else vita.light
+        lcd.set_alpha(36 + int(219 * (light / 100) ** 0.4))
+        if not native or layout.phone.size == PHONE.size:
+            phone_surface.blit(lcd, PHONE_LCD.topleft)
     else:
-        label(135, 225, "Powered off", muted, 20)
+        paint_label(135, 225, "Powered off" if off else "Starting…", muted, 20)
     buttons = []
     # The central rocker is one physical group with separate matrix codes.
     mouse = pg.mouse.get_pos()
@@ -378,31 +568,31 @@ def display():
         (266, 437, 2, "Cancel", "#ff9494"),
     ):
         rect = pg.Rect(x, y, 102, 42)
-        box(rect, "#384b62" if rect.collidepoint(mouse) else "#223044")
+        paint_box(rect, "#384b62" if layout.phone_rect(rect).collidepoint(mouse) else "#223044")
         if code in (8, 9):
-            pg.draw.line(screen, color, (x + 40, y + 9), (x + 62, y + 9), 2)
+            pg.draw.line(phone_surface, color, (x + 40, y + 9), (x + 62, y + 9), 2)
         else:
-            pg.draw.arc(screen, color, (x + 41, y + 8, 20, 10), 0.2, 2.95, 3)
-        label(
+            pg.draw.arc(phone_surface, color, (x + 41, y + 8, 20, 10), 0.2, 2.95, 3)
+        paint_label(
             x + 51 - font(13, False, False).size(caption)[0] // 2,
             y + 16,
             caption,
             color,
             13,
         )
-        buttons.append((rect, code))
-    box((157, 389, 102, 90), "#223044", 15)
+        buttons.append((layout.phone_rect(rect), code))
+    paint_box((157, 389, 102, 90), "#223044", 15)
     for i, code in enumerate((4, 13, 5)):
         rect = pg.Rect(158, 390 + 30 * i, 100, 29)
-        if rect.collidepoint(mouse) or code == 13:
-            box(rect, "#384b62" if rect.collidepoint(mouse) else "#101923", 12)
+        if layout.phone_rect(rect).collidepoint(mouse) or code == 13:
+            paint_box(rect, "#384b62" if layout.phone_rect(rect).collidepoint(mouse) else "#101923", 12)
         if code == 13:
-            label(199, 424, "OK", fg, 14, True, True)
+            paint_label(199, 424, "OK", fg, 14, True, True)
         else:
             y = rect.centery
             direction = 1 if code == 4 else -1
             pg.draw.lines(
-                screen,
+                phone_surface,
                 blue,
                 False,
                 [
@@ -412,7 +602,7 @@ def display():
                 ],
                 3,
             )
-        buttons.append((rect, code))
+        buttons.append((layout.phone_rect(rect), code))
     for i, desc in enumerate(
         [
             "./-",
@@ -432,11 +622,52 @@ def display():
         x, y = 48 + i % 3 * 109, 490 + i // 3 * 51
         rect = pg.Rect(x, y, 102, 44)
         key = "123456789*0#"[i]
-        box(rect, "#384b62" if rect.collidepoint(pg.mouse.get_pos()) else "#223044")
-        label(x + 12, y + 8, key, green if i == 11 else fg, 19, True, True)
-        label(x + 35, y + 12, desc, muted, 13)
-        buttons.append((rect, ord(key)))
-    box((406, 72, 506, 632), panel, 18)
+        paint_box(rect, "#384b62" if layout.phone_rect(rect).collidepoint(mouse) else "#223044")
+        paint_label(x + 12, y + 8, key, green if i == 11 else fg, 19, True, True)
+        paint_label(x + 35, y + 12, desc, muted, 13)
+        buttons.append((layout.phone_rect(rect), ord(key)))
+    if layout.phone.size == PHONE.size:
+        screen.blit(phone_crop, layout.phone)
+    else:
+        pg.transform.smoothscale(phone_crop, layout.phone.size, screen.subsurface(layout.phone))
+        if native and not off and lcd is not None:
+            lcd_rect = layout.phone_rect(PHONE_LCD)
+            screen.blit(pg.transform.scale(lcd, lcd_rect.size), lcd_rect)
+    return buttons
+
+
+def display():
+    tab = active_tab()
+    screen.fill(bg)
+    label(28, 16, "PiOS", green, 25, False, True)
+    label(105, 25, "VITA IV   /   tty1", fg, 14, True)
+    box((303, 16, 85, 34), "#263447")
+    label(318, 23, "Restart", fg, 13)
+    layout = window_layout()
+    label(layout.terminal.x + 28, 24, "Emulated ARM  ·  SSH" if ssh else "Emulated ARM  ·  Linux bridge", blue, 14)
+    if not ssh:
+        label(682, 24, "Tab: LCD   Ctrl+Tab: tabs", muted, 14, True)
+    buttons = display_phone(layout)
+    t = layout.terminal
+    box(t, panel, 18)
+    if ssh:
+        label(t.x + 22, t.y + 15, "PiOS SSH", fg, 17, False, True)
+        label(t.x + 22, t.y + 44, "F6: switch keyboard focus", muted, 14)
+        port = frame.port if frame else ssh.port
+        if port:
+            label(t.right - 172, t.y + 44, f"127.0.0.1:{port}", blue, 14, True)
+        box(layout.terminal_body, "#101923")
+        terminal_display(layout)
+        if ssh.terminal is not None and ssh.terminal.process.poll() is not None:
+            label(t.x + 22, t.bottom - 32, "Session ended. F5 to connect again.", muted, 14)
+        else:
+            label(t.x + 22, t.bottom - 32, "External: make emu-console", muted, 14)
+        label(t.right - 223, t.bottom - 32, f"Password: {ssh.password}", muted, 13)
+        if not off:
+            focus = t if remote_focus else layout.phone
+            pg.draw.rect(screen, green, focus, 2, border_radius=18)
+        pg.display.flip()
+        return buttons
     label(428, 87, "Remote terminals", fg, 17, False, True)
     first = selected // TABS_PER_PAGE * TABS_PER_PAGE
     stop = min(first + TABS_PER_PAGE, len(tabs))
@@ -508,12 +739,19 @@ def display():
     return buttons
 
 
-def main():
-    global native, last, mouse_key, release_power, remote_focus, selected
-    reset()
+def phone_keys(*keys):
+    if worker:
+        worker.keys(*keys)
+    else:
+        vita.events.extend(keys)
+
+
+def run_window():
+    global native, last, mouse_key, release_power, remote_focus, selected, screen
     while True:
         tick()
         buttons = display()
+        layout = window_layout()
         if os.getenv("PIOS_PREVIEW"):
             pg.image.save(screen, "build/emulator.png")
             native = True
@@ -524,13 +762,25 @@ def main():
         for event in pg.event.get():
             tab = active_tab()
             if event.type == pg.QUIT:
-                vita.close()
-                LOGGER.info("emulator stopped")
-                raise SystemExit
+                return
+            if ssh and event.type == pg.VIDEORESIZE:
+                width, height = MIN_WINDOW
+                if event.w < width or event.h < height:
+                    screen = pg.display.set_mode((max(width, event.w), max(height, event.h)), pg.RESIZABLE)
+                layout = window_layout()
+                buttons = display()
+                continue
+            if (ssh and event.type == pg.MOUSEWHEEL and remote_focus and ssh.terminal
+                    and layout.terminal.collidepoint(pg.mouse.get_pos())):
+                view = ssh.terminal.screen
+                if view.active is view.primary:
+                    for _ in range(min(abs(event.y), 5)):
+                        (view.primary.prev_page if event.y > 0 else view.primary.next_page)()
+                continue
             if (event.type == pg.KEYDOWN and event.key == pg.K_F2) or (
                 event.type == pg.MOUSEBUTTONDOWN
                 and event.button == 1
-                and pg.Rect(240, 80, 120, 32).collidepoint(event.pos)
+                and layout.phone_rect(PHONE_MODE).collidepoint(event.pos)
             ):
                 native = not native
                 last = -1
@@ -538,20 +788,23 @@ def main():
             if event.type == pg.WINDOWFOCUSLOST or (
                 event.type == pg.MOUSEBUTTONUP and event.button == 1
             ):
-                release_power = True
+                if worker:
+                    worker.power(False)
+                else:
+                    release_power = True
                 if mouse_key:
                     if event.type == pg.WINDOWFOCUSLOST and mouse_key in (1, 13):
                         # Losing focus must never submit a pending OK or trigger Tab.
-                        vita.events.append(0)
-                    vita.events.append(-mouse_key)
+                        phone_keys(0)
+                    phone_keys(-mouse_key)
                     mouse_key = 0
             if event.type == pg.MOUSEBUTTONDOWN and event.button == 1:
                 if pg.Rect(303, 16, 85, 34).collidepoint(event.pos):
                     reset()
                 elif not off:
-                    if pg.Rect(28, 72, 360, 632).collidepoint(event.pos):
+                    if layout.phone.collidepoint(event.pos):
                         remote_focus = False
-                    elif pg.Rect(406, 72, 506, 632).collidepoint(event.pos):
+                    elif layout.terminal.collidepoint(event.pos):
                         remote_focus = True
                     for rect, cmd in buttons:
                         if rect.collidepoint(event.pos):
@@ -565,17 +818,33 @@ def main():
                                     selected = index
                                 break
                             if cmd == 2:
-                                release_power = False
-                                vita.power_pressed = True
+                                if worker:
+                                    worker.power(True)
+                                else:
+                                    release_power = False
+                                    vita.power_pressed = True
                             elif isinstance(cmd, int):
                                 if cmd in (1, 4, 5, 13):
                                     mouse_key = cmd
-                                vita.events.append(cmd)
+                                phone_keys(cmd)
                             else:
                                 send(cmd)
             if event.type == pg.KEYDOWN and not off:
                 ctrl_mod = bool(event.mod & pg.KMOD_CTRL)
+                if ssh and event.key == pg.K_F6:
+                    remote_focus = not remote_focus
+                    continue
+                if ssh and event.key == pg.K_F5:
+                    if ssh.terminal and ssh.terminal.process.poll() is not None:
+                        ssh.open_terminal(*terminal_size())
+                    continue
+                if ssh and remote_focus:
+                    terminal_input(event)
+                    continue
                 if event.key == pg.K_TAB:
+                    if ssh:
+                        phone_keys(1, -1)
+                        continue
                     if ctrl_mod and tabs:
                         step = -1 if event.mod & pg.KMOD_SHIFT else 1
                         selected = (selected + step) % len(tabs)
@@ -629,14 +898,14 @@ def main():
                         elif event.key == pg.K_l:
                             tab.log.clear()
                     else:
-                        vita.events.append(CTRL_CODES[event.key])
+                        phone_keys(CTRL_CODES[event.key])
                     continue
                 if event.key in (pg.K_UP, pg.K_DOWN):
                     up = event.key == pg.K_UP
                     if not remote_focus:
                         # Pygame handles repeat for the PC keyboard.
                         code = 4 if up else 5
-                        vita.events.extend([code, -code])
+                        phone_keys(code, -code)
                     elif up and tab.depth < len(tab.commands):
                         if not tab.depth:
                             tab.saved = tab.draft
@@ -654,7 +923,7 @@ def main():
                     if remote_focus:
                         tab.caret = max(0, min(len(tab.draft), tab.caret + (-1 if left else 1)))
                     else:
-                        vita.events.append(6 if left else 7)
+                        phone_keys(6 if left else 7)
                     continue
                 if remote_focus:
                     if event.key in (pg.K_RETURN, pg.K_KP_ENTER) and tab.draft.strip():
@@ -679,18 +948,57 @@ def main():
                         tab.caret += 1
                     continue
                 if event.key in (pg.K_RETURN, pg.K_KP_ENTER):
-                    vita.events.append(ord("#"))
+                    phone_keys(ord("#"))
                 elif event.key == pg.K_F1:
-                    vita.events.append(8)
+                    phone_keys(8)
                 elif event.key == pg.K_BACKSPACE:
-                    vita.events.append(9)
+                    phone_keys(9)
                 elif (
                     not ctrl_mod
                     and len(event.unicode) == 1
                     and 32 <= ord(event.unicode) < 127
                 ):
-                    vita.events.append(0x100 + ord(event.unicode))
-        clock.tick(30)
+                    phone_keys(0x100 + ord(event.unicode))
+        # Two 20 ms preview turns align with the guest's 40 ms game tick.
+        # A 30 Hz poll rounds that tick up to ~67 ms even on a fast host.
+        clock.tick(50 if ssh else 30)
+
+
+def main():
+    global ssh, console, sd_path, screen, worker
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ssh", action="store_true", help="open a local OpenSSH endpoint")
+    parser.add_argument("--ssh-port", type=int, default=0)
+    parser.add_argument("--ssh-card", help="clone a 16 MiB virtual SD image")
+    args = parser.parse_args()
+    if not 0 <= args.ssh_port <= 65535 or (args.ssh_port and not args.ssh):
+        parser.error("--ssh-port requires --ssh and a valid TCP port")
+    if args.ssh_card and not args.ssh:
+        parser.error("--ssh-card requires --ssh")
+    try:
+        if args.ssh:
+            ssh = EmulatorSSH(args.ssh_port, card_image=args.ssh_card)
+            screen = pg.display.set_mode(MIN_WINDOW, pg.RESIZABLE)
+            worker = PreviewWorker(ssh)
+        elif not os.getenv("PIOS_PREVIEW"):
+            console = Console()
+            sd_path = default_image()
+        reset()
+        run_window()
+    finally:
+        try:
+            if worker:
+                pg.display.quit()
+                try:
+                    ssh.close_terminal()
+                finally:
+                    worker.close()
+            elif vita is not None:
+                vita.close()
+        finally:
+            if ssh:
+                ssh.close()
+            LOGGER.info("emulator stopped")
 
 
 if __name__ == "__main__":

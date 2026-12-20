@@ -5,6 +5,10 @@
 #include "lwip/timeouts.h"
 #include "netif/ethernet.h"
 #include "pan.h"
+#include "pios/service.h"
+#include "pios/net.h"
+#include "pios/bin.h"
+#include "pan_repo.h"
 #include "pios.h"
 #include <string.h>
 static struct netif nic;
@@ -43,7 +47,9 @@ ENTRY int loop_start(const uint8_t *seed)
         return -1;
     netif_set_default(&nic);
     netif_set_up(&nic);
-    if (!ssh_start())
+    service_register(&sshd_service);
+    services_poll();
+    if (sshd_service.state() != SERVICE_ON)
         return -2;
     return dhcp_start(&nic);
 }
@@ -59,8 +65,8 @@ ENTRY int loop_io(uint8_t *buf, unsigned n)
     }
     sys_check_timeouts();
     online = dhcp_supplied_address(&nic);
-    ssh_poll(online);
     ip_requests(online);
+    pan_repo_tick(online);
     if (!count)
         return 0;
     struct pbuf *p = frames[head];
@@ -69,4 +75,14 @@ ENTRY int loop_io(uint8_t *buf, unsigned n)
     n = pbuf_copy_partial(p, buf, 1600, 0);
     pbuf_free(p);
     return n;
+}
+
+/* Drive the package queue from the virtual NIC test without a live SSH login. */
+ENTRY __attribute__((retain)) int loop_package(unsigned op, const char *arg, char *out)
+{
+    return net_call(5000, 0, op, arg, out);
+}
+ENTRY __attribute__((retain)) uintptr_t loop_package_lookup(void)
+{
+    return (uintptr_t)bin_lookup("/bin/hello");
 }

@@ -90,6 +90,36 @@ class Disks(unittest.TestCase):
         self.v = Vita(self.path, auto_tmp=auto_tmp)
         self.cmd = self.v.command
 
+    def test_large_tmp_directory_scans_in_background(self):
+        self.format_image(16)
+        with PyFatFS(str(self.path)) as fs:
+            fs.makedir("/PIOS-TMP")
+            fs.writebytes("/PIOS-TMP/OWNER.PIO", b"PiOS temporary volume v1\r\n")
+            fs.makedir("/PIOS-TMP/T0000007")
+            fs.writebytes("/PIOS-TMP/T0000007/KEEP", b"preserved")
+            for i in range(1040):
+                fs.create(f"/PIOS-TMP/F{i:07d}")
+        self.boot(auto_tmp=True)
+        self.assertIn("SD scan pending", self.cmd("mount"))
+        self.assertEqual(self.cmd("echo alive"), "alive")
+        self.assertEqual(self.cmd("umount /sd"), "EBUSY")
+        for tick in range(90):
+            self.v.call("schedule", (tick + 1) * 10)
+        state = self.cmd("mount")
+        self.assertNotIn("SD scan pending", state)
+        self.assertIn("/sd/PIOS-TMP/T0000008", state)
+        self.assertEqual(self.cmd("cat /sd/PIOS-TMP/T0000007/KEEP"), "preserved")
+
+    def test_long_fat_name_is_streamed_without_alias(self):
+        self.format_image(16)
+        name = "file-" + "x" * 114 + ".txt"
+        with PyFatFS(str(self.path)) as fs:
+            fs.writebytes(name, b"data")
+        self.boot()
+        self.ok("mount /sd")
+        reply = self.cmd("ls --all /sd")
+        assert name in reply.splitlines(), reply
+
     def tearDown(self):
         if self.v:
             self.v.close()

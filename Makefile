@@ -4,7 +4,7 @@ PY = uv run --no-project --with unicorn --with pynacl python -B
 CORE = mm/heap.c mm/page.c kernel/sched.c kernel/log.c kernel/swap.c usr/shell.c fs/time.c fs/block.c fs/bin.c fs/vfs.c fs/fstab.c fs/copy.c drivers/mtd/nv.c tools/media.c vendor/fatfs/ff.c vendor/fatfs/ffunicode.c net/remote.c net/queue.c net/repository.c net/package.c crypto/monocypher.c
 FLAGS = -I. -Iinclude -std=c11 -Wall -Wextra -Werror -O2
 .PHONY: all arm check check-proc boot verify clean
-all: arm build/pios build/vita
+all: arm build/pios
 build:
 	mkdir -p build
 build/pack_reloc: vendor/fpdoom/pack_reloc/pack_reloc.c | build
@@ -28,7 +28,10 @@ check: all verify build/hello.elf build/bench.elf build/pkg.elf build/sky.elf bu
 	$(PY) tests/file_cli.py
 	$(PY) tests/job_control.py
 	$(PY) tests/pty_stream.py
-	$(PY) tests/display.py
+	$(PY) tests/listing_stream.py
+	$(CC) -Wall -Wextra -I. -Iinclude tests/rotate.c -o build/test-rotate
+	build/test-rotate
+	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with "setuptools<81" python -B tests/display.py
 	$(PY) tests/sessions_abi.py
 	$(PY) tests/remote_top.py
 	$(PY) tests/console_reconnect.py
@@ -38,11 +41,7 @@ check: all verify build/hello.elf build/bench.elf build/pkg.elf build/sky.elf bu
 	$(PY) tests/usb_watch.py
 check-proc: arm
 	$(PY) tests/proc.py -v
-.PHONY: boot-direct
-boot-direct: BOOT_ARGS = --direct --image build/pios-usb.bin
-boot-direct: usb-image boot
-boot: arm verify
-	uv run --no-project --python /usr/bin/python3 --with unicorn --with pynacl python -B tools/boot.py "$(FPHELPER)" --backup backup --bin "$(BIN)" $(BOOT_ARGS)
+boot: boot-pan
 clean:
 	rm -rf build
 
@@ -59,17 +58,30 @@ build/pkg.elf: usr/app_pkg.c usr/pkg_cli.h usr/user_rt.c usr/user.h usr/env.h in
 	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-z,max-page-size=4096 -Wl,--strip-all usr/app_pkg.c usr/user_rt.c -o $@
 app-catalog: build/hello.elf build/bench.elf build/pkg.elf build/sky.elf
 	python3 tools/packages.py --out build/catalog hello=build/hello.elf bench=build/bench.elf pkg=build/pkg.elf sky=build/sky.elf
-.PHONY: console sim
-console: build/vita
-	build/vita
+.PHONY: sim
 sim: build/pios
 	./build/pios
 
 .PHONY: emulator preview check-preview
-emulator: arm
-	uv run --no-project --with pygame-ce --with unicorn --with pynacl python -B tools/emulator.py
-preview:
-	SDL_VIDEODRIVER=dummy PIOS_PREVIEW=1 $(MAKE) emulator
+SSH_PORT ?= 2222
+emulator: pan-test-build emu-arm-clock
+	uv run --no-project --with pygame-ce --with unicorn --with pynacl --with pyte==0.8.2 --with pyfatfs --with 'setuptools<81' python -B tools/emulator.py --ssh --ssh-port "$(SSH_PORT)" $(if $(SSH_CARD),--ssh-card "$(SSH_CARD)")
+.PHONY: emu-arm-clock
+emu-arm-clock:
+	@$(MAKE) --no-print-directory build/emulator-arm-clock.so || printf '%s\n' 'Native emulator clock unavailable; using Python fallback.'
+build/emulator-arm-clock.so: tools/arm_clock.c | build
+	@set -e; \
+	u=$$(uv run --no-project --with unicorn python -B -c 'import pathlib, unicorn; print(pathlib.Path(unicorn.__file__).parent)'); \
+	tmp=$$(mktemp "$@.XXXXXX"); trap 'rm -f "$$tmp"' EXIT; \
+	$(CC) -O3 -Wall -Wextra -Werror -fPIC -shared -I"$$u/include" $< -o "$$tmp"; \
+	mv "$$tmp" $@
+
+.PHONY: check-emulator-clock
+check-emulator-clock: build/emulator-arm-clock.so
+	$(PY) tests/emulator_clock.py
+
+preview: arm
+	SDL_VIDEODRIVER=dummy PIOS_PREVIEW=1 uv run --no-project --with pygame-ce --with unicorn --with pynacl python -B tools/emulator.py
 check-preview: arm build/bench.elf
 	uv run --no-project --with pygame-ce --with unicorn --with pynacl python -B tests/emulator_tabs.py
 
@@ -82,8 +94,13 @@ check-internet: arm
 	$(PY) tests/internet.py
 
 .PHONY: emu-console
-emu-console: build/vita
-	build/vita --emu
+emu-console:
+	python3 -B tools/emulator_ssh.py --connect
+
+.PHONY: check-emulator-ssh
+check-emulator-ssh: pan-test-build emu-arm-clock
+	uv run --no-project --with pygame-ce --with unicorn --with pynacl --with pyte==0.8.2 python -B tests/emulator_ssh.py
+	uv run --no-project --with pygame-ce --with unicorn --with pynacl python -B tests/emulator_layout.py
 
 .PHONY: check-storage
 check-storage: arm verify
@@ -92,6 +109,7 @@ check-storage: arm verify
 	sh tests/swap_store.sh
 	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/fstab.py
 	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/disks.py
+	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/seekable_filters.py
 
 .PHONY: logs
 logs:
@@ -100,22 +118,7 @@ logs:
 .PHONY: usb-image queue-usb
 usb-image: arm
 	python3 tools/usb_image.py
-queue-usb: usb-image
-	sh tools/queue-usb.sh build/pios-usb.bin
-
-build/vita: tools/vita.c tools/vita_bt.h | build
-	$(CC) -std=gnu11 -Os -Wall -Wextra -Werror -s $< -o $@ -lbluetooth -lsodium
-
-.PHONY: install-vita
-install-vita: build/vita
-	install -d "$(HOME)/.local/bin"
-	@set -eu; dest="$(HOME)/.local/bin/vita"; tmp=$$(mktemp "$$dest.XXXXXX"); \
-	trap 'rm -f "$$tmp"' EXIT; install -m755 build/vita "$$tmp"; mv -fT "$$tmp" "$$dest"
-
-.PHONY: check-direct
-check-direct: arm build/vita
-	$(CC) -I. -std=gnu11 -O2 -Wall -Wextra -Werror tests/direct.c -o build/test-direct -lbluetooth -lsodium
-	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/direct.py
+queue-usb: queue-pan
 
 .PHONY: pan-deps pan check-pan boot-pan
 pan-deps:
@@ -132,11 +135,25 @@ pan: pan-deps build/pack_reloc
 boot-pan: pan verify
 	uv run --no-project --python /usr/bin/python3 --with unicorn --with pynacl python -B tools/boot.py "$(FPHELPER)" --backup backup --bin "$(BIN)" --direct --image build-pan/pios.bin
 
-check-pan: pan-deps build/pack_reloc
+.PHONY: pan-test-build
+pan-test-build: pan-deps build/pack_reloc
 	install -D build/pack_reloc build-pan-test/pack_reloc
 	$(MAKE) -C build-pan-test $(PAN_ARM) PAN_TEST=1 all
 	$(CC) -Wall -Wextra tests/pan_gateway.c -o build-pan-test/gateway $$(pkg-config --cflags --libs slirp)
+
+check-pan: pan-test-build build/hello.elf
+	$(CC) -Wall -Wextra -I. -Inet/pan -Ibuild-pan-src/lwip/src/include tests/pan_tx.c -o build/test-pan-tx
+	build/test-pan-tx
+	$(CC) -Wall -Wextra -Inet/pan tests/pan_rx.c -o build/test-pan-rx
+	build/test-pan-rx
+	$(CC) -Wall -Wextra -Inet/pan tests/pan_credits.c -o build/test-pan-credits
+	build/test-pan-credits
+	$(MAKE) -C apps/speedtest all
+	uv run --no-project --with unicorn --with pynacl python -B tests/pan_control.py
 	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_ssh.py
+	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_keys.py
+	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_sftp.py
+	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_repo_stream.py
 
 .PHONY: queue-pan
 queue-pan: pan
