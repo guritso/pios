@@ -14,6 +14,11 @@ static uint32_t bt_receive_word(unsigned i)
 }
 static void bt_receive_end(void) { ack++; pending = 0; }
 
+#define rx_begin bt_receive_begin
+static unsigned read_result(const uint8_t *p,unsigned n,uint8_t *hint)
+{
+    (void)p; (void)n; *hint=0; return 0;
+}
 #include "rx.h"
 
 int main(void)

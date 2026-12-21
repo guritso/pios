@@ -6,18 +6,45 @@
 #include <stdio.h>
 
 struct tx_frame {
-    uint16_t size;
+    uint16_t size, encoded;
     uint8_t data[1514];
 };
 struct tx_fifo {
     struct tx_frame *slots;
     unsigned limit, head, count;
 };
-static struct tx_frame interactive[5], ordinary[16];
-static struct tx_fifo fast = {interactive, 5, 0, 0}, bulk = {ordinary, 16, 0, 0};
+static struct tx_frame interactive[8], ordinary[16];
+static struct tx_fifo fast = {interactive, 8, 0, 0}, bulk = {ordinary, 16, 0, 0};
 static unsigned merged;
 static unsigned burst, full, errors, sent_frames, sent_ssh, peak;
 static uint16_t network_cid;
+
+enum tx_health { TX_OK, TX_WARN, TX_STALLED };
+static unsigned blocked_since;
+static int tracking_tx, warned_tx, reported_tx;
+
+/* Check only after tx_poll on the scheduler stack. A nonempty queue
+ * alone is normal. Only continuous backpressure with no dequeue counts.
+ * Report prolonged stalls without changing link state. */
+static enum tx_health tx_health_check(unsigned now)
+{
+    if (!network_cid || (!fast.count && !bulk.count)) {
+        tracking_tx = 0;
+        return TX_OK;
+    }
+    if (!tracking_tx) {
+        tracking_tx = 1;
+        warned_tx = reported_tx = 0;
+        blocked_since = now;
+    }
+    if (reported_tx) return TX_OK;
+    if (now - blocked_since >= 30000u) { reported_tx = 1; return TX_STALLED; }
+    if (!warned_tx && now - blocked_since >= 2000u) {
+        warned_tx = 1;
+        return TX_WARN;
+    }
+    return TX_OK;
+}
 
 static int priority_frame(const uint8_t *p, unsigned n)
 {
@@ -66,7 +93,7 @@ static err_t pan_output(struct netif *nic, struct pbuf *p)
         unsigned i = (q->head + q->count - 1) % q->limit;
         struct tx_frame *tail = &q->slots[i];
         struct tx_frame *prev = &q->slots[(i + q->limit - 1) % q->limit];
-        if (tail->size == 54 && prev->size == 54 &&
+        if (!tail->encoded && !prev->encoded && tail->size == 54 && prev->size == 54 &&
             ack_advances(prev->data, tail->data) && ack_advances(tail->data, header)) {
             memcpy(tail->data, header, 54);
             merged++;
@@ -78,6 +105,7 @@ static err_t pan_output(struct netif *nic, struct pbuf *p)
         return ERR_MEM;
     }
     struct tx_frame *f = &q->slots[(q->head + q->count) % q->limit];
+    f->encoded = 0;
     f->size = pbuf_copy_partial(p, f->data, p->tot_len, 0);
     if (f->size != p->tot_len)
         return ERR_BUF;
@@ -90,15 +118,27 @@ static err_t pan_output(struct netif *nic, struct pbuf *p)
 static void tx_reset(uint16_t cid)
 {
     network_cid = cid;
+    tracking_tx = reported_tx = 0;
     burst = fast.head = fast.count = bulk.head = bulk.count = 0;
 }
+extern int cm4_send(uint16_t, uint8_t *, uint16_t);
+static int cm4_queue(const unsigned char *p, unsigned n)
+{
+    if (!network_cid || bulk.count==bulk.limit || n>591) return 0;
+    struct tx_frame *f=&bulk.slots[(bulk.head+bulk.count++)%bulk.limit];
+    f->size=n;
+    f->encoded=1;
+    memcpy(f->data,p,n);
+    return 1;
+}
+
 static void tx_poll(void)
 {
     if (!network_cid || (!fast.count && !bulk.count) || !bnep_can_send_packet_now(network_cid))
         return;
     struct tx_fifo *q = fast.count && (!bulk.count || burst < 3) ? &fast : &bulk;
     struct tx_frame *f = &q->slots[q->head];
-    int rc = bnep_send(network_cid, f->data, f->size);
+    int rc = f->encoded ? cm4_send(network_cid,f->data,f->size) : bnep_send(network_cid, f->data, f->size);
     if (rc == BTSTACK_ACL_BUFFERS_FULL)
         return;
     if (rc)
@@ -111,6 +151,7 @@ static void tx_poll(void)
     burst = q == &fast ? burst + 1 : 0;
     q->head = (q->head + 1) % q->limit;
     q->count--;
+    tracking_tx = 0;
 }
 
 static void tx_stats(char *out)

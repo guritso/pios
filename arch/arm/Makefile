@@ -21,7 +21,7 @@ APP_OBJS1 += arm/app/pan_loop.o
 arm/app/pan_loop.o: APP_CFLAGS += $(PAN_FLAGS)
 endif
 APP_OBJS1 += arm/app/service.o arm/app/pan_abi.o $(PAN_OBJS) arm/app/pan.o arm/app/config.o arm/app/server.o arm/app/sftp_fs.o arm/app/ip_requests.o arm/app/pan_repo.o
-arm/app/pan.o: ../net/pan/credits.h ../drivers/bluetooth/mailbox.h ../net/pan/rx.h ../net/pan/tx.h
+arm/app/pan.o: ../net/pan/bonds.h ../net/pan/radio.h ../net/pan/mail_irq.h ../drivers/bluetooth/mailbox.h ../net/pan/rx.h ../net/pan/tx.h
 arm/app/pan.o arm/app/config.o arm/app/server.o arm/app/sftp_fs.o arm/app/ip_requests.o arm/app/pan_repo.o: APP_CFLAGS += $(PAN_FLAGS)
 PAN_OBJS = $(addprefix arm/pan/,$(addsuffix .o,$(PAN_FILES)))
 # Keep service slice boundaries at actual object-file edges. LTO would
@@ -31,6 +31,19 @@ SSH_PORT_OBJS = arm/app/server.o arm/app/sftp_fs.o $(filter arm/pan/wolfssh/%,$(
 $(SSH_PORT_OBJS): APP_CFLAGS += -I../net/ssh -include ../net/ssh/wolfssh_port.h
 $(SSH_PORT_OBJS): ../net/ssh/wolfssh_port.h ../net/ssh/myFilesystem.h
 arm/app/sftp_fs.o arm/pan/wolfssh/src/wolfsftp.o: APP_CFLAGS += -DPIOS_SFTP_ERRNO
+cm4.stamp: ../net/cm4/build.sh $(wildcard ../net/cm4/*.[chS]) ../net/cm4/worker.ld
+	bash ../net/cm4/build.sh
+arm/app/bluetooth.o: cm4.stamp
+arm/app/bluetooth.o: APP_CFLAGS += -I.
+arm/app/pan.o: ../net/pan/control.inc ../net/pan/rpc.inc ../net/pan/sum.inc
+arm/pan/lwip/src/core/tcp_in.o: APP_CFLAGS += -include ../net/pan/tcp_rx.h
+arm/pan/lwip/src/core/tcp_in.o: ../net/pan/tcp_rx.h
+cm4_bnep.c: ../net/cm4/bnep.py ../build-pan-src/btstack/src/classic/bnep.c
+	python3 ../net/cm4/bnep.py
+arm/pan/btstack/src/classic/bnep.o: APP_CFLAGS += -I../build-pan-src/btstack/src/classic
+arm/pan/btstack/src/classic/bnep.o: cm4_bnep.c ../net/pan/bnep_apply.inc
+	@mkdir -p $(@D)
+	$(call compile_cc,$(APP_CFLAGS) $(PAN_FLAGS))
 arm/pan/%.o: ../build-pan-src/%.c ../net/pan/user_settings.h ../net/pan/lwipopts.h ../net/pan/btstack_config.h
 	@mkdir -p $(@D)
 	$(call compile_cc,$(APP_CFLAGS) $(PAN_FLAGS))

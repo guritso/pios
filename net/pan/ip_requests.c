@@ -4,12 +4,14 @@
 #include "lwip/inet_chksum.h"
 #include "lwip/netif.h"
 #include "lwip/raw.h"
+#include "lwip/sys.h"
 #include "lwip/tcp.h"
 #include "pan.h"
 #include "pios/net.h"
 #include <stdio.h>
 #include <string.h>
 
+extern err_t cm4_resolve(const char *,ip_addr_t *,dns_found_callback,void *);
 enum {
     PING_TIMEOUT_MS = 5000u,
     GET_IDLE_MS = 15000u,
@@ -22,7 +24,7 @@ static struct raw_pcb *icmp;
 static char ticket[9];
 static uint32_t begun, last_rx, sequence, tag;
 static ip_addr_t target;
-static int active; /* 0=idle, 1=ping DNS, 2=ping ICMP, 3=http get, 4=http speedtest */
+static int active; /* 0=idle, 1=ping DNS, 2=ping ICMP, 3=http get, 4=http speedtest, 5=echo RPC */
 
 static void finish(const char *body)
 {
@@ -753,7 +755,7 @@ static void http_spd(char *url)
     active = 4;
     ip_addr_t addr;
     void *ctx = (void *)(uintptr_t)spd.seq;
-    err_t rc = dns_gethostbyname(spd.host, &addr, spd_resolved, ctx);
+    err_t rc = cm4_resolve(spd.host, &addr, spd_resolved, ctx);
     if (rc == ERR_OK)
         spd_resolved(spd.host, &addr, ctx);
     else if (rc != ERR_INPROGRESS)
@@ -783,6 +785,36 @@ static u8_t pong(void *ctx, struct raw_pcb *pcb, struct pbuf *p, const ip_addr_t
     return 1;
 }
 
+unsigned echo_diff;
+
+static void send_echo(int mode, unsigned header)
+{
+    struct pbuf *p = pbuf_alloc(PBUF_IP, 12, PBUF_RAM);
+    if (!p) {
+        finish("ENOMEM");
+        return;
+    }
+    uint8_t *data = p->payload;
+    memcpy(data + 4, &sequence, 4);
+    memcpy(data + 8, &tag, 4);
+    if (mode == 2) {
+        memcpy(data, &header, 4);
+    } else {
+        memset(data, 0, 4);
+        data[0] = ICMP_ECHO;
+        uint16_t sum = inet_chksum(data, 12);
+        memcpy(data + 2, &sum, 2);
+        if (mode == 1 && memcmp(data, &header, 4))
+            echo_diff++;
+    }
+    begun = uptime_ms;
+    active = 2;
+    err_t rc = raw_sendto(icmp, p, &target);
+    pbuf_free(p);
+    if (rc)
+        finish("ICMP send failed");
+}
+
 static void resolved(const char *name, const ip_addr_t *ip, void *ctx)
 {
     (void)name;
@@ -801,30 +833,17 @@ static void resolved(const char *name, const ip_addr_t *ip, void *ctx)
         }
         raw_recv(icmp, pong, NULL);
     }
-    struct pbuf *p = pbuf_alloc(PBUF_IP, 12, PBUF_RAM);
-    if (!p) {
-        finish("ENOMEM");
-        return;
-    }
-    uint8_t *data = p->payload;
-    memset(data, 0, 12);
-    data[0] = ICMP_ECHO;
     tag = pan_random();
-    memcpy(data + 4, &sequence, 4);
-    memcpy(data + 8, &tag, 4);
-    uint16_t sum = inet_chksum(data, 12);
-    memcpy(data + 2, &sum, 2);
-    begun = uptime_ms;
-    active = 2;
-    err_t rc = raw_sendto(icmp, p, ip);
-    pbuf_free(p);
-    if (rc)
-        finish("ICMP send failed");
+    if (echo_start(sys_now(), sequence, tag))
+        active = 5;
+    else
+        send_echo(0, 0);
 }
 
 void ip_requests(int up)
 {
     if (!up) {
+        if (active == 5) echo_cancel();
         if (active == 4)
             spd_abort();
         else
@@ -833,13 +852,18 @@ void ip_requests(int up)
     }
     if (active) {
         if (!net_ticket_pending(ticket)) {
+            if (active == 5) echo_cancel();
             if (active == 4)
                 spd_abort();
             else
                 active = 0;
             return;
         }
-        if (active == 4) {
+        if (active == 5) {
+            unsigned header = 0;
+            int mode = echo_poll(sys_now(), &header);
+            if (mode) send_echo(mode, header);
+        } else if (active == 4) {
             if (uptime_ms - last_rx >= SPD_IDLE_MS || uptime_ms - begun >= STREAM_MAX_MS) {
                 spd_close_pcb(1);
                 spd_finish_msg("timeout", 0);
@@ -880,7 +904,7 @@ void ip_requests(int up)
         resolved(host, netif_ip4_gw(netif_default), ctx);
     else {
         ip_addr_t addr;
-        err_t rc = dns_gethostbyname(host, &addr, resolved, ctx);
+        err_t rc = cm4_resolve(host, &addr, resolved, ctx);
         if (!rc)
             resolved(host, &addr, ctx);
         else if (rc != ERR_INPROGRESS)

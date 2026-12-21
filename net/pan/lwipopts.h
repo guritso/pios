@@ -12,6 +12,7 @@
 #define LWIP_TIMERS 1
 #define LWIP_STATS 1
 #define LWIP_RAW 1
+#define MEMP_NUM_RAW_PCB 7
 #define IP_REASSEMBLY 0
 #define IP_FRAG 0
 #define MEM_ALIGNMENT 4
@@ -22,6 +23,7 @@
 #define TCP_SND_BUF (4*TCP_MSS)
 #define TCP_SND_QUEUELEN 32
 #define TCP_OOSEQ_MAX_PBUFS 8
+#define MEMP_NUM_UDP_PCB 6
 #define MEMP_NUM_TCP_PCB 12
 #define LWIP_TCP_KEEPALIVE 1
 #define SO_REUSE 1

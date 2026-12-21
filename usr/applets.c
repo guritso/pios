@@ -620,11 +620,78 @@ static void cmd_service(int argc, char **argv)
 }
 
 #endif
+#ifdef PIOS_PAN
+static unsigned cm[36];
+static int cm_call(unsigned op)
+{
+    cm[0]=op;
+    int rc=(int)svc3(SYS_CM4_SOCKET,(unsigned)(uintptr_t)cm,0,0);
+    if (rc) return rc;
+    for (unsigned i=0;i<500;i++) {
+        cm[0]=0;
+        rc=(int)svc3(SYS_CM4_SOCKET,(unsigned)(uintptr_t)cm,0,0);
+        if (rc!=-EAGAIN_) return rc ? rc : (int)cm[0];
+        svc3(SYS_SLEEP_MS,10,0,0);
+    }
+    return -EIO_;
+}
+
+static void cm_test(int argc,char **argv)
+{
+    unsigned len=0;
+    if (argc==3) while (argv[2][len]) len++;
+    if (argc!=3 || len>=96) { fail(-EINVAL_); return; }
+    char *b=(char *)(cm+4);
+    int dns=str_eq(argv[1],"resolve");
+    if (dns) copy_str(b,argv[2]);
+    else {
+        if (!parse_u32(argv[2],&cm[3]) || !cm[3] || cm[3]>65535) { fail(-EINVAL_); return; }
+        cm[2]=0; /* gateway */
+    }
+    int rc=cm_call(dns?1:str_eq(argv[1],"tcp")?2:3);
+    for (unsigned i=0;rc==1 && i<300;i++) {
+        svc3(SYS_SLEEP_MS,30,0,0);
+        rc=cm_call(7);
+    }
+    if (rc!=2) { fail(rc<0?rc:-EIO_); return; }
+    if (dns) {
+        for (unsigned i=0;i<4;i++) {
+            if (i) put(".");
+            put_uint((cm[2]>>(8*i))&255);
+        }
+        put("\n");
+    } else {
+        int http=str_eq(argv[1],"tcp") && cm[3]==8080;
+        int query=str_eq(argv[1],"udp") && cm[3]==53;
+        static const char head[]="HEAD /speedtest-1m.bin HTTP/1.0\r\n\r\n";
+        static const char q[]="\x31\x72\x01\0\0\x01\0\0\0\0\0\0\x07""example\x03""com\0\0\x01\0\x01";
+        const char *data=http?head:query?q:"PiOS-M4";
+        cm[2]=http?sizeof head-1:query?sizeof q-1:7;
+        for (unsigned i=0;i<cm[2];i++) b[i]=data[i];
+        rc=cm_call(4);
+        unsigned got=0, want=http?12:query?2:7;
+        const char *expect=http?"HTTP/1.0 200":query?q:"PiOS-M4";
+        for (unsigned i=0;rc==2 && i<250 && got<want;i++) {
+            svc3(SYS_SLEEP_MS,20,0,0);
+            rc=cm_call(5);
+            if (query && cm[2] && (cm[2]<12 || !(b[2]&128) || (b[3]&15))) {
+                fail(-EIO_); return;
+            }
+            for (unsigned j=0;j<cm[2] && got<want;j++)
+                if (b[j]!=expect[got++]) { fail(-EIO_); return; }
+        }
+        if (got!=want) { fail(-EIO_); return; }
+        put(http?"CM4 HTTP 200\n":query?"CM4 UDP DNS OK\n":"CM4 echo OK\n");
+    }
+    if (cm_call(6)) fail(-EIO_);
+}
+#endif
 static void cmd_bt(int argc, char **argv)
 {
     const char *verb = argc > 1 ? argv[1] : "status";
     unsigned op, index = 0;
 #ifdef PIOS_PAN
+    if (str_eq(verb,"resolve") || str_eq(verb,"tcp") || str_eq(verb,"udp")) { cm_test(argc,argv); return; }
     if (argc == 2 && (str_eq(verb, "on") || str_eq(verb, "off"))) {
         service_call("bluetooth", str_eq(verb, "on") ? SERVICE_START : SERVICE_STOP);
         return;
@@ -632,7 +699,11 @@ static void cmd_bt(int argc, char **argv)
 #endif
     if (argc == 3 && str_eq(verb, "scan") && str_eq(argv[2], "stop"))
         op = BT_OP_SCAN_STOP;
-    else if (argc == 3 && (str_eq(verb, "pair") || str_eq(verb, "connect"))) {
+    else if (argc == 3 && (str_eq(verb, "connect") || str_eq(verb, "forget")) &&
+             (argv[2][0] == 'p' || argv[2][0] == 'P')) {
+        if (!parse_u32(argv[2]+1, &index) || !index) { fail(-EINVAL_); return; }
+        op = str_eq(verb, "connect") ? BT_OP_SAVED_CONNECT : BT_OP_SAVED_FORGET;
+    } else if (argc == 3 && (str_eq(verb, "pair") || str_eq(verb, "connect"))) {
         if (!parse_u32(argv[2], &index) || !index) { fail(-EINVAL_); return; }
         op = str_eq(verb, "pair") ? BT_OP_PAIR : BT_OP_CONNECT;
     } else if (argc > 2) { fail(-EINVAL_); return; }
@@ -641,15 +712,22 @@ static void cmd_bt(int argc, char **argv)
     else if (str_eq(verb, "list")) op = BT_OP_LIST;
     else if (str_eq(verb, "paired")) op = BT_OP_PAIRED;
     else if (str_eq(verb, "forget")) op = BT_OP_FORGET;
+    else if (str_eq(verb, "cm4")) op = BT_OP_CM4;
     else if (str_eq(verb, "stats")) op = BT_OP_STATS;
+    else if (str_eq(verb, "radio")) op = BT_OP_RADIO;
+    else if (str_eq(verb, "regs")) op = BT_OP_REGS;
     else if (str_eq(verb, "reconnect") || str_eq(verb, "connect")) op = BT_OP_RECONNECT;
     else if (str_eq(verb, "pause") || str_eq(verb, "disconnect")) op = BT_OP_PAUSE;
     else if (str_eq(verb, "resume")) op = BT_OP_RESUME;
     else { put("Use bt --help"); success = 0; return; }
     do {
-        if (op == BT_OP_LIST) index++;
+        if (op == BT_OP_LIST || op == BT_OP_PAIRED) index++;
         cbuf[0] = 0;
         int rc = (int)svc4(SYS_BT, op, (uint32_t)(uintptr_t)cbuf, sizeof cbuf, index);
+        if (rc == -ENOENT_ && op == BT_OP_PAIRED) {
+            if (index == 1) put("No saved devices");
+            return;
+        }
         if (rc == -ENOENT_ && op == BT_OP_LIST) {
             if (index == 1) put("No devices. Use bt scan");
             return;
@@ -662,7 +740,7 @@ static void cmd_bt(int argc, char **argv)
         }
         if (rc < 0 || *cbuf) display(rc);
         else put(op == BT_OP_PAUSE ? "Pause requested" : "Reconnect requested");
-        if (rc < 0 || op != BT_OP_LIST) return;
+        if (rc < 0 || (op != BT_OP_LIST && op != BT_OP_PAIRED)) return;
         put("\n");
     } while (1);
 }

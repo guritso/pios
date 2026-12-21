@@ -26,8 +26,10 @@ static bd_addr_t nap;
 static uint8_t seed[32];
 static uint64_t counter;
 void pan_seed(const uint8_t *secret) { memcpy(seed, secret, sizeof seed); }
+
+
 static int working, connected, connecting, auth_failed;
-static unsigned retry, backoff_ms = 10000;
+static unsigned retry, attempt_started, backoff_ms = 10000;
 static const char *state = "off";
 static char last_error[32];
 static int restored_bond, failed_this_attempt, bonded;
@@ -59,11 +61,24 @@ uint32_t pan_random(void)
 static void (*receive_packet)(uint8_t, uint8_t *, uint16_t);
 static void register_rx(void (*cb)(uint8_t, uint8_t *, uint16_t)) { receive_packet = cb; }
 static int noop(void) { return 0; }
-#include "credits.h"
-static int busy;
-static uint16_t tx_handle;
-static unsigned tx_completed, tx_early, tx_timeout;
-static unsigned sent;
+#include "mail_irq.h"
+int pan_mail_irq(void) { return mail_ack(); }
+
+static void mail_snapshot(void)
+{
+    if (!armed) return;
+    char line[80];
+    snprintf(line, sizeof line, "post=%u done=%u rx=%u nocp=%u", sent, last_done, last_rx, last_nocp);
+    klog("bt", "times", line);
+    snprintf(line, sizeof line, "irq29=%u irq30=%u stray=%u late=%u", rx_irqs, tx_irqs, unexpected_tx, tx_late);
+    klog("bt", "irq", line);
+    snprintf(line, sizeof line, "tx=%u rx=%u signal=%x intc=%x", BT_TX_SIZE, BT_RX_SIZE,
+             BT_SIGNAL, BT_MMIO(0x80000000u));
+    klog("bt", "regs", line);
+    snprintf(line, sizeof line, "btpa=%x led=%x", adi_read(0x8200146c), adi_read(0x8200153c));
+    klog("bt", "power", line);
+}
+static unsigned tx_max, oversize;
 static int available(uint8_t type)
 {
     (void)type;
@@ -71,17 +86,14 @@ static int available(uint8_t type)
 }
 static int send_packet(uint8_t type, uint8_t *data, int n)
 {
-    uint8_t frame[500];
-    if (busy || n < 0 || n > 499)
+    uint8_t frame[284];
+    if (n > 283) { oversize++; return -1; }
+    if (busy || n < 0)
         return -1;
+    if ((unsigned)n+1 > tx_max) tx_max = n+1;
     frame[0] = type;
     memcpy(frame + 1, data, n);
-    tx_handle = type == HCI_ACL_DATA_PACKET && n >= 4
-        ? (data[0] | ((data[1] & 15) << 8)) : 0xffff;
-    tx_completed = 0;
-    bt_transmit(frame, n + 1);
-    busy = 1;
-    sent = sys_now();
+    mail_post(frame, n + 1);
     return 0;
 }
 static const hci_transport_t transport = {.name = "SC6531E",
@@ -94,98 +106,145 @@ static const hci_transport_t transport = {.name = "SC6531E",
 /* SVC runs with IRQ masked. The sole CPU can also capture from its
  * timer trap while a user process is running. No callbacks, allocation
  * or BTstack code here. Leave a full hardware slot untouched on pressure. */
-#include "rx.h"
-void pan_rx_capture(void) { rx_capture(); }
-int pan_rx_pending(void) { return rx_count != 0; }
-
-static void parse_mail(const uint8_t *bytes, unsigned n)
+static unsigned rx_begin(void)
 {
-    static uint8_t frame[1700 + HCI_INCOMING_PRE_BUFFER_SIZE];
-    static unsigned used, need;
-    for (unsigned i = 0; i < n; i++) {
-        uint8_t c = bytes[i];
-        uint8_t *p = frame + HCI_INCOMING_PRE_BUFFER_SIZE;
-        if (!used && c != 2 && c != 4)
+    if (!rx_pending) return 0;
+    unsigned size = BT_RX_SIZE;
+    if (!size || size > 500) return 0;
+    rx_pending = 0;
+    return size;
+}
+#include "sum.inc"
+#include "rx.h"
+void pan_rx_capture(void) { mail_ack(); rx_capture(); }
+int pan_rx_pending(void) { return rx_count || tx_completed; }
+
+static unsigned frame_sum;
+static int incomplete;
+
+static void add_chunk(const uint8_t *bytes, unsigned n, unsigned slot_sum,
+                      unsigned first, unsigned count, unsigned pos)
+{
+    if (!enabled() || slot_sum == UNTAGGED) {
+        incomplete = 1;
+        return;
+    }
+    if (incomplete) return;
+    unsigned part = count == n ? slot_sum : sum16(bytes+first,count);
+    frame_sum = fold(frame_sum + align_sum(part,pos));
+}
+
+/* Both paths share the partial record, including across mode changes.
+ * Scan only the type and length bytes before copying a contiguous run. */
+static void parse_mail(const uint8_t *bytes, unsigned n, unsigned slot_sum, unsigned hint)
+{
+    static _Alignas(4) uint8_t frame[1703 + HCI_INCOMING_PRE_BUFFER_SIZE];
+    static unsigned used, need, prefix;
+    uint8_t *p = frame + ((HCI_INCOMING_PRE_BUFFER_SIZE + 3) & ~3u);
+    unsigned first = 0, i = 0, t = DOWN;
+    int block = 1;
+    while (i < n) {
+        if (!used && bytes[i] != 2 && bytes[i] != 4) {
+            first = ++i;
             continue;
-        if (used < 1700)
-            p[used] = c;
-        used++;
-        if (used == 3 && p[0] == 4)
-            need = 3 + c;
-        if (used == 5 && p[0] == 2)
-            need = 5 + p[3] + 256u * c;
-        if (need != used)
-            continue;
+        }
+        if (!used) prefix = i ? 0 : hint;
+        if (block) {
+            unsigned header = (used ? p[0] : bytes[i]) == 4 ? 3 : 5;
+            unsigned take = n-i;
+            if (!need && used+take >= header) {
+                /* Length can straddle slots. Read from either side without
+                 * splitting the aligned payload copy at the header. */
+                unsigned k = header-1;
+                unsigned last = bytes[i+k-used];
+                if (header == 3) need = 3+last;
+                else {
+                    unsigned lo = used == 4 ? p[3] : bytes[i+3-used];
+                    need = 5 + lo + 256u*last;
+                }
+            }
+            if (need && take > need-used) take = need-used;
+            if (need <= 1700) memcpy(p+used, bytes+i, take);
+            used += take;
+            i += take;
+        } else {
+            uint8_t c = bytes[i++];
+            if (used < 1700) p[used] = c;
+            used++;
+            if (used == 3 && p[0] == 4) need = 3+c;
+            if (used == 5 && p[0] == 2) need = 5+p[3]+256u*c;
+        }
+        if (need != used) continue;
+        unsigned count = i-first;
+        if (enabled() && need <= 1700) {
+            add_chunk(bytes,n,slot_sum,first,count,used-count);
+            offer(p,need,incomplete ? UNTAGGED : frame_sum, prefix);
+        } else candidate.left = candidate.active = 0;
+        frame_sum = incomplete = 0;
+        first = i;
         /* Limit outgoing ACL fragments to the physical mailbox. */
         if (need == 14 && p[0] == 4 && p[1] == 14 && p[4] == 5 && p[5] == 16 && !p[6] &&
             (p[8] || p[7] > 240)) {
             p[7] = 240;
             p[8] = 0;
         }
-        if (busy && tx_handle != 0xffff && need <= 1700 &&
-            p[0] == HCI_EVENT_PACKET && p[1] == HCI_EVENT_NUMBER_OF_COMPLETED_PACKETS) {
-            hci_connection_t *conn = hci_connection_for_handle(tx_handle);
-            if (conn && acl_drained(p, need, tx_handle, conn->num_packets_sent))
-                tx_completed = 1;
-        }
+        if (need <= 1700 && p[0] == HCI_EVENT_PACKET && p[1] == HCI_EVENT_NUMBER_OF_COMPLETED_PACKETS)
+            last_nocp = sys_now();
+        meter.parse += t - DOWN;
         if (need <= 1700)
             receive_packet(p[0], p + 1, need - 1);
+        t = DOWN;
+        candidate.active = 0;
         used = need = 0;
     }
+    if (first < n) {
+        unsigned count = n-first;
+        add_chunk(bytes,n,slot_sum,first,count,used-count);
+    }
+    meter.parse += t - DOWN;
 }
 
 /* The controller has one shared receive slot. Release it before entering
  * protocol callbacks so it can already fill the next fragment. Drain only
  * ready slots, with both work and elapsed-time bounds, never a spin wait. */
+/* Retain the current and previous 5 s service windows without polling
+ * from SSH. A disconnect reports both, even at a window boundary. */
+static unsigned mail_last, mail_since, mail_peak, mail_prior, mail_tx;
 static void mailbox(void)
 {
     unsigned start = sys_now();
+    if (online) {
+        if (start - mail_last > mail_peak) mail_peak = start - mail_last;
+        mail_last = start;
+        if (start - mail_since >= 5000) {
+            mail_prior = mail_peak;
+            mail_peak = 0;
+            mail_since = start;
+            mail_tx = tx_late;
+        }
+    }
     for (unsigned batch = 0; batch < RX_DEPTH; ++batch) {
-        rx_capture();
+        pan_rx_capture();
         if (!rx_count) break;
         struct rx_slot *slot = rx_queue + rx_head;
-        parse_mail(slot->bytes, slot->size);
+        parse_mail(slot->bytes, slot->size, slot->sum, slot->hint);
         rx_pop();
         if (sys_now() - start >= 2) break;
     }
-    if (busy) {
-        if (!bt_tx_free()) {
-            if (tx_completed) tx_early++;
-            else if (sys_now() - sent >= 15) tx_timeout++;
-            else return;
-        }
+    if (busy && !tx_completed && !warned && sys_now() - sent >= 2000u) {
+        warned = 1;
+        klog("bt", "TX pending", "waiting for IRQ30");
+        mail_snapshot();
+    }
+    if (mail_retire()) {
         uint8_t done[] = {HCI_EVENT_TRANSPORT_PACKET_SENT, 0};
-        busy = 0;
         receive_packet(HCI_EVENT_PACKET, done, sizeof done);
     }
 }
 
-/* Store just the configured NAP bond, never a key for an unsolicited peer. */
 static int ensure_dir(const char *);
-static void save_bond(void)
-{
-    uint8_t record[23], old[23];
-    link_key_type_t type;
-    if (!gap_get_link_key_for_bd_addr(nap, record + 7, &type))
-        return;
-    bonded = 1;
-    memcpy(record, nap, 6);
-    record[6] = type;
-    const char *path = "1:/etc/nap.key";
-    if (fat_read_record(path, old, sizeof old) != sizeof old || memcmp(old, record, sizeof old)) {
-        FIL file;
-        UINT n = 0;
-        int ok = 0;
-        if (ensure_dir("1:/etc") && !f_open(&file, path, FA_CREATE_ALWAYS | FA_WRITE)) {
-            ok = !f_write(&file, record, sizeof record, &n) && n == sizeof record;
-            if (f_close(&file))
-                ok = 0;
-        }
-        klog("pan", "bond", ok ? "saved" : "SD write failed");
-    }
-    crypto_wipe(record, sizeof record);
-    crypto_wipe(old, sizeof old);
-}
+#include "bonds.h"
+
 static void failed(const char *stage, unsigned code, int authentication)
 {
     if (authentication)
@@ -307,6 +366,7 @@ __attribute__((noinline, used)) static void scan_tick(uint32_t now)
 }
 
 #include "tx.h"
+#include "radio.h"
 static void address(char *out, const uint8_t *a)
 {
     snprintf(out, 18, "%02x:%02x:%02x:%02x:%02x:%02x", a[0], a[1], a[2], a[3], a[4], a[5]);
@@ -358,20 +418,44 @@ int pan_control(unsigned op, unsigned index, char *out)
             strcat(out, scan_result);
         }
         return 0;
+    case BT_OP_RADIO:
+        if (!connected || (!link_sample.rounds && !*link_sample.report)) return -ENETDOWN_;
+        radio_report(out);
+        return 0;
+    case BT_OP_CM4:
+        snprintf(out,MSG,"CM4 link=%u control=%u errors=%u\nlease=%u fallback=%u rx=%u tx=%u\nloss=%u timeout=%u",
+                 link_generation,ctrl_count,ctrl_errors,bound,stack_fenced,frame_rx,frame_tx,stack_drop,expired);
+        return 0;
+    case BT_OP_REGS:
+        if (!armed) return -ENETDOWN_;
+        report_rx(out);
+        return 0;
     case BT_OP_STATS:
         tx_stats(out);
         unsigned used = strlen(out);
-        snprintf(out + used, MSG - used, "\nRX %uB %u slots peak %u\nms lcd %u usr %u\nack %u timer %u merge %u",
-                 rx_bytes, rx_slots, rx_peak, lcd_busy_ms, user_dispatch_ms, tx_early, tx_timeout, merged);
+        snprintf(out + used, MSG - used, "\nRX %uB %u slots peak %u\nms lcd %u usr %u\nirq30 %u late %u merge %u",
+                 rx_bytes, rx_slots, rx_peak, lcd_busy_ms, user_dispatch_ms, tx_irqs, tx_late, merged);
         return 0;
-    case BT_OP_PAIRED:
-        if (!selected)
-            strcpy(out, "No selected device");
-        else {
+    case BT_OP_PAIRED: {
+        if (!index) {
+            if (!selected) { strcpy(out, "No selected device"); return 0; }
             address(mac, nap);
             snprintf(out, MSG, "%s %s", bonded ? "Paired" : "Target", mac);
+            return 0;
         }
+        struct bond *b = bonds;
+        while (b && --index) b = b->next;
+        if (!b) return -ENOENT_;
+        address(mac, b->addr);
+        snprintf(out, MSG, "P%u %s%s", b->id, mac,
+                 selected && !memcmp(b->addr, nap, 6) ? " *" : "");
         return 0;
+    }
+    case BT_OP_SAVED_CONNECT:
+    case BT_OP_SAVED_FORGET:
+        if (!bond_find(NULL, index)) return -ENOENT_;
+        if (connected || connecting) return -EBUSY_;
+        break;
     case BT_OP_LIST: {
         if (!index || index > peer_count)
             return -ENOENT_;
@@ -434,26 +518,13 @@ int pan_control(unsigned op, unsigned index, char *out)
     return 0;
 }
 
-static int remove_file(const char *name)
-{
-    FRESULT rc = f_unlink(name);
-    return rc == FR_OK || rc == FR_NO_FILE || rc == FR_NO_PATH;
-}
-
 static void remember_target(void)
 {
     uint8_t old[6];
     if (fat_read_record("1:/etc/nap.mac", old, 6) == 6 && !memcmp(old, nap, 6))
         return;
-    FIL f;
-    UINT n = 0;
-    int ok = 0;
-    if (ensure_dir("1:/etc") && !f_open(&f, "1:/etc/nap.mac", FA_CREATE_ALWAYS | FA_WRITE)) {
-        ok = !f_write(&f, nap, 6, &n) && n == 6;
-        if (f_close(&f))
-            ok = 0;
-    }
-    if (!ok) {
+    if (!ensure_dir("1:/etc") ||
+        !replace_record(NAP_FILE, "1:/etc/nap.tmp", "1:/etc/nap.bak", nap, 6)) {
         output("BT target not saved");
         klog("pan", "nap.mac", "write error");
     }
@@ -492,26 +563,50 @@ static void manage(void)
         status("paused");
         return;
     }
-    if (op == BT_OP_FORGET) {
-        paused = 1;
-        if (!remove_file("1:/etc/nap.key") || !remove_file("1:/etc/nap.mac")) {
-            output("BT forget: SD error");
+    struct bond *saved = NULL;
+    if (op == BT_OP_SAVED_CONNECT || op == BT_OP_SAVED_FORGET) {
+        saved = bond_find(NULL, pending_index);
+        if (!saved) { output("BT unknown device"); return; }
+    }
+    if (op == BT_OP_FORGET || op == BT_OP_SAVED_FORGET) {
+        bd_addr_t addr, target;
+        memcpy(addr, saved ? saved->addr : nap, 6);
+        if (fat_read_record(NAP_FILE, target, 6) == 6 && !memcmp(target, addr, 6) &&
+            (!remove_file("1:/etc/nap.bak") || !remove_file(NAP_FILE))) {
+            output("BT target: SD error");
             return;
         }
-        gap_drop_link_key_for_bd_addr(nap);
-        memset(nap, 0, 6);
-        selected = bonded = restored_bond = 0;
-        status("no target");
-        output("BT target forgotten");
+        if (!bond_forget(addr)) { output("BT forget: SD error"); return; }
+        gap_drop_link_key_for_bd_addr(addr);
+        if (!memcmp(nap, addr, 6)) {
+            paused = 1;
+            memset(nap, 0, 6);
+            selected = bonded = restored_bond = 0;
+            status("no target");
+        }
+        output("BT device forgotten");
         return;
     }
-    if (op == BT_OP_PAIR || op == BT_OP_CONNECT) {
-        const uint8_t *target = peers[pending_index - 1].addr;
-        if (memcmp(nap, target, 6)) {
+    if (op == BT_OP_PAIR || op == BT_OP_CONNECT || op == BT_OP_SAVED_CONNECT) {
+        const uint8_t *target = saved ? saved->addr : peers[pending_index - 1].addr;
+        if (!selected || memcmp(nap, target, 6) || (saved && !bonded)) {
+            if (selected) gap_drop_link_key_for_bd_addr(nap);
             memcpy(nap, target, 6);
-            bonded = restored_bond = 0;
+            bond_load();
         }
         selected = 1;
+        if (saved && !bonded) {
+            paused = 1;
+            status("bond unavailable");
+            output("BT key read failed");
+            return;
+        }
+        if (op == BT_OP_PAIR && bonded) {
+            paused = 1;
+            status("paired");
+            output("BT already paired");
+            return;
+        }
     }
     auth_failed = failed_this_attempt = 0;
     backoff_ms = 10000;
@@ -536,13 +631,40 @@ static void event(uint8_t type, uint16_t cid, uint8_t *p, uint16_t len)
         return;
     bd_addr_t addr;
     struct netif *nic = bnep_lwip_get_interface();
+    if (connected) radio_event(p);
     switch (p[0]) {
+    case HCI_EVENT_MODE_CHANGE:
+        /* A peer's requested low-power mode may be rejected. Record the
+         * controller's result, including transitions before BNEP opens. */
+        if (p[1] == 6) {
+            char line[64];
+            snprintf(line, sizeof line, "handle=%u status=0x%02x mode=%u slots=%u",
+                     (unsigned)hci_event_mode_change_get_handle(p),
+                     hci_event_mode_change_get_status(p),
+                     hci_event_mode_change_get_mode(p),
+                     (unsigned)hci_event_mode_change_get_interval(p));
+            klog("bt", "mode", line);
+        }
+        break;
+    case HCI_EVENT_LINK_SUPERVISION_TIMEOUT_CHANGED:
+        if (connected && p[1] == 4 && little_endian_read_16(p, 2) == link_sample.handle) {
+            char line[32];
+            snprintf(line, sizeof line, "slots=%u", (unsigned)little_endian_read_16(p, 4));
+            klog("bt", "supervision", line);
+        }
+        break;
     case HCI_EVENT_DISCONNECTION_COMPLETE:
         if (len == 6 && p[1] == 4) {
             char line[64];
             snprintf(line, sizeof line, "status=0x%02x handle=%u reason=0x%02x",
                      p[2], (unsigned)p[3] | ((unsigned)p[4] << 8), p[5]);
             klog("bt", "disconnect", line);
+            mail_snapshot();
+            if (online) {
+                snprintf(line, sizeof line, "gap=%u prev=%u ms rx=%u/%u late=%u",
+                         mail_peak, mail_prior, rx_count, RX_DEPTH, tx_late - mail_tx);
+                klog("bt", "mailbox", line);
+            }
         }
         break;
     case GAP_EVENT_INQUIRY_RESULT:
@@ -597,7 +719,6 @@ static void event(uint8_t type, uint16_t cid, uint8_t *p, uint16_t len)
             failed("BT bond", p[2], 1);
         else {
             save_bond();
-            remember_target();
             status("paired");
             output("BT ready: bt connect");
         }
@@ -697,11 +818,14 @@ static void event(uint8_t type, uint16_t cid, uint8_t *p, uint16_t len)
             output(last_error);
         }
         break;
-    case BNEP_EVENT_CHANNEL_OPENED:
+    case BNEP_EVENT_CHANNEL_OPENED: {
         if (len < 3)
             break;
+        unsigned result = bnep_event_channel_opened_get_status(p);
+        int page_timeout = connecting && !failed_this_attempt && !auth_failed &&
+                           result == ERROR_CODE_PAGE_TIMEOUT;
         connecting = 0;
-        if (!bnep_event_channel_opened_get_status(p)) {
+        if (!result) {
             if (paused) {
                 bnep_disconnect(nap);
                 break;
@@ -715,18 +839,37 @@ static void event(uint8_t type, uint16_t cid, uint8_t *p, uint16_t len)
             uint16_t mtu = bnep_event_channel_opened_get_mtu(p);
             nic->mtu = mtu < 1500 ? mtu : 1500;
             connected = 1;
+            hci_connection_t *link = hci_connection_for_bd_addr_and_type(nap, BD_ADDR_TYPE_ACL);
+            if (link && link->con_handle != HCI_CON_HANDLE_INVALID)
+                radio_begin(link->con_handle);
+            else memset(&link_sample, 0, sizeof link_sample);
             tx_reset(bnep_event_channel_opened_get_bnep_cid(p));
             remember_target();
             auth_failed = 0;
             backoff_ms = 10000;
             save_bond();
-            status(dhcp_start(nic) == ERR_OK ? "DHCP" : "DHCP failed");
+            launched=sys_now();
+            if (!ctrl_cid) stack_fenced=1;
+            if (platform==VITA_BOARD && !stack_fenced) status("CM4 DHCP");
+            else status(dhcp_start(nic) == ERR_OK ? "DHCP" : "DHCP failed");
             output(state);
-        } else
-            failed("BT NAP", bnep_event_channel_opened_get_status(p), 0);
+        } else {
+            failed("BT NAP", result, 0);
+            if (page_timeout) {
+                /* A page timeout already consumed part of the retry period.
+                 * Space attempts start-to-start without bypassing backoff
+                 * on immediate refusals or authentication errors. */
+                unsigned now = sys_now();
+                unsigned elapsed = now - attempt_started;
+                retry = elapsed >= backoff_ms ? now : attempt_started + backoff_ms;
+                status("page timeout");
+            }
+        }
         break;
+    }
     case BNEP_EVENT_CHANNEL_CLOSED:
         tx_reset(0);
+        cm4_closed(ctrl_cid);
         dhcp_stop(nic);
         netif_set_addr(nic, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
         connected = connecting = 0;
@@ -736,24 +879,57 @@ static void event(uint8_t type, uint16_t cid, uint8_t *p, uint16_t len)
         break;
     }
 }
+static void pan_controller_init(void)
+{
+    FILINFO info;
+    if (f_stat(NAP_FILE, &info) == FR_NO_FILE)
+        f_rename("1:/etc/nap.bak", NAP_FILE);
+    selected = fat_read_record(NAP_FILE, nap, 6) == 6 && memcmp(nap, (uint8_t[6]){0}, 6);
+    paused = !selected;
+    btstack_memory_init();
+    btstack_run_loop_init(btstack_run_loop_embedded_get_instance());
+    if (platform == VITA_BOARD) { meter_timer(); mail_enable(); }
+    hci_init(&transport, NULL);
+    hci_set_link_key_db(btstack_link_key_db_memory_instance());
+    bond_init();
+    if (selected) bond_load();
+}
+
+#ifdef PAN_TEST
+/* Exercise the real store and BTstack cache without starting the radio. */
+__attribute__((used, noinline, retain))
+int loop_bond(unsigned op, uint8_t *data)
+{
+    if (op == 0) {
+        fs_init();
+        pan_controller_init();
+        working = 1;
+        return 0;
+    }
+    if (op == 1) {
+        memcpy(peers[0].addr, data, 6);
+        peer_count = 1;
+        int rc = pan_control(BT_OP_CONNECT, 1, (char *)data + 32);
+        if (rc) return rc;
+        manage();
+        gap_store_link_key_for_bd_addr(nap, data + 7, (link_key_type_t)data[6]);
+        save_bond();
+    }
+    if (op == 2) manage();
+    link_key_type_t type;
+    if (!gap_get_link_key_for_bd_addr(nap, data + 7, &type)) return 0;
+    memcpy(data, nap, 6);
+    data[6] = type;
+    return 1;
+}
+#endif
+
 static btstack_packet_callback_registration_t registration;
 int pan_start(const uint8_t *secret)
 {
     fs_init();
-    selected = fat_read_record("1:/etc/nap.mac", nap, 6) == 6 && memcmp(nap, (uint8_t[6]){0}, 6);
-    paused = !selected;
     pan_seed(secret);
-    btstack_memory_init();
-    btstack_run_loop_init(btstack_run_loop_embedded_get_instance());
-    hci_init(&transport, NULL);
-    hci_set_link_key_db(btstack_link_key_db_memory_instance());
-    uint8_t record[23];
-    if (selected && fat_read_record("1:/etc/nap.key", record, sizeof record) == sizeof record &&
-        !memcmp(record, nap, 6) && record[6] <= 8) {
-        restored_bond = bonded = 1;
-        gap_store_link_key_for_bd_addr(nap, record + 7, (link_key_type_t)record[6]);
-    }
-    crypto_wipe(record, sizeof record);
+    pan_controller_init();
     registration.callback = event;
     hci_add_event_handler(&registration);
     hci_set_inquiry_mode(INQUIRY_MODE_RSSI_AND_EIR);
@@ -763,6 +939,7 @@ int pan_start(const uint8_t *secret)
     lwip_init();
     bnep_init();
     bnep_lwip_init();
+    bnep_lwip_get_interface()->input = bind_input;
     bnep_lwip_get_interface()->mtu = 1500;
     bnep_lwip_get_interface()->linkoutput = pan_output;
     netif_set_addr(bnep_lwip_get_interface(), IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
@@ -800,23 +977,49 @@ struct service bluetooth_service = {
  * accumulated during other tasks before handing the CPU back to users. */
 void pan_service_pending(void)
 {
-    rx_capture();
-    if (rx_count || (busy && bt_tx_free())) {
+    pan_rx_capture();
+    if (pan_rx_pending()) {
         mailbox();
         btstack_run_loop_embedded_execute_once();
         tx_poll();
     }
 }
 
+static void check_tx_progress(void)
+{
+    if (!working || !connected || paused) {
+        tracking_tx = 0;
+        return;
+    }
+    unsigned now = sys_now();
+    enum tx_health health = tx_health_check(now);
+    if (health == TX_OK) return;
+    hci_connection_t *c = hci_connection_for_bd_addr_and_type(nap, BD_ADDR_TYPE_ACL);
+    if (!c || c->con_handle == HCI_CON_HANDLE_INVALID) {
+        tracking_tx = 0;
+        klog("pan", "tx stalled", "no ACL");
+        return;
+    }
+    char line[64];
+    snprintf(line, sizeof line, "%u ms q=%u+%u busy=%u acl=%u free=%d rx=%u",
+             now - blocked_since, fast.count, bulk.count, (unsigned)busy,
+             (unsigned)c->num_packets_sent, hci_number_free_acl_slots_for_handle(c->con_handle),
+             rx_count);
+    klog("pan", "tx stalled", line);
+    mail_snapshot();
+}
+
 void pan_poll(void)
 {
     mailbox();
     btstack_run_loop_embedded_execute_once();
+    control_tick();
     manage();
     scan_tick(sys_now());
     if (working && selected && !paused && !scanning && !pairing && !connected && !connecting &&
         (int32_t)(sys_now() - retry) >= 0) {
-        retry = sys_now() + backoff_ms;
+        attempt_started = sys_now();
+        retry = attempt_started + backoff_ms;
         status(auth_failed ? "retry auth" : "connecting NAP");
         failed_this_attempt = 0;
         if (auth_failed)
@@ -828,19 +1031,37 @@ void pan_poll(void)
             failed("BT connect", rc, 0);
         }
     }
-    int up = connected && dhcp_supplied_address(bnep_lwip_get_interface());
+    if (platform==VITA_BOARD && connected && !stack_fenced) {
+        struct netif *nic=bnep_lwip_get_interface();
+        stack_tick(nic);
+        if (stack_fenced) {
+            netif_set_addr(nic,IP4_ADDR_ANY4,IP4_ADDR_ANY4,IP4_ADDR_ANY4);
+            status(dhcp_start(nic)==ERR_OK ? "ARM DHCP" : "DHCP failed");
+        }
+    }
+    int up = connected && (bound || dhcp_supplied_address(bnep_lwip_get_interface()));
     if (up != online)
         status(up ? "lease acquired" : "no lease");
     if (up && !online) {
+        mail_snapshot();
+        mail_since = mail_last = sys_now();
+        mail_prior = mail_peak = 0;
+        mail_tx = tx_late;
         char ip[16];
         ip4addr_ntoa_r(netif_ip4_addr(netif_default), ip, sizeof ip);
         output(ip);
         last_error[0] = 0;
     }
     online = up;
+    if (platform == VITA_BOARD) {
+        lane_tick(up);
+
+    }
     ip_requests(up);
     pan_repo_tick(up);
     tx_poll();
+    check_tx_progress();
+    if (connected && working && !paused) radio_poll();
 }
 void pan_info(char *out)
 {

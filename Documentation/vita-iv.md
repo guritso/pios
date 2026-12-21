@@ -28,8 +28,8 @@
 | --- | --- |
 | 0x14000000–0x14300000 | Linker range for the image and BSS; heap starts after BSS |
 | End of BSS–end of BSS + approximately 512 KiB | malloc arena, including the temporary USB packet |
-| End of BSS + approximately 512 KiB–0x14374000 | 4 KiB physical pages for stacks, L2 tables, and USR processes |
-| 0x14374000–0x143b0000 | 240 KiB for the Bluetooth controller |
+| End of BSS + approximately 512 KiB–0x14364000 | 4 KiB physical pages for stacks, L2 tables, and USR processes |
+| 0x14364000–0x143b0000 | 304 KiB for Bluetooth including the 64 KiB [CM4 extension](../lab/cm4-atlas/net-live/README.md) on PAN builds |
 | 0x143b0000–0x143c0000 | 64 KiB ARM stack |
 | 0x143c0000–0x14400000 | Outside the arena, including the MMU table near the top (0x143fc000) |
 | 0x00400000–0x00500000 | Per-process virtual address space (code at 0x00400000, stack at the top) |

@@ -593,6 +593,9 @@ static struct proc *terminate_one(struct proc *p, int status)
         klog("proc", "exit", detail);
     }
     net_drop(p->pid);
+#ifdef PIOS_PAN
+    pan_socket_drop(p->pid);
+#endif
     fd_close_all(p);
     free_user_pages(p);
     p->exit_status = status;
@@ -1540,7 +1543,7 @@ static int bt_service(struct proc *p, unsigned op, uint32_t out_va, unsigned cap
 {
 #ifdef PIOS_PAN
     if (op != BT_OP_STATUS && op != BT_OP_LIST && op != BT_OP_PAIRED &&
-        op != BT_OP_STATS && p->tty != TTY_LOCAL)
+        op != BT_OP_STATS && op != BT_OP_RADIO && op != BT_OP_REGS && op != BT_OP_CM4 && p->tty != TTY_LOCAL)
         return -EPERM_;
     char result[MSG];
     int rc = pan_control(op, index, result);
@@ -2203,6 +2206,17 @@ static void handle_syscall(struct trapframe *tf)
 #endif
         break;
     }
+#ifdef PIOS_PAN
+    case SYS_CM4_SOCKET: {
+        unsigned w[36], va=tf->r[0];
+        int rc=copy_from_user(current,va,w,sizeof w);
+        if (!rc && !user_range_ok(current,va,sizeof w,1)) rc=-EFAULT_;
+        if (!rc) rc=pan_socket(current->pid,w);
+        if (!rc) rc=copy_to_user(current,va,w,sizeof w);
+        tf->r[0]=(uint32_t)rc;
+        break;
+    }
+#endif
     case SYS_BT:
         tf->r[0] = (uint32_t)bt_service(current, tf->r[0], tf->r[1], tf->r[2], tf->r[3]);
         break;
@@ -2476,6 +2490,7 @@ static void return_to_scheduler(void)
 struct trapframe *trap_dispatch(struct trapframe *tf)
 {
 #ifdef PIOS_PAN
+    if (tf->kind==TRAP_IRQ) pan_mail_irq();
     if (ssh_running && (tf->cpsr & 0x1fu) == 0x1fu) {
         /* Hardware IRQ may arrive inside a callback. Acknowledge it there
          * but do not switch away with a shared subsystem on the stack. */

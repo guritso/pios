@@ -15,6 +15,7 @@ static int bnep_send(uint16_t cid, uint8_t *data, uint16_t len)
     return 0;
 }
 static unsigned ssh_listener_port(void) { return 22; }
+int cm4_send(uint16_t cid,uint8_t *p,uint16_t n) {return bnep_send(cid,p,n);}
 #include "net/pan/tx.h"
 struct stats_ lwip_stats;
 
@@ -84,6 +85,14 @@ int main(void)
     memset(last + 42, 255, 4);
     assert(ack_advances(last, bytes));
     assert(!ack_advances(bytes, last));
+    tx_reset(1);
+    assert(cm4_queue(bytes,54) && bulk.slots[0].encoded);
+    assert(!cm4_queue(bytes,592));
+    assert(tx_health_check(0xfffffff0u)==TX_OK);
+    assert(tx_health_check(1990)==TX_WARN);
+    assert(tx_health_check(30000)==TX_STALLED);
+    tx_reset(0);
+    assert(tx_health_check(30001)==TX_OK && !bulk.count);
     char report[MSG];
     tx_stats(report);
     puts(report);

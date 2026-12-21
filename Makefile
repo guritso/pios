@@ -14,6 +14,12 @@ arm: pan-deps build/pack_reloc
 	$(MAKE) -C build $(ARM_FLAGS) PAN=1 all
 	python3 tools/check_ram.py build/pios.bin build/arm/pios.elf
 	llvm-size build/arm/pios.elf
+.PHONY: check-cm4
+ROM ?= $(HOME)/Documentos/vita/firmware/bluetooth/cm4.rom.bin
+check-cm4: arm
+	$(MAKE) -C lab/cm4-net ../../build/cm4-net/host.bin ../../build/cm4-net/cm4.bin
+	uv run --no-project --with unicorn python -B lab/cm4-atlas/net-live/dual.py build/cm4-net "$(ROM)"
+
 legacy-arm: build/pack_reloc
 	install -D build/pack_reloc build-legacy/pack_reloc
 	$(MAKE) -C build-legacy $(ARM_FLAGS) PAN=0 all
@@ -146,7 +152,7 @@ pan-test-build: pan-deps build/pack_reloc
 	$(MAKE) -C build-pan-test $(ARM_FLAGS) PAN=1 PAN_TEST=1 all
 	$(CC) -Wall -Wextra tests/pan_gateway.c -o build-pan-test/gateway $$(pkg-config --cflags --libs slirp)
 
-check-pan: pan-test-build build/hello.elf
+check-pan: pan-test-build build/hello.elf emu-arm-clock
 	$(CC) -Wall -Wextra -I. -Inet/pan -Ibuild-pan-src/lwip/src/include tests/pan_tx.c -o build/test-pan-tx
 	build/test-pan-tx
 	$(CC) -Wall -Wextra -Inet/pan tests/pan_rx.c -o build/test-pan-rx

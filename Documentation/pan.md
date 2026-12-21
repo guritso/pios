@@ -1,7 +1,13 @@
 # Bluetooth tethering and SSH on the VITA
 
-The default PiOS image runs BTstack (Bluetooth Classic PANU/BNEP), lwIP
-(IPv4, DHCP, DNS, TCP and ICMP) and wolfSSH with wolfCrypt on the ARM CPU.
+On the physical VITA the default PAN image uses the Cortex-M4 for
+PANU control decisions, DHCP, DNS and selected TCP/UDP sockets. The
+ARM9 runs BTstack's channel and radio interface, its own lwIP instance,
+and wolfSSH with wolfCrypt. See [CM4 recovery and physical tests](../lab/cm4-atlas/net-live/README.md).
+Use `bt cm4` to inspect the link generation, lease, fallback and errors.
+`bt resolve HOST` uses a process-owned CM4 resolver. `bt tcp 8080`
+requests the test HTTP header from the gateway; `bt udp 53` sends a
+DNS question. The virtual NIC uses ARM9 networking.
 SSH sessions and outbound network traffic share the same Bluetooth
 link to a Network Access Point (NAP). No PiOS broker runs on the gateway.
 Use this build locally for personal development. The pinned dependencies
@@ -47,9 +53,10 @@ without tethering. Names and RSSI depend on the discovery response.
 Numbers apply only to the latest scan. For entry 1, run `bt pair 1`,
 wait for `BT ready: bt connect`, then run `bt connect`. Alternatively
 `bt connect 1` requests PAN directly and lets the link negotiate pairing.
-Use `bt paired` to see the selected target. PiOS stores one gateway in
-/etc/nap.mac and its available bond in /etc/nap.key on the microSD.
-Use `bt forget` while disconnected to remove both. SSH credentials remain.
+Use `bt paired` to list saved devices. The target is in /etc/nap.mac
+and the bonds are in /etc/bluetooth on microSD. While disconnected,
+use `bt connect P1` or `bt forget P1` for the corresponding saved entry.
+Scan numbers and saved-device numbers are separate.
 
 ## Manage services
 
