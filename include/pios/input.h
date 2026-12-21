@@ -10,6 +10,7 @@ extern int input_owner;
 int input_open(int pid);
 void input_close(void);
 int input_read(void *buf, unsigned len);
+int input_keys_pending(void);
 void input_key(int key, int pressed);
 void input_tick(void);
 #endif

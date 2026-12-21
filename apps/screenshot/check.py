@@ -242,10 +242,14 @@ def over_ssh(folder, build):
             step()
         assert read(v, "online"), "no DHCP lease"
         install_package(folder, v, step)
-        command(v, "/sd/hud.elf on")
+        command(v, "/sd/hud.elf on &")
         step(12)
         command(v, "DISPLAY=:0 /sd/game.elf --auto")
-        step(32)
+        # The package polls display metrics; wait for its actual layer.
+        for _ in range(160):
+            if read(v, "fb_owner") and v.overlay_plane is not None:
+                break
+            step()
         owner = read(v, "fb_owner")
         assert owner and v.overlay_plane is not None
         address = v.addr["display_capture"]

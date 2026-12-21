@@ -42,6 +42,11 @@ void input_tick(void)
     proc_input_wake(input_owner);
 }
 
+int input_keys_pending(void)
+{
+    return count || dropped;
+}
+
 int input_read(void *buf, unsigned len)
 {
     if (len < sizeof(struct input_event)) return -EINVAL_;

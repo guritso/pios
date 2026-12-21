@@ -20,7 +20,7 @@ before opening the device. Both sky and breakout use it. There is one
 physical display, no display server and no network display forwarding.
 
 The kernel permits the local shell and authenticated remote sessions
-and their descendants to open either device. A detached process gets
+and their descendants to open these devices. A detached process gets
 EACCES. Direct access does not require an environment variable.
 
 Ctrl+C sends SIGINT to the foreground group. On the handset hold green for
@@ -92,13 +92,46 @@ app to clear held keys. The kernel retains the power button.
 return value is 1, one input event. A return of 0 means there is no pending
 event; it still returns the clock. A negative return is an error.
 
+## App-owned overlays
+
+Open `/dev/overlay0` with `O_WRONLY` to publish an opaque RGB565 rectangle
+without opening `/dev/fb0` or taking the keypad. The overlay works over the
+console and over another app's framebuffer. The kernel owns composition;
+the package owns what it draws. This device is available to the same
+attached sessions as the framebuffer.
+
+A single write is one complete update: a 16-byte little-endian
+[`pios_overlay_frame`](../include/pios/overlay.h) header followed by exactly
+`width * height * 2` bytes of RGB565 pixels, in tightly packed logical
+row order. Coordinates start at the upper-left of the 160×128 display.
+The rectangle must fit on the screen and contain at most 2,560 pixels.
+Version 1 supports the two landscape rotations. Use version 1, format 1,
+and reserved 0. To hide without releasing the
+descriptor, write only the header with all four geometry fields zero.
+A zero-byte write is a no-op; malformed updates leave the previous image
+unchanged. Updates can be coalesced before the next presentation.
+
+There is one app overlay slot. A second writer gets `EBUSY`. The writer
+descriptor is not duplicated or inherited and closes on exec. Closing or
+exiting hides the overlay; stopping the owner hides it until it runs again.
+An attached session may open the same device with `O_RDONLY` and query the
+owner with `OVERLAYIO_GET_OWNER` (PID, or zero if free). The read-only
+descriptor never reserves or alters the overlay. There is no alpha blending
+in v1. Screenshots include the displayed overlay.
+See [overlay-demo](../apps/overlay-demo/README.md) for a standalone package
+that draws over another app without opening its framebuffer. Run
+`make check-overlay` to exercise that interaction in the ARM emulator.
+
 ## Overlay and capture
 
-The [HUD](../apps/hud/README.md) reports distinct visible LCD submissions,
-not the number of application callbacks or physical panel refreshes. It
-composites a small readout without changing application pixels. The
-[screenshot app](../apps/screenshot/README.md) snapshots the last complete
-submission, including any HUD, without opening the exclusive framebuffer.
+The kernel exposes display measurements through `SYS_DISPLAY_STATS`:
+completed transfers of distinct game images, elapsed time between frames,
+and display transfer timings. Draw callbacks and physical panel refreshes
+are different measurements. The [HUD package](../apps/hud/README.md) reads
+those measurements and draws through `/dev/overlay0`. The kernel contains
+no HUD renderer or HUD on/off state. The [screenshot app](../apps/screenshot/README.md)
+snapshots the last submitted image, including any overlay, without opening
+the exclusive framebuffer.
 
 The physical panel reported ID `0x7c89f0`. The SDK selects the profile
 labelled Sitronix ST7735S BOE, 128×160. PiOS uses RGB565, two bytes per pixel
@@ -111,21 +144,55 @@ for application FPS.
 
 ### VITA IV LCDC presentation
 
-The parallel RGB565 panel uses the LCDC image layer configured at boot.
-The console and fb0 write to a drawing surface. For full frames without
-the system HUD, the driver exchanges two 32-byte aligned buffers after
-the last transfer completes. A new full write replaces the retired
-buffer. A redraw without a new write recovers the scene from the front
-buffer. With the software HUD enabled, the driver keeps the unmodified
-base and composites into a separate scanout copy. The SDK cleans the
-ARM data cache and drains the write buffer before starting the transfer.
+Use `display` for the requested mode and `display stats` for the active
+mode, cumulative submitted frames, RGB565 pixel count, hardware overlay
+submissions and timeouts. Counters are unsigned 32-bit values since boot.
+Compare differences over a measurement interval. Pixel counts exclude
+command traffic, memory reads and writes. Changing the mode waits for
+outstanding transfers to retire. The setting is volatile.
 
-The display task checks the hardware completion latch without waiting.
+| Command | Output path |
+| --- | --- |
+| `display pio` | Default, write changed spans by CPU |
+| `display pio-full` | Write each changed scene as one full window by CPU |
+| `display lcdc` | Full panel LCDC with software overlay |
+| `display dirty` | LCDC bounding rectangle with software overlay |
+| `display osd` | LCDC bounding rectangle with experimental OSD1 overlay |
+
+The LCDC modes use two 32-byte aligned surfaces. The software compositor
+saves pixels under the overlay until release. OSD1 instead reads a stable
+copy of the rotated plane with a word-aligned pitch. Apps keep the existing
+`/dev/overlay0` packet layout. Captures compose the last submitted plane
+in software and cannot verify the electrical output of OSD1.
+
+For a partial transfer, the driver includes old and new overlay bounds,
+rounds the horizontal span out to pixel pairs and preserves the original
+128-pixel image pitch. The physical 0x7c89f0 panel receives a new window
+when its bounds change. Repeated full transfers reuse the window.
+The SDK cleans the ARM cache before submitting pixels.
+
+The display task checks both the hardware
+completion latch and an idle parallel bus before retiring a transfer.
 A busy controller owns its buffer. The next scheduler pass retries the
 pending update, so repeated writes can replace an unsubmitted frame.
-FBIO_IMMEDIATE still requests the next available presentation and has
-no frame-rate timer. A screenshot represents the last submitted frame.
-The HUD counts submissions, which can precede physical completion.
+On this panel IRQ 22 acknowledges the LCDC DONE source and wakes the
+display task. Bus-idle checks and buffer retirement still happen in that
+task. The driver checks raw DONE on a 4 ms fallback if the IRQ has not
+arrived. Only the first IRQ retirement is logged; no drawing, copying or
+network work runs in the IRQ handler. The HUD and FMARK setup are unchanged.
+Other panel profiles keep the line writer.
+`FBIO_IMMEDIATE` requests the next available presentation; it does not
+impose a frame-rate limit. Apps can opt in to `FBIO_WAIT_WRITABLE` on their
+open framebuffer before drawing again. The lower 31 bits of the argument
+are a timeout in milliseconds (zero polls); `FB_WAIT_INPUT` also wakes for
+key presses and releases. The return mask distinguishes `FB_READY_WRITE`
+from `FB_READY_INPUT`. A key alone does not grant a write slot. This allows
+one prepared frame behind the transfer in flight without changing the
+behavior of existing framebuffer writes.
+
+A screenshot represents the last submitted frame. The HUD counts when the
+LCDC completion latch is observed, not when a new transfer starts.
+Overlay-only redraws and timed-out transfers do not count.
 
 The first completion is logged as `lcd LCDC first frame complete`. On a
 100 ms timeout, the driver resets the LCDC before recycling the buffer,
@@ -137,3 +204,62 @@ The runtime driver does not assume that the panel FMARK pin is wired.
 `tests/scanout.c` checks ownership, timer wrap and timeout recovery.
 `tests/lcdc.py` runs the ARM submission path with simulated registers
 and injects completion. It cannot verify physical panel colors or timing.
+
+### Physical PAN trials on 2026-12-20
+
+Image `c552a859` ran uncapped on the VITA. Each HTTP sample fetched
+1 MiB from Arch over IPv4 Bluetooth PAN. These are local measurements.
+Only one game owns fb0 at a time. Each ran alongside a separate SSH
+session driving the downloads.
+
+| Scene | Mode | KiB/s |
+| --- | --- | --- |
+| Terminal | PIO | 174.1, 173.7, 173.2 |
+| Torus | PIO spans | 66.2, 62.9 |
+| Torus | LCDC damage | 62.4, 63.8 |
+| Breakout Auto | PIO spans | 47.4, 47.6, 41.0 |
+| Breakout Auto with software HUD | PIO spans | 44.0, 48.0, 45.1 |
+
+In a separate test without downloads, full PIO kept Breakout open for
+180.009 seconds. Counters advanced by 8,232 frames and 168,591,360
+pixels, or 20,480 pixels per submission. An earlier attempt ended
+with TCP peer FIN after 47.601 seconds and no HCI disconnect.
+
+The first experimental OSD transfer timed out at uptime 461029 ms.
+The driver reset LCDC and returned to PIO. The first two downloads in
+this run reached 45.4 and 47.2 KiB/s. During the third, HCI reported
+0x08 at 523490 ms, 62.461 s after fallback. The current and prior
+mailbox service windows peaked at 11 and 12 ms. RX occupancy was 1/8
+at the event. PAN returned at 545103 ms. This incident does not
+establish a cause. The later PIO runs in the table completed without
+another disconnect. The revised OSD code aligns both edges of each
+RGB565 row and preserves neighboring base pixels. Physical results follow.
+
+### Word-aligned OSD on hardware, 2026-12-20
+
+The VITA booted image `2c255612`. The operator confirmed HUD colors,
+position and legibility over Torus. In 184.245 s the same Torus PID
+survived six local 1 MiB HTTP downloads at 59.9, 59.0, 62.4, 58.3,
+58.8 and 59.0 KiB/s. SFTP readback of the test ELF and an existing
+PNG matched their local copies. The final in-game sample showed
+11,546 OSD submissions, zero display timeouts and no PIO fallback.
+
+With Breakout Auto and HUD, two HCI disconnects (0x08) occurred on
+the first download of each trial. In both cases BlueZ reported a
+timeout. Mailbox service gaps in the last two windows were 11/11 ms
+and 9/11 ms. Both samples showed RX occupancy 1/8. PAN recovered in
+49.146 s and 29.291 s respectively. The latter sample showed 17,298
+OSD submissions since boot with zero display timeouts.
+
+With the same Breakout ELF and no HUD, HTTP progress stopped at 7%.
+Arch retained the BNEP interface and reported the ACL connected.
+ARP failed. This is distinct from the two observed disconnect events.
+The local UI stayed responsive. After about 30 minutes, disconnecting
+from Arch produced HCI reason 0x13 on the VITA. PAN returned 13.356 s
+later without a reboot. Retrieved logs showed HTTP ETIMEDOUT and SSH
+session loss. The cumulative TX queue peak rose from 8 to 21 (capacity)
+and the full counter from 98 to 1,587. These counters cannot establish
+whether saturation preceded the loss of traffic.
+
+After reconnecting, three 1 MiB HTTP transfers without a game or HUD
+measured 173.7, 174.3 and 174.5 KiB/s over PAN to the local Arch server.

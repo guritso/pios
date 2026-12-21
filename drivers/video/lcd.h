@@ -2,25 +2,33 @@
 #include <stdint.h>
 #include <string.h>
 #include "syscode.h"
+#define PIOS_DISPLAY_DRIVER
+#include "pios/display.h"
 
 /* Private single display of the resident image. The handset rotates the
  * logical view, but the hardware and both transports use physical pixels. */
 #include "drivers/video/display.h"
 #include "drivers/video/scanout.h"
-static struct scanout lcd;
+static struct scanout lcd = {.state = LCD_PIO};
+static unsigned requested_mode = DISP_PIO, active_mode = DISP_PIO;
+static int lcdc_failed;
+
+__attribute__((noinline, used)) int display_mode(unsigned mode)
+{
+    if (mode >= DISP_MODES) return -EINVAL_;
+    if (!mode) return requested_mode;
+    if (platform != VITA_BOARD || !vita_lcdc_supported()) return -ENODEV_;
+    if (mode >= DISP_LCDC && lcdc_failed) return -EIO_;
+    requested_mode = mode;
+    tasks[TASK_LCD].next = uptime_ms;
+    return mode;
+}
 static uint16_t pixels[WIDTH * HEIGHT] __attribute__((aligned(32)));
 static uint16_t scan_pixels[WIDTH * HEIGHT] __attribute__((aligned(32)));
 static uint16_t *back = pixels, *previous_frame = scan_pixels;
 /* Full writes replace back. Only a redraw without a write needs to
  * recover the base after handing it to the controller. */
 static int base_on_front;
-static void restore_base(void)
-{
-    if (base_on_front) {
-        memcpy(back, previous_frame, FRAME_BYTES);
-        base_on_front = 0;
-    }
-}
 static int previous_valid;
 #include "drivers/video/font.h"
 
@@ -49,70 +57,215 @@ __attribute__((noinline, used)) static void line_at(int x, int y, const char *te
     }
 }
 
-#include "drivers/video/hud.h"
+#include "drivers/video/metrics.h"
+#include "drivers/video/overlay.h"
 
-static uint16_t last_plane_pixels[HUD_W * HUD_H];
+static uint16_t last_plane_pixels[PIOS_OVERLAY_MAX_PIXELS];
 static struct vita_plane last_plane;
+/* Only the opaque overlay rectangle is changed in a full LCDC frame.
+ * Keep its original pixels separately for the next overlay or base copy. */
+/* Mutually exclusive storage: saved base for software composition or
+ * immutable, word-pitched OSD pixels until the transfer retires. */
+static uint16_t underlay[PIOS_OVERLAY_MAX_PIXELS + 2 * HEIGHT] __attribute__((aligned(32)));
+#include "drivers/video/damage.h"
+static int front_patched;
+static int inflight_owner;
+static unsigned submitted_pixels, submitted_osd;
+static unsigned inflight_prepare_ms;
+static struct display_timing lcd_timing = {.version = DISPLAY_TIMING_VERSION};
+
+void display_traffic_read(struct display_traffic *out)
+{
+    *out = (struct display_traffic){active_mode, lcd_timing.submitted,
+                                    submitted_pixels, submitted_osd, lcd_timing.timeouts};
+}
+
+__attribute__((noinline, used)) void display_timing_read(struct display_timing *out)
+{
+    *out = lcd_timing;
+}
+
+static void rect_read(uint16_t *dst, const uint16_t *src, const struct vita_plane *p)
+{
+    for (unsigned y = 0; y < p->h; y++)
+        memcpy(dst + y * p->w, src + (p->y + y) * WIDTH + p->x,
+               p->w * sizeof *dst);
+}
+
+static void rect_write(uint16_t *dst, const uint16_t *src, const struct vita_plane *p)
+{
+    for (unsigned y = 0; y < p->h; y++)
+        memcpy(dst + (p->y + y) * WIDTH + p->x, src + y * p->w,
+               p->w * sizeof *dst);
+}
+
+static void copy_base(uint16_t *dst)
+{
+    memcpy(dst, base_on_front ? previous_frame : back, FRAME_BYTES);
+    if (base_on_front && front_patched)
+        rect_write(dst, underlay, &last_plane);
+}
+
+/* Only the timeout fallback must recover the entire front scene in back.
+ * Normal overlay-only updates can resubmit the retired front in place. */
+static void restore_base(void)
+{
+    if (base_on_front) {
+        copy_base(back);
+        base_on_front = 0;
+    }
+    front_patched = 0;
+}
 
 /* Unicorn emulates the display bus at this boundary, not the compositor. */
 __attribute__((noinline, used))
 static void lcd_submit(const uint16_t *next, const uint16_t *previous,
                        const struct vita_plane *plane, const struct vita_plane *old_plane)
 {
-    vita_update_rows(next, previous, plane, old_plane, board_io_checkpoint);
+    submitted_pixels += vita_update_rows(next, previous, plane, old_plane, board_io_checkpoint, active_mode == DISP_PIO_FULL);
+}
+
+static int base_span_changed(unsigned y, unsigned x, unsigned n)
+{
+    const uint16_t *next = frame + y * WIDTH, *prev = previous_frame + y * WIDTH;
+    const struct vita_plane *p = &last_plane;
+    if (front_patched && y >= p->y && y - p->y < p->h && x < p->x + p->w && x + n > p->x) {
+        unsigned a = x > p->x ? x : p->x, b = x + n < p->x + p->w ? x + n : p->x + p->w;
+        if (memcmp(next + x, prev + x, (a - x) * sizeof *next) ||
+            memcmp(next + a, underlay + (y - p->y) * p->w + a - p->x, (b - a) * sizeof *next))
+            return 1;
+        n -= b - x;
+        x = b;
+    }
+    return memcmp(next + x, prev + x, n * sizeof *next) != 0;
 }
 
 static int scene_changed(const struct vita_plane *plane)
 {
-    if (!previous_valid || !plane->pixels)
-        return 1;
+    if (!previous_valid) return 1;
+    if (!plane && !front_patched) return memcmp(frame, previous_frame, FRAME_BYTES) != 0;
     for (unsigned y = 0; y < HEIGHT; ++y) {
-        const uint16_t *cur = frame + y * WIDTH, *old = previous_frame + y * WIDTH;
-        if (y < plane->y || y - plane->y >= plane->h) {
-            if (memcmp(cur, old, WIDTH * sizeof *cur)) return 1;
-        } else if (memcmp(cur, old, plane->x * sizeof *cur) ||
-            memcmp(cur + plane->x + plane->w, old + plane->x + plane->w,
-                   (WIDTH - plane->x - plane->w) * sizeof *cur)) return 1;
+        if (!plane || y < plane->y || y - plane->y >= plane->h) {
+            if (base_span_changed(y, 0, WIDTH)) return 1;
+        } else if (base_span_changed(y, 0, plane->x) ||
+                   base_span_changed(y, plane->x + plane->w, WIDTH - plane->x - plane->w))
+            return 1;
     }
     return 0;
 }
 
-static void present(void)
+static void note_done(unsigned mode, unsigned prepare, unsigned start, unsigned wait)
 {
-    int source = !previous_valid || memcmp(frame, previous_frame, FRAME_BYTES);
-    int scene = source && scene_changed(&hud_plane);
-    const struct vita_plane *plane = hud_plane.pixels ? &hud_plane : NULL;
+    ++lcd_timing.completed;
+    lcd_timing.mode = mode;
+    lcd_timing.prepare_ms = prepare;
+    lcd_timing.start_ms = start;
+    lcd_timing.done_ms = wait;
+}
+
+static void lcd_retired(int owner)
+{
+    note_done(DISPLAY_SCANOUT_LCDC, inflight_prepare_ms, lcd.start_ms, lcd.stop_ms - lcd.started);
+    if (owner && owner == inflight_owner)
+        display_scene_done(owner, lcd.stop_ms);
+    inflight_owner = 0;
+}
+
+static void present(int base_changed)
+{
+    unsigned prepare = display_now();
+    const struct vita_plane *plane = overlay_visible ? &app_overlay : NULL;
     const struct vita_plane *old = last_plane.pixels ? &last_plane : NULL;
     int overlay = !!plane != !!old ||
         (plane && old && (plane->x != old->x || plane->y != old->y ||
                          plane->w != old->w || plane->h != old->h ||
-                         memcmp(plane->pixels, old->pixels, sizeof last_plane_pixels)));
-    if (platform == VITA_BOARD && lcd.state == LCD_IDLE &&
-        !sys_data.spi && !(sys_data.mac & 0x100)) {
-        if (!scene && !overlay) return;
-        if (!plane) {
-            /* refresh has retired the prior transfer. Hand the completed
-             * drawing surface to LCDC and recycle only the retired one. */
+                         memcmp(plane->pixels, old->pixels, plane->w * plane->h * sizeof(uint16_t))));
+    int scene = base_changed && scene_changed(plane);
+    if (platform == VITA_BOARD && lcd.state == LCD_IDLE && lcd.prime == LCD_PRIMED) {
+        /* Only refresh can reach here and it has retired the last transfer.
+         * A full draw hands back to LCDC. Overlay-only changes keep front. */
+        struct damage d = {0, 0, WIDTH, HEIGHT};
+        if (active_mode >= DISP_DIRTY && (scene || overlay))
+            d = damage_bounds(frame, previous_valid ? previous_frame : NULL, plane, old);
+        if (frame != previous_frame) {
+            if (!scene && !overlay) {
+                /* Hidden changes don't need a transfer. Keep the newest
+                 * base pixels for eventually moving or removing the overlay. */
+                if (front_patched)
+                    rect_read(underlay, frame, &last_plane);
+                else if (plane) {
+                    /* With OSD the front base remains unmodified. */
+                    back = previous_frame;
+                    previous_frame = frame;
+                    frame = back;
+                }
+                base_on_front = 1;
+                return;
+            }
             back = previous_frame;
             previous_frame = frame;
-            frame = back;
-            base_on_front = 1;
         } else {
-            /* Keep the original scene for removing the software HUD. */
-            memcpy(previous_frame, frame, FRAME_BYTES);
-            for (unsigned y = 0; y < plane->h; y++)
-                memcpy(previous_frame + (plane->y + y) * WIDTH + plane->x,
-                       plane->pixels + y * plane->w, plane->w * sizeof(uint16_t));
+            if (!overlay) return;
+            if (front_patched)
+                rect_write(previous_frame, underlay, &last_plane);
         }
+        front_patched = 0;
+        struct vita_plane osd;
+        int hardware = plane && active_mode == DISP_OSD;
+        if (hardware) {
+            /* The RGB565 fetch unit reads complete words. Expand both
+             * edges to pixel pairs and preserve the adjacent base pixel
+             * instead of exposing padding in the opaque OSD layer. */
+            unsigned left = plane->x & 1u;
+            unsigned right = (plane->x + plane->w) & 1u;
+            osd = *plane;
+            osd.x -= left;
+            osd.w += left + right;
+            osd.pixels = underlay;
+            for (unsigned y = 0; y < osd.h; ++y) {
+                uint16_t *row = underlay + y * osd.w;
+                const uint16_t *base = previous_frame + (osd.y + y) * WIDTH + osd.x;
+                if (left) row[0] = base[0];
+                memcpy(row + left, plane->pixels + y * plane->w,
+                       plane->w * sizeof *row);
+                if (right) row[osd.w - 1] = base[osd.w - 1];
+            }
+        } else if (plane) {
+            rect_read(underlay, previous_frame, plane);
+            rect_write(previous_frame, plane->pixels, plane);
+            front_patched = 1;
+        }
+        frame = back;
+        base_on_front = 1;
         previous_valid = 1;
-        scanout_start(&lcd, previous_frame);
-        if (scene && hud_owner) hud_presented();
+        inflight_owner = scene ? display_stats_owner : 0;
+        inflight_prepare_ms = display_now() - prepare;
+        if (!vita_lcdc_region(d.x, d.y, d.right - d.x, d.bottom - d.y,
+                              hardware ? &osd : NULL)) {
+            /* Leave the last base recoverable until the scheduler observes
+             * an idle bus. No DMA was started for this submission. */
+            lcdc_failed = 1;
+            requested_mode = DISP_PIO;
+            lcd.state = LCD_PIO;
+            ++lcd_timing.timeouts;
+            tasks[TASK_LCD].next = uptime_ms;
+            klog("lcd", "window", "timeout, switching to PIO");
+            return;
+        }
+        ++lcd_timing.submitted;
+        submitted_pixels += (d.right - d.x) * (d.bottom - d.y);
+        submitted_osd += hardware;
+        scanout_start(&lcd, previous_frame + d.y * WIDTH + d.x);
     } else {
         if (scene || overlay) {
+            unsigned started = display_now();
+            ++lcd_timing.submitted;
             lcd_submit(frame, previous_valid ? previous_frame : NULL, plane, old);
-            if (scene && hud_owner) hud_presented();
+            unsigned finished = display_now();
+            note_done(DISPLAY_SCANOUT_PIO, started - prepare, 0, finished - started);
+            if (scene) display_scene_done(display_stats_owner, finished);
         }
-        if (source) {
+        if (scene || (base_changed && plane && memcmp(frame, previous_frame, FRAME_BYTES))) {
             memcpy(previous_frame, frame, FRAME_BYTES);
             previous_valid = 1;
         }
@@ -120,7 +273,7 @@ static void present(void)
     if (overlay) {
         if (plane) {
             last_plane = *plane;
-            memcpy(last_plane_pixels, plane->pixels, sizeof last_plane_pixels);
+            memcpy(last_plane_pixels, plane->pixels, plane->w * plane->h * sizeof *last_plane_pixels);
             last_plane.pixels = last_plane_pixels;
         } else last_plane.pixels = NULL;
     }
@@ -131,13 +284,13 @@ __attribute__((noinline, used)) int display_capture(uint8_t *out)
     if (!previous_valid) return -EAGAIN_;
     if ((rotation & 1u) == 0) return -ENODEV_;
     /* The compositor runs on this same kernel thread. While this syscall
-     * copies the previous submission, neither base nor HUD can be changed. */
+     * copies the previous submission, neither base nor overlay can change. */
     for (int y = 0; y < FB_HEIGHT; ++y)
         for (int x = 0; x < FB_WIDTH; ++x) {
             unsigned i = position(x, y);
             unsigned px = (i % WIDTH) - last_plane.x;
             unsigned py = (i / WIDTH) - last_plane.y;
-            uint16_t rgb = last_plane.pixels && px < last_plane.w && py < last_plane.h
+            uint16_t rgb = !front_patched && last_plane.pixels && px < last_plane.w && py < last_plane.h
                 ? last_plane.pixels[py * last_plane.w + px] : previous_frame[i];
             *out++ = rgb & 255;
             *out++ = rgb >> 8;

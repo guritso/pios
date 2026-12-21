@@ -5,6 +5,8 @@
 #include "pios.h"
 #define PIOS_INPUT_DRIVER
 #include "pios/input.h"
+#define PIOS_OVERLAY_DRIVER
+#include "pios/overlay.h"
 #include "pios/bin.h"
 #include "pios/fd.h"
 #include "pios/proc.h"
@@ -69,11 +71,16 @@ static int map_fr(FRESULT rc)
     return fs_errno(rc);
 }
 
-static void log_device(const struct proc *p, int screen, const char *event)
+static void log_device(const struct proc *p, unsigned type, const char *event)
 {
     char detail[40];
     snprintf(detail, sizeof detail, "pid=%d tty=%d", p->pid, p->tty);
-    klog(screen ? "fb0" : "input0", event, detail);
+    klog(type == FD_FB ? "fb0" : type == FD_INPUT ? "input0" : "overlay0", event, detail);
+}
+
+static int fd_exclusive(unsigned type)
+{
+    return type == FD_FB || type == FD_INPUT || type == FD_OVERLAY;
 }
 
 static int alloc_fd(struct proc *p)
@@ -137,7 +144,7 @@ int fd_dup(struct proc *p, int src, int dst)
         return -EBADF_;
     if (src == dst) return dst;
     struct pfd copy = p->fds[src];
-    if (copy.type == FD_FB || copy.type == FD_INPUT) return -EINVAL_;
+    if (fd_exclusive(copy.type)) return -EINVAL_;
     copy.flags &= ~FD_CLOEXEC;
     if (dst < 0) {
         dst = alloc_fd(p);
@@ -165,11 +172,9 @@ int fd_inherit(struct proc *dst, const struct proc *src)
     memcpy(dst->fds, src->fds, sizeof dst->fds);
     for (int i = 0; i < MAX_FDS; ++i) {
         struct pfd *e = &dst->fds[i];
-        if (e->type == FD_FB || e->type == FD_INPUT) {
+        if (fd_exclusive(e->type) || (e->flags & FD_CLOEXEC))
             free_fd_slot(dst, i);
-        } else if (e->flags & FD_CLOEXEC) {
-            free_fd_slot(dst, i);
-        } else fd_ref(e);
+        else fd_ref(e);
     }
     return 0;
 }
@@ -253,12 +258,13 @@ int fd_close(struct proc *p, int fd)
         return -EBADF_;
     int rc = 0;
     struct pfd *e = &p->fds[fd];
-    if (e->type == FD_FB) {
-        log_device(p, 1, "close");
-        fb_close();
-    } else if (e->type == FD_INPUT) {
-        log_device(p, 0, "close");
-        input_close();
+    if (fd_exclusive(e->type)) {
+        if (e->type != FD_OVERLAY || fd_writable(e)) {
+            log_device(p, e->type, "close");
+            if (e->type == FD_FB) fb_close();
+            else if (e->type == FD_INPUT) input_close();
+            else overlay_close();
+        }
     } else if (e->type == FD_FAT) {
         unsigned idx = e->index;
         if (idx < MAX_OPEN_FILES && kfiles[idx].used) {
@@ -352,17 +358,23 @@ int fd_open(struct proc *p, const char *path, int flags)
         p->fds[fd].flags = acc;
         return fd;
     }
-    int screen = !strcmp(rooted, "/dev/fb0");
-    if (screen || !strcmp(rooted, "/dev/input0")) {
+    unsigned type = !strcmp(rooted, "/dev/fb0") ? FD_FB :
+                    !strcmp(rooted, "/dev/input0") ? FD_INPUT :
+                    !strcmp(rooted, "/dev/overlay0") ? FD_OVERLAY : FD_NONE;
+    if (type != FD_NONE) {
         if (flags & O_DIRECTORY) return -ENOTDIR_;
-        if (flags != (screen ? O_WRONLY : O_RDONLY)) return -EINVAL_;
+        int query = type == FD_OVERLAY && flags == O_RDONLY;
+        if (!query && flags != (type == FD_INPUT ? O_RDONLY : O_WRONLY)) return -EINVAL_;
         int fd = alloc_fd(p);
         if (fd < 0) return fd;
         if (!tty_device_access(p)) return -EACCES_;
-        int rc = screen ? fb_open(p->pid) : input_open(p->pid);
-        if (rc) return rc;
-        log_device(p, screen, "open");
-        p->fds[fd] = (struct pfd){screen ? FD_FB : FD_INPUT, flags, 0};
+        if (!query) {
+            int rc = type == FD_FB ? fb_open(p->pid) :
+                     type == FD_INPUT ? input_open(p->pid) : overlay_open(p->pid);
+            if (rc) return rc;
+            log_device(p, type, "open");
+        }
+        p->fds[fd] = (struct pfd){type, flags | (type == FD_OVERLAY ? FD_CLOEXEC : 0), 0};
         return fd;
     }
     if (flags & O_DIRECTORY) {
@@ -582,6 +594,7 @@ long fd_write(struct proc *p, int fd, const void *buf, uint32_t len)
     if (e->type == FD_CONSOLE)
         return tty_console_write(p->tty, buf, len);
     if (e->type == FD_FB) return fb_write(buf, len);
+    if (e->type == FD_OVERLAY) return overlay_write(buf, len);
     if (e->type == FD_FAT) {
         if (e->index >= MAX_OPEN_FILES || !kfiles[e->index].used)
             return -EBADF_;
@@ -685,8 +698,8 @@ int fd_getdents(struct proc *p, int fd, char *name, uint32_t cap, int exact)
                 return 0;
             s = root_names[d->pos++];
         } else if (d->kind == KDIR_DEV) {
-            static const char *const names[] = {"fb0", "input0", "null"};
-            if (d->pos >= 3) return 0;
+            static const char *const names[] = {"fb0", "input0", "null", "overlay0"};
+            if (d->pos >= sizeof names / sizeof *names) return 0;
             s = names[d->pos++];
         } else if (d->kind == KDIR_BIN) {
             s = bin_name(d->pos++);

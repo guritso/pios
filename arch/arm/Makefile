@@ -65,7 +65,7 @@ USER_DEPS = ../include/pios/termios.h ../usr/env.h ../arch/arm/Makefile ../usr/u
 $(SH_ELF): ../usr/shell_user.c ../usr/line_edit.h ../usr/cli.h ../usr/env.h $(USER_DEPS) | objdir
 	$(CC) $(USER_FLAGS) $< ../usr/user_rt.c -o $@
 
-$(APP_ELF): ../usr/applets.c ../usr/filters.h ../usr/monitor.h ../usr/pkg_cli.h ../usr/file_cli.h ../usr/applet_help.h ../usr/cli.h ../include/pios/applets.def $(USER_DEPS) | objdir
+$(APP_ELF): ../usr/applets.c ../include/pios/display.h ../usr/filters.h ../usr/monitor.h ../usr/pkg_cli.h ../usr/file_cli.h ../usr/applet_help.h ../usr/cli.h ../include/pios/applets.def $(USER_DEPS) | objdir
 	$(CC) $(USER_FLAGS) $< ../usr/user_rt.c -o $@
 
 arm/app/sh_elf.o: $(SH_ELF) ../tools/embed.py | objdir
@@ -78,9 +78,9 @@ arm/app/apps_elf.o: $(APP_ELF) ../tools/embed.py | objdir
 
 arm/app/bin.o arm/app/shell.o: ../include/pios/applets.def
 
-arm/app/console.o: ../drivers/video/scanout.h ../drivers/video/rotate.h ../drivers/video/fb.h ../drivers/video/lcd.h ../drivers/video/hud.h ../drivers/video/display.h ../include/pios/display.h ../include/pios/proc.h $(SYSDIR)/syscode.h
-arm/app/proc.o: ../include/pios/display.h ../include/pios/input.h
-arm/app/fd.o: ../include/pios/display.h ../include/pios/proc.h
+arm/app/console.o: ../drivers/video/damage.h ../drivers/video/scanout.h ../drivers/video/rotate.h ../drivers/video/fb.h ../drivers/video/lcd.h ../drivers/video/metrics.h ../drivers/video/overlay.h ../include/pios/overlay.h ../drivers/video/display.h ../include/pios/display.h ../include/pios/proc.h $(SYSDIR)/syscode.h
+arm/app/proc.o: ../include/pios/display.h ../include/pios/overlay.h ../include/pios/input.h
+arm/app/fd.o: ../include/pios/display.h ../include/pios/overlay.h ../include/pios/proc.h
 
 arm/app/console.o arm/app/fd.o arm/app/events.o: ../include/pios/input.h
 $(filter-out arm/app/apps_elf.o arm/app/sh_elf.o,$(APP_OBJS1)): ../include/pios/proc.h

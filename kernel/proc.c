@@ -1,5 +1,7 @@
 #define PIOS_DISPLAY_DRIVER
 #include "pios/display.h"
+#define PIOS_OVERLAY_DRIVER
+#include "pios/overlay.h"
 #define PIOS_INPUT_DRIVER
 #include "pios/input.h"
 #ifdef PIOS_PAN
@@ -90,7 +92,7 @@ static void switch_current(struct proc *next)
         dispatch_after = next->pid;
 }
 
-int display_hud_cpu(int pid, unsigned *ms)
+int display_owner_cpu(int pid, unsigned *ms)
 {
     struct proc *p = pid > 0 ? proc_by_pid(pid) : NULL;
     if (platform != VITA_BOARD || !p)
@@ -669,10 +671,28 @@ static int waiting_input(struct proc *p)
            p->fds[fd].type == FD_INPUT;
 }
 
+static int waiting_fb(const struct proc *p)
+{
+    unsigned fd = p->tf->r[0];
+    return p->blocked && p->tf->r[7] == SYS_IOCTL &&
+           p->tf->r[1] == FBIO_WAIT_WRITABLE && fd < MAX_FDS &&
+           p->fds[fd].type == FD_FB;
+}
+
+void proc_fb_wake(int pid)
+{
+    if (!pid) return;
+    struct proc *p = proc_by_pid(pid);
+    if (p && p->state == PROC_BLOCKED && waiting_fb(p)) p->state = PROC_READY;
+}
+
 void proc_input_wake(int pid)
 {
     struct proc *p = proc_by_pid(pid);
-    if (p && p->state == PROC_BLOCKED && waiting_input(p)) p->state = PROC_READY;
+    if (!p || p->state != PROC_BLOCKED) return;
+    if (waiting_input(p) || (waiting_fb(p) && (p->tf->r[2] & FB_WAIT_INPUT) &&
+                            input_keys_pending()))
+        p->state = PROC_READY;
 }
 
 void proc_net_wake(int pid)
@@ -1880,6 +1900,17 @@ static void handle_syscall(struct trapframe *tf)
     }
     case SYS_IOCTL: {
         unsigned fd = tf->r[0], op = tf->r[1], arg = tf->r[2];
+        if (fd < MAX_FDS && op == OVERLAYIO_GET_OWNER && current->fds[fd].type == FD_OVERLAY) {
+            if ((current->fds[fd].flags & O_ACCMODE) != O_RDONLY)
+                tf->r[0] = -EBADF_;
+            else if (arg)
+                tf->r[0] = -EINVAL_;
+            else if (!tty_device_access(current))
+                tf->r[0] = -EACCES_;
+            else
+                tf->r[0] = overlay_get_owner();
+            break;
+        }
         if (fd < MAX_FDS && op == INPUTIO_POLL && current->fds[fd].type == FD_INPUT) {
             struct input_poll poll = {.now_ms = cpu_now()};
             if (!user_range_ok(current, arg, sizeof poll, 1)) {
@@ -1892,6 +1923,30 @@ static void handle_syscall(struct trapframe *tf)
             if (rc >= 0 && copy_to_user(current, arg, &poll, sizeof poll)) rc = -EFAULT_;
             tf->r[0] = rc;
             break;
+        }
+        if (fd < MAX_FDS && op == FBIO_WAIT_WRITABLE && current->fds[fd].type == FD_FB) {
+            int ready = fb_writable() ? FB_READY_WRITE : 0;
+            if ((arg & FB_WAIT_INPUT) && input_owner == current->pid && input_keys_pending())
+                ready |= FB_READY_INPUT;
+            uint32_t timeout = arg & ~FB_WAIT_INPUT;
+            if (ready || !timeout) {
+                current->sleeping = 0;
+                tf->r[0] = ready ? ready : -EAGAIN_;
+                break;
+            }
+            /* Recheck the condition and keep the original deadline on any
+             * unrelated wake. Scheduler and framebuffer state share one CPU. */
+            if (!current->sleeping) {
+                current->wake_ms = uptime_ms + timeout;
+                current->sleeping = 1;
+            }
+            if ((int32_t)(uptime_ms - current->wake_ms) >= 0) {
+                current->sleeping = 0;
+                tf->r[0] = -ETIMEDOUT_;
+                break;
+            }
+            block_current();
+            return;
         }
         if (fd < MAX_FDS && op == FBIO_IMMEDIATE && current->fds[fd].type == FD_FB) {
             if (arg <= 1) fb_set_immediate(arg);
@@ -2313,17 +2368,30 @@ static void handle_syscall(struct trapframe *tf)
         tf->r[0] = rc;
         break;
     }
-    case SYS_DISPLAY_HUD: {
-        struct display_hud_status state;
+    case SYS_DISPLAY_MODE:
+        tf->r[0] = tty_device_access(current) ? display_mode(tf->r[0]) : -EPERM_;
+        break;
+    case SYS_DISPLAY_STATS: {
+        union {
+            struct display_status status;
+            struct display_timing timing;
+            struct display_traffic traffic;
+        } state;
+        unsigned op = tf->r[0], len = tf->r[2];
+        int timing = op == DISPLAY_STATS_TIMING;
         int rc = -EINVAL_;
-        if (tf->r[0] <= HUD_TOGGLE && tf->r[2] == sizeof state) {
+        int traffic = op == DISPLAY_STATS_TRAFFIC;
+        if ((op == DISPLAY_STATS_STATUS || timing || traffic) &&
+            len == (traffic ? sizeof state.traffic : timing ? sizeof state.timing : sizeof state.status)) {
             if (!tty_device_access(current))
                 rc = -EPERM_;
-            else if (!user_range_ok(current, tf->r[1], sizeof state, 1))
+            else if (!user_range_ok(current, tf->r[1], len, 1))
                 rc = -EFAULT_;
             else {
-                display_hud_apply(tf->r[0], &state);
-                rc = copy_to_user(current, tf->r[1], &state, sizeof state);
+                if (traffic) display_traffic_read(&state.traffic);
+                else if (timing) display_timing_read(&state.timing);
+                else display_status_read(&state.status);
+                rc = copy_to_user(current, tf->r[1], &state, len);
             }
         }
         tf->r[0] = (uint32_t)rc;
@@ -2489,8 +2557,13 @@ static void return_to_scheduler(void)
 
 struct trapframe *trap_dispatch(struct trapframe *tf)
 {
+    /* Acknowledge before handling either user or privileged service IRQs.
+     * Shared display buffers are never touched here. */
+    int io_done = tf->kind == TRAP_IRQ && display_irq();
 #ifdef PIOS_PAN
-    if (tf->kind==TRAP_IRQ) pan_mail_irq();
+    if (tf->kind == TRAP_IRQ && pan_mail_irq()) io_done = 1;
+#endif
+#ifdef PIOS_PAN
     if (ssh_running && (tf->cpsr & 0x1fu) == 0x1fu) {
         /* Hardware IRQ may arrive inside a callback. Acknowledge it there
          * but do not switch away with a shared subsystem on the stack. */
@@ -2520,16 +2593,17 @@ struct trapframe *trap_dispatch(struct trapframe *tf)
              (current->state == PROC_RUNNING && cpu_now() - slice_started >= 3u)))
             return_to_scheduler();
         break;
-    case TRAP_IRQ:
-        if (arch_timer_ack()) {
+    case TRAP_IRQ: {
+        int tick = arch_timer_ack();
+        if (tick) {
             ++proc_ticks;
             ++current->cpu_ticks;
-            if (current->state == PROC_RUNNING && (tf->cpsr & 0x1fu) == 0x10u &&
-                user_slice_due()) {
-                return_to_scheduler();
-            }
         }
+        if (current->state == PROC_RUNNING && (tf->cpsr & 0x1fu) == 0x10u &&
+            (io_done || (tick && user_slice_due())))
+            return_to_scheduler();
         break;
+    }
     case TRAP_DABT:
     case TRAP_PABT:
     case TRAP_UND:

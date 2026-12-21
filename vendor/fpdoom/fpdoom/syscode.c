@@ -573,30 +573,38 @@ static const uint16_t *vita_compose_row(const uint16_t *row, int width, unsigned
     return scratch;
 }
 
-void vita_update_rows(const uint16_t *frame, const uint16_t *old,
+static unsigned panel_origin, panel_extent = 128 | (160u << 16);
+
+unsigned vita_update_rows(const uint16_t *frame, const uint16_t *old,
                       const struct vita_plane *plane, const struct vita_plane *old_plane,
-                      void (*checkpoint)(void)) {
+                      void (*checkpoint)(void), int full) {
     int w = sys_data.display.w2, h = sys_data.display.h2;
     uint16_t scratch[w], previous[w];
     lcm_set_mode(1);
+    unsigned sent = 0;
+    if (full) vita_window(0, 0, w - 1, h - 1);
     for (int y = 0; y < h; ++y) {
         if (checkpoint && !(y & 7)) checkpoint();
         int left = 0, right = w - 1;
         const uint16_t *row = vita_compose_row(frame + y * w, w, y, plane, scratch);
-        if (old) {
+        if (!full && old) {
             const uint16_t *prev = vita_compose_row(old + y * w, w, y, old_plane, previous);
             while (left < w && row[left] == prev[left]) ++left;
             if (left == w) continue;
             while (right > left && row[right] == prev[right]) --right;
         }
-        vita_window(left, y, right, y);
+        sent += right - left + 1;
+        if (!full) vita_window(left, y, right, y);
         for (int x = left; x <= right; ++x) {
             lcm_send_data(row[x] >> 8);
             lcm_send_data(row[x] & 255);
         }
     }
     vita_window(0, 0, w - 1, h - 1);
+    panel_origin = 0;
+    panel_extent = w | h << 16;
     lcm_set_mode(0x28);
+    return sent;
 }
 
 void sys_start_refresh(void) {
@@ -632,27 +640,145 @@ void sys_wait_refresh(void) {
 	LCDC_BASE->irq.clr |= mask;
 }
 
-/* Parallel VITA panel. lcdc_init configures RGB565 and the LCM
- * destination. Leave the CPU interrupt line masked and consume the
- * completion latch from the cooperative display task. */
+/* Runtime LCDC streams a complete RGB565 window on the VITA panel.
+ * The SDK boot and per-row PIO paths retain their original protocols. */
+int vita_lcdc_supported(void)
+{
+    return sys_data.chip_id == 0x65620001 && sys_data.lcd_id == 0x7c89f0 &&
+           !sys_data.spi && !(sys_data.mac & 0x100) &&
+           sys_data.display.w1 == 128 && sys_data.display.h1 == 160 &&
+           sys_data.display.w2 == 128 && sys_data.display.h2 == 160;
+}
+
+int vita_lcm_idle(void)
+{
+    return !(LCM_CR(0) & 2);
+}
+
+/* lcd_init left the panel's full window selected. Enter RAMWR once and
+ * let the scheduler observe the bus idle again before RGB565 pixel data.
+ * Neither phase spins on the controller or changes its electrical timing. */
+void vita_lcm_ramwr(void)
+{
+    LCM_CR(0x10 + (sys_data.lcd_cs << 4)) = 1;
+    MEM2(lcd_setup.addr) = 0x2c;
+}
+
+void vita_lcm_pixels(void)
+{
+    LCM_CR(0x10 + (sys_data.lcd_cs << 4)) = 0x28;
+}
+
+/* SC6531E ARM9 INTC bank 0. Enable is R/W, disable is W1C. */
+#define VITA_LCDC_IRQ_BIT (1u << 22)
+#define VITA_INTC_IRQ_STATUS  0x80000000u
+#define VITA_INTC_IRQ_ENABLE  0x80000008u
+#define VITA_INTC_IRQ_DISABLE 0x8000000cu
+static volatile int lcdc_irq_armed, lcdc_irq_latched;
+
+static void vita_lcdc_disarm(void)
+{
+    MEM4(VITA_INTC_IRQ_DISABLE) = VITA_LCDC_IRQ_BIT;
+    LCDC_BASE->irq.en &= ~1u;
+    LCDC_BASE->irq.clr = 1;
+    lcdc_irq_armed = 0;
+}
+
+int vita_lcdc_ack_irq(void)
+{
+    if (!lcdc_irq_armed || !(LCDC_BASE->irq.raw & 1))
+        return 0;
+    int routed = !!(MEM4(VITA_INTC_IRQ_STATUS) & VITA_LCDC_IRQ_BIT);
+    /* A timer IRQ can observe DONE even if the INTC line is missing. Still
+     * drain the source, but distinguish it from a routed LCD interrupt. */
+    vita_lcdc_disarm();
+    /* LCDC may signal before the last bus cycle. The scheduler owns the
+     * frame and only it can retire the buffer after observing LCM idle. */
+    lcdc_irq_latched = routed ? 2 : 1;
+    return 1;
+}
+
+int vita_lcdc_irq_ready(void) { return lcdc_irq_latched; }
+
+/* Only the VITA parallel panel uses these physical coordinates. Keep the
+ * pitch of the original surface even for an offset, narrower image. */
+static int window_ready(unsigned since)
+{
+    while (!vita_lcm_idle())
+        if (sys_timer_ms() - since >= 2) return 0;
+    return 1;
+}
+
+int vita_lcdc_region(unsigned x, unsigned y, unsigned w, unsigned h,
+                     const struct vita_plane *osd)
+{
+    unsigned origin = x | y << 16, extent = w | h << 16;
+    if (!w || !h || ((w | x) & 1) || x + w > 128 || y + h > 160) return 0;
+    if (osd && (((uintptr_t)osd->pixels & 3) || ((osd->x | osd->w) & 1) ||
+                osd->x < x || osd->y < y || osd->x + osd->w > x + w ||
+                osd->y + osd->h > y + h)) return 0;
+    if (origin != panel_origin || extent != panel_extent) {
+        /* The register interface has a single command slot. Bound the
+         * command sequence independently of asynchronous pixel transfer. */
+        const uint8_t cmd[] = {0x2a, 0, x, 0, x+w-1, 0x2b, 0, y, 0, y+h-1, 0x2c};
+        unsigned since = sys_timer_ms();
+        if (!window_ready(since)) return 0;
+        LCM_CR(0x10 + (sys_data.lcd_cs << 4)) = 1;
+        for (unsigned i = 0; i < sizeof cmd; ++i) {
+            if (!window_ready(since)) return 0;
+            MEM2(lcd_setup.addr | (i % 5 ? 1u << 17 : 0)) = cmd[i];
+        }
+        if (!window_ready(since)) return 0;
+        vita_lcm_pixels();
+        panel_origin = origin;
+        panel_extent = extent;
+    }
+    lcdc_base_t *r = LCDC_BASE;
+    r->disp_size = r->lcm_size = r->img.size_xy = extent;
+    r->img.pitch = 128;
+    r->img.disp_xy = r->lcm_start = 0;
+    r->ocd1.ctrl = 0;
+    if (osd) {
+        r->ocd1.base_addr = (uintptr_t)osd->pixels >> 2;
+        r->ocd1.pitch = osd->w;
+        r->ocd1.size_xy = osd->w | osd->h << 16;
+        r->ocd1.disp_xy = (osd->x - x) | (osd->y - y) << 16;
+        r->ocd1.alpha = 255;
+        /* RGB565, little endian, constant opaque block alpha. */
+        r->ocd1.ctrl = (2u << 8) | (5u << 4) | 4u | 1u;
+    }
+    return 1;
+}
+
 void vita_lcdc_start(uint16_t *pixels)
 {
+    lcdc_irq_latched = 0;
     LCDC_BASE->irq.clr = 1;
     sys_framebuffer(pixels);
-    /* Includes D-cache clean and ARM write buffer drain before START. */
-    sys_start_refresh();
+    /* The complete panel window wraps. No per-frame RAMWR, which is a
+     * workaround reserved for the other panels in sys_start_refresh(). */
+    clean_dcache();
+    lcdc_irq_armed = 1;
+    LCDC_BASE->irq.en |= 1;
+    MEM4(VITA_INTC_IRQ_ENABLE) |= VITA_LCDC_IRQ_BIT;
+    LCDC_BASE->ctrl |= 8;
 }
 
 int vita_lcdc_done(void)
 {
-    if (!(LCDC_BASE->irq.raw & 1)) return 0;
-    LCDC_BASE->irq.en &= ~1u;
-    LCDC_BASE->irq.clr = 1;
-    return 1;
+    int irq = lcdc_irq_latched;
+    if (!irq && (!lcdc_irq_armed || !(LCDC_BASE->irq.raw & 1))) return 0;
+    /* Acknowledge of IRQ/raw DONE alone is not a bus-idle observation. */
+    if (!vita_lcm_idle()) return 0;
+    if (!irq) vita_lcdc_disarm(); /* Polling fallback if no IRQ was delivered. */
+    lcdc_irq_latched = 0;
+    return irq ? irq : 1;
 }
 
 void vita_lcdc_abort(void)
 {
+    vita_lcdc_disarm();
+    lcdc_irq_latched = 0;
     LCDC_BASE->irq.en = 0;
     AHB_CR(_chip != 1 ? 0x20 : 0x1040) = 0x200;
     sys_wait_us(10);

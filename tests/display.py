@@ -14,7 +14,7 @@ with PyFatFS(str(card)) as fs:
     fs.writebytes("/sky", Path("build/sky.elf").read_bytes())
 v = Vita(card)
 cmd = v.command
-assert cmd("ls /dev").split() == ["fb0", "input0", "null"]
+assert cmd("ls /dev").split() == ["fb0", "input0", "null", "overlay0"]
 assert cmd("export PATH=/sd:/bin") == ""
 sid = cmd("@open").split()[1]
 assert cmd("echo $DISPLAY") == ""

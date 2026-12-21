@@ -17,6 +17,7 @@ arm: pan-deps build/pack_reloc
 .PHONY: check-cm4
 ROM ?= $(HOME)/Documentos/vita/firmware/bluetooth/cm4.rom.bin
 check-cm4: arm
+	$(PY) tests/pan_irq.py build
 	$(MAKE) -C lab/cm4-net ../../build/cm4-net/host.bin ../../build/cm4-net/cm4.bin
 	uv run --no-project --with unicorn python -B lab/cm4-atlas/net-live/dual.py build/cm4-net "$(ROM)"
 
@@ -99,6 +100,11 @@ preview: legacy-arm
 	PIOS_ARM_BUILD=build-legacy SDL_VIDEODRIVER=dummy PIOS_PREVIEW=1 uv run --no-project --with pygame-ce --with unicorn --with pynacl python -B tools/emulator.py
 check-preview: legacy-arm build/bench.elf
 	PIOS_ARM_BUILD=build-legacy uv run --no-project --with pygame-ce --with unicorn --with pynacl python -B tests/emulator_tabs.py
+
+# Exercise the overlay packet and lifetime from independent guest apps.
+.PHONY: check-overlay
+check-overlay: arm
+	$(MAKE) -C apps/overlay-demo check
 
 .PHONY: check-firmware
 check-firmware: verify legacy-arm

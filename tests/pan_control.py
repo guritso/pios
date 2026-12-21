@@ -23,6 +23,9 @@ assert not {"remoted", "remote_enqueue", "remote_init", "remote_direct", "remote
 v.call("schedule", 1)
 assert "remoted" not in local("ps") and "copy" in local("ps")
 assert local("dmesg -b") == "ENOSYS"
+assert local("display") == "pio\n"
+assert local("display stats").startswith("pio frames ")
+assert local("bt cm4").startswith("CM4 link=0")
 assert local("bt list") == "No devices. Use bt scan"
 assert local("bt scan").startswith("ENETDOWN")
 set_word("working", 1)

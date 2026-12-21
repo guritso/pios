@@ -1,5 +1,7 @@
-"""Run the actual CLI, PiOS compositor, and game against isolated ARM guest storage."""
-import struct
+"""Drive the userspace HUD, overlay demo and game in separate real ARM shells."""
+
+import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -10,123 +12,142 @@ from arm import Vita
 
 
 def verify(card):
-    v = Vita(card, auto_tmp=True, build="build-pan-test", block_clock=True)
+    build = os.getenv("PIOS_HUD_TEST_BUILD", os.getenv("PIOS_ARM_BUILD", "build-pan-test"))
+    v = Vita(card, auto_tmp=True, build=build, block_clock=True)
     tick = 0
-    admin = v.buffer + 768
+    sessions = []
+    shot = v.call("malloc", 40960)
 
-    def advance(count=1, ms=40):
+    def step():
         nonlocal tick
-        for _ in range(count):
-            tick += ms
-            v.call("schedule", tick)
+        tick += 20
+        v.call("schedule", tick)
 
-    def command(text):
+    def until(predicate, label):
+        for _ in range(260):
+            if predicate():
+                return
+            step()
+        raise AssertionError((label, tick, v.lines[-5:]))
+
+    def command(text, tty=0):
         v.cpu.mem_write(v.buffer, text.encode() + b"\0")
-        v.call("shell_service", 0, v.buffer, v.buffer + 256)
-        return bytes(v.cpu.mem_read(v.buffer + 256, 208)).split(b"\0")[0].decode()
+        v.call("shell_service", tty, v.buffer, v.buffer + 256)
+        return bytes(v.cpu.mem_read(v.buffer + 256, 208)).split(b"\0", 1)[0].decode()
 
-    def stats(op=0):
-        v.call("display_hud_apply", op, admin)
-        return struct.unpack("<7I", v.cpu.mem_read(admin, 28))
+    def shell():
+        sid = v.call("tty_session_exec", 0, 0)
+        assert 0 < sid < 0x80000000
+        # Inlined lookup would not appear in the production ELF. New
+        # undispatched sessions have result -1; nonexistent ones have 255.
+        new = [tty for tty in range(2, 3 + len(sessions)) if tty not in sessions
+               and v.call("tty_session_result", tty) == 0xffffffff]
+        assert len(new) == 1, new
+        sessions.append(new[0])
+        return new[0]
 
-    def request(text):
-        reply = command(text)
-        assert not reply.startswith(("EIO", "ENOSYS", "Permission", "command not found")), reply
-        advance(4)
+    def close(tty):
+        v.call("tty_session_close", tty)
+        sessions.remove(tty)
 
-    def raw_and_composed():
-        raw = bytes(v.display_source)
-        out = bytes(v.display_pixels())
-        assert v.overlay_plane is not None
-        x, y, w, h, pix = v.overlay_plane
-        assert (w, h, len(pix)) == (19, 56, 19 * 56 * 2)
-        diff = {i // 2 for i, (a, b) in enumerate(zip(raw, out)) if a != b}
-        assert diff
-        assert all(y <= i // 128 < y + h and x <= i % 128 < x + w for i in diff)
-        return raw, out, x, y
+    def read(name):
+        return int.from_bytes(v.cpu.mem_read(v.addr[name], 4), "little")
+
+    def shown():
+        p = v.overlay_plane
+        return p is not None and p[2:4] == (19, 56)  # physical dimensions, rotated
+
+    def stop_from_local(options="off"):
+        command("/sd/hud.elf " + options)
+        until(lambda: read("overlay_owner") == 0 and v.overlay_plane is None, options)
+        # Allow the controller's CLI process to finish its bounded wait too.
+        for _ in range(5):
+            step()
 
     try:
-        assert stats()[:3] == (1, 0, 0)
-        request("/sd/hud.elf on")
-        assert stats()[:3] == (1, 1, 0)
+        assert shot
+        text = command("/sd/hud.elf status")
+        assert text.startswith("HUD off") and "completed" in text, text
+
+        hud_tty = shell()
+        command("/sd/hud.elf on &", hud_tty)
+        until(lambda: read("overlay_owner") != 0, "HUD owns overlay")
+        hud_pid = read("overlay_owner")
         assert v.overlay_plane is None
+        text = command("/sd/hud.elf status")
+        assert text.startswith("HUD on (visible in graphics apps)"), text
 
-        # Submit real framebuffer writes. Duplicate buffers and HUD-only paints
-        # must not increment the presentation counter.
-        v.put(v.addr["fb_owner"], 900)
+        game_tty = shell()
+        command("DISPLAY=:0 /sd/break.elf --auto &", game_tty)
+        until(lambda: read("fb_owner") and shown(), "HUD over active game")
+        game_pid = read("fb_owner")
+        assert read("overlay_owner") == hud_pid != game_pid
+        assert read("input_owner") == game_pid
+        assert v.call("display_capture", shot) == 0
+        x, y, w, h, plane = v.overlay_plane
+        assert (x, y, w, h) == (107, 102, 19, 56)
+        assert v.cpu.mem_read(shot + 2 * (160 * 2 + 102), 2) == b"\x63\x08"
+        assert array_color(plane, 0x77fa) and array_color(plane, 0xffff)
+        for _ in range(60):
+            step()
+        text = command("/sd/hud.elf status")
+        assert text.startswith("HUD on") and "RAM " in text and "completed" in text, text
+        assert re.search(r"[1-9][0-9]* FPS", text), text
+        assert "app CPU" not in text  # No invented native CPU time in the emulator.
 
-        def write(pixels):
-            # This deterministic fixture writes the resident source at the
-            # compositor boundary; Breakout below exercises /dev/fb0 itself.
-            physical = bytearray(40960)
-            for x in range(160):
-                for y in range(128):
-                    src = (y * 160 + x) * 2
-                    dst = (x * 128 + 127 - y) * 2
-                    physical[dst:dst+2] = pixels[src:src+2]
-            v.cpu.mem_write(v.addr["pixels"], bytes(physical))
-            v.put(v.addr["pending_frame"], 1)
-            advance()
+        stop_from_local()
+        assert read("fb_owner") == game_pid and read("input_owner") == game_pid
+        assert command("/sd/hud.elf status").startswith("HUD off")
 
-        red = bytearray(b"\x00\xf8" * (160 * 128))
-        green = bytearray(b"\xe0\x07" * (160 * 128))
-        write(red)
-        raw, shown, x, y = raw_and_composed()
-        frames = stats()[2]
-        assert frames > 0 and raw == red and shown != red
-        for _ in range(8):
-            write(red)
-        assert stats()[2] == frames
+        demo_tty = shell()
+        command("DISPLAY=:0 /sd/overlay-demo &", demo_tty)
+        until(lambda: read("overlay_owner") and v.overlay_plane is not None, "non-HUD overlay")
+        demo_pid = read("overlay_owner")
+        assert not shown() and demo_pid != hud_pid
+        text = command("/sd/hud.elf off")
+        assert "not owned by HUD" in text, text
+        assert read("overlay_owner") == demo_pid, "hud off disturbed another app"
+        assert "in use by another app" in command("/sd/hud.elf on")
+        assert read("overlay_owner") == demo_pid
+        text = command("/sd/hud.elf status")
+        assert text.startswith("HUD off (overlay occupied by another app)"), text
+        close(demo_tty)
+        until(lambda: read("overlay_owner") == 0 and v.overlay_plane is None, "demo teardown")
 
-        # Only one logical pixel changes, hidden under the opaque HUD plane.
-        hidden = red[:]
-        source = ((127 - x) * 160 + y) * 2
-        hidden[source:source + 2] = b"\xff\xff"
-        write(hidden)
-        assert stats()[2] == frames and v.pixels() != raw
-        write(green)
-        assert stats()[2] == frames + 1
-        assert stats()[4] > 0
-
-        # One-second real elapsed timer window and stale-frame handling.
-        advance(30)
-        assert stats()[2] == frames + 1 and stats()[3] > 0 and stats()[6] > 0
-        advance(32)
-        assert stats()[3:5] == (0, 0)
-
-        # Removing the HUD exposes the pristine game surface and does not
-        # count an extra game presentation.
-        stats(2)
-        advance()
-        assert stats()[2] == frames + 1
-        assert v.overlay_plane is None and v.display_pixels() == v.pixels()
-        v.put(v.addr["fb_owner"], 0)
-        advance()
-        assert stats()[:3] == (1, 0, 0)
-
-        # Real, unmodified application exercises the same resident compositor.
-        request("/sd/hud.elf toggle")
-        assert stats()[1] == 1
-        assert not command("DISPLAY=:0 /sd/break.elf --auto").startswith(("ENOENT", "EINVAL"))
-        advance(37)
-        raw, shown, _, _ = raw_and_composed()
-        assert raw != shown and stats()[2] > 15 and stats()[3] > 0
-        assert not (stats()[1] & 4), "Unicorn must not invent hardware CPU data"
-        v.events.extend((9, -9))
-        advance(22)
-        assert v.overlay_plane is None and stats()[:3] == (1, 1, 0)
-        request("/sd/hud.elf off")
-        assert stats()[1] == 0
+        command("/sd/hud.elf toggle &", hud_tty)
+        until(lambda: read("overlay_owner") and shown(), "toggle enables HUD")
+        paused = read("overlay_owner")
+        assert v.call("proc_kill", paused, 19) == 0  # SIGSTOP
+        until(lambda: v.overlay_plane is None, "paused HUD hides")
+        assert read("overlay_owner") == paused
+        stop_from_local("toggle")
+        command("/sd/hud.elf on &", hud_tty)
+        until(lambda: read("overlay_owner") and shown(), "HUD restarted")
+        close(hud_tty)
+        until(lambda: read("overlay_owner") == 0 and v.overlay_plane is None, "HUD session teardown")
+        assert read("fb_owner") == game_pid and read("input_owner") == game_pid
     finally:
+        for tty in sessions:
+            v.call("tty_session_close", tty)
+        if shot:
+            v.call("free", shot)
         v.close()
+
+
+def array_color(data, color):
+    return any(int.from_bytes(data[i:i + 2], "little") == color for i in range(0, len(data), 2))
 
 
 with tempfile.TemporaryDirectory() as folder:
     card = Path(folder) / "card.img"
-    subprocess.run(["mkfs.fat", "-C", "-F", "16", card, "16384"],
-                   capture_output=True, check=True)
+    subprocess.run(["mkfs.fat", "-C", "-F", "16", card, "16384"], check=True,
+                   capture_output=True)
     with PyFatFS(str(card)) as fs:
-        fs.writebytes("hud.elf", Path("build/hud.elf").read_bytes())
-        fs.writebytes("break.elf", Path("build/breakout.elf").read_bytes())
+        for name, env, default in (
+            ("hud.elf", "PIOS_HUD_TEST_ELF", "build/hud.elf"),
+            ("break.elf", "PIOS_HUD_TEST_BREAKOUT", "build/breakout.elf"),
+            ("overlay-demo", "PIOS_OVERLAY_DEMO", "build/overlay-demo.elf"),
+        ):
+            fs.writebytes(name, Path(os.getenv(env, default)).read_bytes())
     verify(card)
-print("ARM HUD CLI, deduplicated LCD frames, overlay-only idle, pristine source, and Breakout OK")
+print("ARM HUD package: telemetry, overlay + game, status/off/toggle, ownership and shell teardown OK")

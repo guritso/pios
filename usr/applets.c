@@ -2,6 +2,7 @@
 #include "pkg_cli.h"
 #include "env.h"
 #include "pios/service.h"
+#include "pios/display.h"
 
 static char cbuf[OUT_CAP], pbuf[PROC_PATH], abuf[PROC_PATH];
 static char top_out[OUT_CAP], top_tmp[OUT_CAP];
@@ -916,6 +917,29 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
             else display((int)svc3(SYS_CPU, (uint32_t)(uintptr_t)cbuf, sizeof cbuf, page + 1));
         }
         break;
+    case APP_display: {
+        static const char *const modes[DISP_MODES] = {
+            "status", "pio", "pio-full", "lcdc", "dirty", "osd"
+        };
+        if (argc == 2 && str_eq(arg, "stats")) {
+            struct display_traffic t;
+            int result = svc3(SYS_DISPLAY_STATS, DISPLAY_STATS_TRAFFIC, (uintptr_t)&t, sizeof t);
+            if (result < 0) { fail(result); break; }
+            put(modes[t.mode]); put(" frames "); put_uint(t.frames);
+            put("\npixels "); put_uint(t.pixels);
+            put("\nOSD "); put_uint(t.osd_frames);
+            put(" timeouts "); put_uint(t.timeouts); put("\n");
+            break;
+        }
+        unsigned mode = DISP_QUERY;
+        if (argc == 2)
+            while (mode < DISP_MODES && !str_eq(arg, modes[mode])) mode++;
+        if (argc > 2 || mode == DISP_MODES) { fail(-EINVAL_); break; }
+        int rc = svc3(SYS_DISPLAY_MODE, mode, 0, 0);
+        if (rc <= 0 || rc >= DISP_MODES) fail(rc < 0 ? rc : -EINVAL_);
+        else { put(modes[rc]); put("\n"); }
+        break;
+    }
     case APP_df: case APP_lsblk:
         if (argc > 2 || (argc == 2 && (app == APP_lsblk || !str_eq(arg, "-h"))))
             fail(-EINVAL_);

@@ -9,10 +9,19 @@ int fb_owner;
 static int pending_frame;
 static int immediate_frame;
 
+int fb_writable(void) { return !pending_frame; }
+
+static void fb_consume_pending(void)
+{
+    if (!pending_frame) return;
+    pending_frame = 0;
+    proc_fb_wake(fb_owner);
+}
+
 void fb_set_immediate(int enabled)
 {
     immediate_frame = enabled;
-    if (enabled && pending_frame)
+    if (enabled && pending_frame && lcd.state != LCD_ACTIVE)
         tasks[TASK_LCD].next = uptime_ms;
 }
 
@@ -48,7 +57,7 @@ int fb_write(const void *buf, unsigned len)
             back[position(x, y)] = src[0] | (src[1] << 8);
     }
     pending_frame = 1;
-    if (immediate_frame)
+    if (immediate_frame && lcd.state != LCD_ACTIVE)
         tasks[TASK_LCD].next = uptime_ms;
     return len;
 }

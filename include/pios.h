@@ -37,6 +37,7 @@ void schedule(unsigned);
 void keyboard(void);
 void radio(void);
 void refresh(void);
+int display_irq(void);
 void output(const char *);
 void brightness(unsigned);
 void shell(enum terminal, const char *, char *);

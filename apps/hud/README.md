@@ -1,28 +1,35 @@
 # PiOS display HUD
 
-`hud on` enables the upper-right performance HUD in foreground graphics apps.
-Use `hud off`, `hud toggle`, or `hud status`. It is off after boot and hidden
-on the shell or when a graphics job is paused. It is a system display setting,
-not a background process or a separate framebuffer client.
+The HUD is a userspace package. Start it from an attached PiOS shell
+with `hud on &`, then open a game. Use `hud status` for readings,
+`hud off` to stop it, or `hud toggle &` to turn it on as a background
+job if off. Without `&`, `hud on` runs in the foreground until
+Ctrl+C or `hud off` from another session.
 
-FPS counts distinct visible game images submitted to the LCD, over the elapsed
-guest timer interval. Neither repeated copies of one image nor refreshes of
-the HUD itself count. MS is the interval between the last two distinct images
-and becomes unavailable when the scene stops updating. RAM is system RAM used,
-reported in KiB. CPU is the foreground application's measured CPU share, not
-GPU load and not a guess for the emulator. Emulator timings reflect the guest
-presentation schedule, not the Arch window's redraw rate.
+Closing the owning shell removes the HUD. It is hidden when no graphics
+app is active and uses neither `/dev/fb0` nor the keypad, but it holds
+the single `/dev/overlay0` slot while enabled. Stop it before using
+another overlay app. `hud off` will not stop a different overlay
+program. When running a renamed copy, use the shell's `jobs` and
+`kill %N` to stop it.
 
-Build the catalog ELF with `make -C apps/hud` (`build/hud.elf`). It requires a
-PiOS kernel with the HUD v1 ABI; the app reports a missing ABI on an old kernel.
-Normal installation uses `pkg -Sy` and `pkg -S hud` once the ELF is published
-in the package catalog.
+The compact display shows FPS, interval between completed frames,
+system RAM in KiB, and measured app CPU where available. FPS counts
+completed transfers of distinct visible scene images; duplicate scenes,
+overlay-only changes, and timed-out transfers do not count. It is not
+the panel scan frequency. Emulator values describe the guest display,
+not the host window. The HUD checks visibility every 200 ms, and refreshes
+its readings at most once per second. It sends only changed overlays.
 
-### ABI
+Build with `make -C apps/hud` (`build/hud.elf`). Version 2 needs PiOS
+with the userspace overlay ABI. To test on ARM, build a PAN test kernel,
+Breakout and the overlay demo, then run `make -C apps/hud check`.
 
-`SYS_DISPLAY_HUD` takes operation, user pointer and byte size. Operations are
-`HUD_STATUS`, `HUD_ON`, `HUD_OFF`, and `HUD_TOGGLE`, defined in
-`include/pios/display.h`. A successful result writes the 28-byte v1 structure;
-flags distinguish enablement, foreground graphics, and measured app CPU.
-Access requires a process in an attached shell session. The overlay is
-composited after the app framebuffer in the normal line-mode display path.
+## Interfaces
+
+The renderer sends one RGB565 packet to `/dev/overlay0`. The read-only
+`SYS_DISPLAY_STATS` interface reports scene and transfer counters;
+its timing operation includes all LCD transfers, including overlay-only
+updates. The owner-query ioctl is non-owning. The package rechecks the
+overlay PID and the executable's known basename before signaling it;
+this prevents accidental stops, not impersonation by a same-named app.

@@ -81,11 +81,21 @@ struct vita_plane {
     const uint16_t *pixels;
     unsigned x, y, w, h;
 };
-void vita_update_rows(const uint16_t *frame, const uint16_t *old,
+unsigned vita_update_rows(const uint16_t *frame, const uint16_t *old,
                       const struct vita_plane *plane, const struct vita_plane *old_plane,
-                      void (*checkpoint)(void));
+                      void (*checkpoint)(void), int full);
+int vita_lcdc_supported(void);
+int vita_lcm_idle(void);
+/* Call the mode changes only after observing LCM idle. */
+void vita_lcm_ramwr(void);
+void vita_lcm_pixels(void);
+int vita_lcdc_region(unsigned x, unsigned y, unsigned w, unsigned h,
+                     const struct vita_plane *osd);
 void vita_lcdc_start(uint16_t *pixels);
+/* 0 still owned, 1 raw polling completion, 2 IRQ completion. */
 int vita_lcdc_done(void);
+int vita_lcdc_ack_irq(void);
+int vita_lcdc_irq_ready(void);
 void vita_lcdc_abort(void);
 void sys_wait_refresh(void);
 __attribute__((noreturn))

@@ -78,7 +78,7 @@ enum {
     SYS_PKG = 43,
     /* 44 retired with the display flag. */
     SYS_SPAWNVE = 45, SYS_EXECVE = 46, SYS_GETPGRP = 47, SYS_DUP = 48, SYS_JOBCTL = 49, SYS_ISATTY = 50, SYS_READCMD = 51,
-    SYS_IOCTL = 52, SYS_SLEEP_MS = 53, SYS_PIPE2 = 54, SYS_FDTYPE = 55, SYS_PROCSTAT = 56, SYS_SERVICE = 57, SYS_GETDENTS_FULL = 58, SYS_DISPLAY_HUD = 59, SYS_DISPLAY_CAPTURE = 60, SYS_ALLOC_PAGE = 61,
+    SYS_IOCTL = 52, SYS_SLEEP_MS = 53, SYS_PIPE2 = 54, SYS_FDTYPE = 55, SYS_PROCSTAT = 56, SYS_SERVICE = 57, SYS_GETDENTS_FULL = 58, SYS_DISPLAY_STATS = 59, SYS_DISPLAY_CAPTURE = 60, SYS_ALLOC_PAGE = 61, SYS_DISPLAY_MODE = 62,
     SYS_CM4_SOCKET = 63,
 };
 
@@ -152,7 +152,7 @@ enum {
     FD_PIPE = 3,
     FD_DIR = 4,
     FD_VIRTUAL = 5,
-    FD_FB, FD_INPUT, FD_NULL,
+    FD_FB, FD_INPUT, FD_NULL, FD_OVERLAY,
 };
 
 enum {
@@ -188,6 +188,7 @@ enum {
     EISDIR_ = 21,
     EINVAL_ = 22,
     EMFILE_ = 24,
+    ENOTTY_ = 25,
     ENOSPC_ = 28,
     EROFS_ = 30,
     EPIPE_ = 32,
@@ -314,6 +315,7 @@ int proc_wait(int pid, int *status);
 struct proc *proc_by_pid(int pid);
 void proc_wake_blocked(void);
 void proc_input_wake(int pid);
+void proc_fb_wake(int pid);
 void proc_net_wake(int pid);
 int tty_session_open(void);
 int tty_session_exec(const char *command, struct pfd *peer);

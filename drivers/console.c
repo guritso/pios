@@ -113,25 +113,61 @@ static int paused_owner(int pid)
     return p && p->state == PROC_STOPPED;
 }
 
+/* Top half: one-shot ACK, then request the scheduler bottom half. */
+__attribute__((noinline, used)) int display_irq(void)
+{
+    if (platform != VITA_BOARD || !vita_lcdc_ack_irq()) return 0;
+    tasks[TASK_LCD].next = uptime_ms;
+    return !tasks[TASK_LCD].paused;
+}
+
 void refresh(void)
 {
-    int ready = scanout_poll(&lcd);
+    int retired = lcd.state == LCD_ACTIVE;
+    int ready = scanout_poll(&lcd, platform == VITA_BOARD && vita_lcdc_supported());
     if (!ready) {
-        /* Retry on the next scheduler pass, retaining the newest frame. */
-        tasks[TASK_LCD].next = uptime_ms;
+        /* An IRQ advances this deadline. A bounded raw poll still covers
+         * completion while IRQs are masked, or a missing interrupt. */
+        unsigned retry = lcd.state == LCD_ACTIVE
+            ? (vita_lcdc_irq_ready() ? 1u : 4u) : 0u;
+        tasks[TASK_LCD].next = uptime_ms + retry;
         return;
     }
+    int paused = paused_owner(fb_owner);
+    if (retired && ready > 0)
+        lcd_retired(paused ? 0 : fb_owner);
     if (ready < 0) {
+        lcdc_failed = 1;
+        requested_mode = active_mode = DISP_PIO;
+        ++lcd_timing.timeouts;
+        inflight_owner = 0;
         restore_base();
         previous_valid = 0;
         dirty = 1;
         if (fb_owner) pending_frame = 1;
+        /* Recheck bus idle on the next turn before attempting PIO. */
+        tasks[TASK_LCD].next = uptime_ms;
+        return;
+    }
+    /* Retire the last transfer before changing buffer ownership or bus mode. */
+    if (active_mode != requested_mode) {
+        restore_base();
+        previous_valid = 0;
+        active_mode = requested_mode;
+        lcd.state = active_mode >= DISP_LCDC ? LCD_IDLE : LCD_PIO;
+        lcd.prime = LCD_PRIME_COMMAND;
+        dirty = 1;
+        if (fb_owner && !paused) pending_frame = 1;
+        tasks[TASK_LCD].next = uptime_ms;
+        if (lcd.state == LCD_IDLE) {
+            scanout_poll(&lcd, 1);
+            return;
+        }
     }
     /* A stopped graphics job keeps exclusive descriptors, but tty1 needs
      * the physical screen and keypad back to run fg. */
     static uint16_t *saved;
     static int saved_owner;
-    int paused = paused_owner(fb_owner);
     if (saved_owner && (!paused || saved_owner != fb_owner)) {
         if (saved && !pending_frame && saved_owner == fb_owner) {
             base_on_front = 0;
@@ -146,17 +182,17 @@ void refresh(void)
     if (paused && !saved_owner) {
         saved_owner = fb_owner;
         saved = malloc(FRAME_BYTES);
-        if (saved) memcpy(saved, base_on_front ? previous_frame : back, FRAME_BYTES);
-        pending_frame = 0;
+        if (saved) copy_base(saved);
+        fb_consume_pending();
         dirty = 1;
     }
-    int hud_changed = hud_tick(paused ? 0 : fb_owner);
+    int plane_changed = overlay_tick(app_overlay.pixels && paused_owner(overlay_owner));
+    display_stats_tick(paused ? 0 : fb_owner);
     if (fb_owner && !paused) {
-        if (pending_frame || hud_changed) {
-            restore_base();
-            frame = back;
-            present();
-            pending_frame = 0;
+        if (pending_frame || plane_changed) {
+            frame = !pending_frame && base_on_front ? previous_frame : back;
+            present(pending_frame);
+            fb_consume_pending();
         }
         return;
     }
@@ -164,8 +200,13 @@ void refresh(void)
     static int was_visible;
     int accepting = *live && tty_local_reading();
     int visible = (!*live || accepting) && !reading && (uptime_ms - edited_at) % 1000 < 500;
-    if (!dirty && !hud_changed && previous == online && was_visible == visible)
+    if (!dirty && previous == online && was_visible == visible) {
+        if (plane_changed) {
+            frame = base_on_front ? previous_frame : back;
+            present(0);
+        }
         return;
+    }
     was_visible = visible;
     previous = online;
     dirty = 0;
@@ -206,12 +247,12 @@ void refresh(void)
             snprintf(status, sizeof status, "^v %u/%u  RED: exit", view_offset + 1, view_rows);
         else strcpy(status, "Ctrl+C or red: exit");
         line_at(left, prompt, status, 0x4fc0);
-        present();
+        present(1);
         return;
     }
     if (reading) {
         line_at(left, prompt, "Scroll  ^ v   OK: back", 0x4fc0);
-        present();
+        present(1);
         return;
     }
     line_at(left, prompt, accepting ? ">" : "$", 0x4fc0);
@@ -222,7 +263,7 @@ void refresh(void)
         for (int y = prompt + 1; y < prompt + CELL_H - 1; ++y)
             frame[position(cursor_x, y)] = 0x4fc0;
     }
-    present();
+    present(1);
 }
 
 static void navigate(int key)

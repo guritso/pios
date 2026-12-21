@@ -46,6 +46,7 @@ static const char *const usage[APP_COUNT] = {
     [APP_light] = "light LEVEL\nSet display brightness.\n\n  light 45",
     [APP_logs] = "logs [OFFSET]\n  logs -b [INDEX]\nLast BT loss, newest first\n\n  logs 5",
     [APP_ls] = "ls [DIR [OFFSET]]\n  ls --all [DIR]\nList directory entries.\n\n  ls /bin 10",
+    [APP_display] = "display [MODE|stats]\nShow or select scanout.\n  pio       changed rows\n  pio-full  full frame\n  lcdc      full frame\n  dirty     LCDC region\n  osd       region + OSD",
     [APP_lsblk] = "lsblk\nList storage devices.",
     [APP_mkdir] = "mkdir DIR\nCreate a directory.\n\n  mkdir /tmp/work",
     [APP_mount] = "mount [PATH]\n  mount /tmp sd\n  mount -a\nList or mount volumes.\n  -a, --all  use fstab",
