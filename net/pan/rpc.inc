@@ -8,7 +8,7 @@ _Static_assert(sizeof(struct rpc_slot) == 192, "RPC layout");
 static struct rpc_slot *const slot_icmp = (void *)0x30100520u;
 static unsigned submitted, completed, errors_icmp, expired, peak_ms, total_ms, cancelled;
 enum { UDP_PENDING = 4, STACK_PENDING = 5, CONTROL_PENDING = 6, RETIRING = 7 };
-static unsigned sent_at, pending_mode;
+static unsigned sent_at, pending_mode, delayed_replies;
 
 static int guards_ok(void)
 {
@@ -50,12 +50,13 @@ int echo_poll(unsigned now, unsigned *header)
 {
     unsigned age = now - sent_at, mode = pending_mode;
     if (!mode) return -1;
-    if (age >= 100) {
-        expired++;
-    } else if (!guards_ok()) {
+    /* Disk I/O can delay this poll by hundreds of ms. The slot belongs
+     * to this request until a matching publication or a hard fence. */
+    if (!guards_ok()) {
         errors_icmp++;
     } else if (slot_icmp->reply != submitted) {
-        return 0;
+        if (age < (mode == STACK_PENDING ? 500u : 100u)) return 0;
+        expired++;
     } else {
         unsigned result = slot_icmp->result;
         if (mode == STACK_PENDING ? (result < 2048 && (result&255)<=144 &&
@@ -63,6 +64,7 @@ int echo_poll(unsigned now, unsigned *header)
             mode == UDP_PENDING ? (result == 0 || result == 2) :
             (!slot_icmp->tail[0] && (result & 65535) == 8)) {
             *header = result;
+            if (age >= 100) delayed_replies++;
             completed++;
             total_ms += age;
             if (age > peak_ms) peak_ms = age;
@@ -380,11 +382,39 @@ int cm4_input(const uint8_t *p,unsigned n)
     return !arp;
 }
 
+/* Keep ARM TCP PCBs alive on the same BNEP channel while the ARM DHCP
+ * client verifies a recent, still-valid CM4 lease. A NAK clears the
+ * address in lwIP, and a changed ACK follows normal netif semantics. */
+enum { HANDOFF_MS = 15000 };
+static unsigned handoff, lease_safe, lease_sample;
+
+static void arm_dhcp(struct netif *nic)
+{
+    handoff = bound && lease_safe && sys_now() - lease_sample < HANDOFF_MS;
+    bound = lease_safe = 0;
+    if (!handoff)
+        netif_set_addr(nic, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
+    status(dhcp_start(nic) == ERR_OK ? "ARM DHCP" : "DHCP failed");
+}
+
+int pan_lease_up(struct netif *nic)
+{
+    if (bound || dhcp_supplied_address(nic)) {
+        handoff = 0;
+        return 1;
+    }
+    if (!handoff) return 0;
+    if (!ip4_addr_isany_val(*netif_ip4_addr(nic)) && sys_now() - lease_sample < HANDOFF_MS)
+        return 1;
+    handoff = 0;
+    netif_set_addr(nic, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
+    return 0;
+}
+
 static void stack_stop(void)
 {
     if (pending_mode==STACK_PENDING) echo_cancel();
     stack_fenced=1;
-    bound=0;
     if (dns_done) { dns_found_callback cb=dns_done; dns_done=NULL; cb(dns_name,NULL,dns_arg); }
 }
 
@@ -397,9 +427,11 @@ static void stack_finish(struct netif *nic,unsigned result)
             !ip_addr_cmp(&mask,netif_ip4_netmask(nic)) || !ip_addr_cmp(&gw,netif_ip4_gw(nic)))
             netif_set_addr(nic,&a,&mask,&gw);
         if (dns.addr) dns_setserver(0,&dns);
+        lease_safe=slot_icmp->size==1;
+        lease_sample=sent_at;
         bound=1;
     } else if (bound) {
-        bound=0;
+        bound=lease_safe=0;
         netif_set_addr(nic,IP4_ADDR_ANY4,IP4_ADDR_ANY4,IP4_ADDR_ANY4);
     }
     stack_more=result&256;

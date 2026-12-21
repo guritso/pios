@@ -172,6 +172,11 @@ unsigned stack_step(volatile struct lane *m)
     m->now=netif_ip4_netmask(&nic)->addr;
     m->pad[0]=dns_getserver(0)->addr;
     m->pad[1]=dhcp_supplied_address(&nic);
+    /* Return handoff eligibility in the consumed request length. Reserve
+     * two coarse ticks for timer phase and lease rounding. */
+    const struct dhcp *d=netif_dhcp_data(&nic);
+    m->size=m->pad[1] && d && (d->offered_t0_lease==0xffffffffu ||
+                             d->t0_timeout > (unsigned)d->lease_used + 2);
     unsigned result=0;
     if (kind==4) result=1024|144;
     else if (queued) {

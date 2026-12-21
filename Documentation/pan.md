@@ -37,6 +37,29 @@ and their upstream license files live under `build-pan-src/` after `make arm`.
    Wi-Fi network needs routing and forwarding to the Bluetooth subnet.
    A Linux computer acting as the NAP can connect from its PAN interface.
 
+### Slow SD operations and CM4 takeover
+
+On 57c76ed a 215 ms disk operation preceded `ARM DHCP`, five TCP
+aborts and lease reacquisition 6.7 s later. There was no HCI disconnect;
+`bt cm4` still reported link 1, fallback 1 and timeout 1. The old code
+rejected a reply before reading its ID at age 100 ms. The incident log
+did not capture the ID, so it cannot establish when the CM4 replied.
+
+ARM9 now checks the guards, publication ID and result before accepting a
+reply, regardless of poll delay. Only an unpublished stack request times
+out at 500 ms. A timed-out slot is fenced, not recycled. `bt cm4` counts
+accepted replies observed after at least 100 ms as `delayed`; `peak_ms`
+is the largest observed poll age for successful stack, UDP and ICMP RPCs.
+These include ARM9 scheduling delay, not just CM4 execution time.
+
+On a stack fault the ARM DHCP client can keep the mirrored address for
+up to 15 seconds from the last eligible CM4 sample, on the same channel.
+The CM4 returns eligibility in the consumed size word of opcode 0x25:
+an infinite lease or more than two coarse timer ticks remaining. A NAK,
+a replacement address, grace expiry or channel closure can still end TCP
+sessions. Only ARM9 TCP sessions can survive takeover; CM4 sockets do not
+migrate. DNS and DHCP then use ARM9 until a fresh CM4 setup is possible.
+
 ## Select a gateway from tty1
 
 Run `bt disconnect` to stop an existing connection or automatic retry.

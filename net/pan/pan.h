@@ -2,6 +2,8 @@
 #include <stdint.h>
 void pan_seed(const uint8_t *);
 int pan_start(const uint8_t *);
+struct netif;
+int pan_lease_up(struct netif *nic);
 void pan_poll(void);
 int pan_mail_irq(void);
 void pan_rx_capture(void);

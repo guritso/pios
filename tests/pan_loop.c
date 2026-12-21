@@ -64,7 +64,7 @@ ENTRY int loop_io(uint8_t *buf, unsigned n)
             pbuf_free(p);
     }
     sys_check_timeouts();
-    online = dhcp_supplied_address(&nic);
+    online = pan_lease_up(&nic);
     ip_requests(online);
     pan_repo_tick(online);
     if (!count)

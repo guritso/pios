@@ -57,7 +57,9 @@ static void control_tick(void)
     if (q->cid!=ctrl_cid || q->generation!=link_generation) return;
     if (expired || errors_icmp || submitted==~0u || !guards_ok()) {
         ctrl_errors++;
-        stack_fenced=1;
+        /* stack_tick owns live DHCP handoff on a lane fault. */
+        if (!connected) stack_fenced=1;
+        if (!expired && !errors_icmp) errors_icmp++;
         ctrl_depth=0;
         pending_mode=0;
         return;

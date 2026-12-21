@@ -423,8 +423,8 @@ int pan_control(unsigned op, unsigned index, char *out)
         radio_report(out);
         return 0;
     case BT_OP_CM4:
-        snprintf(out,MSG,"CM4 link=%u control=%u errors=%u\nlease=%u fallback=%u rx=%u tx=%u\nloss=%u timeout=%u",
-                 link_generation,ctrl_count,ctrl_errors,bound,stack_fenced,frame_rx,frame_tx,stack_drop,expired);
+        snprintf(out,MSG,"CM4 link=%u control=%u errors=%u\nlease=%u fallback=%u rx=%u tx=%u\nloss=%u timeout=%u\ndelayed=%u peak_ms=%u",
+                 link_generation,ctrl_count,ctrl_errors,bound,stack_fenced,frame_rx,frame_tx,stack_drop,expired,delayed_replies,peak_ms);
         return 0;
     case BT_OP_REGS:
         if (!armed) return -ENETDOWN_;
@@ -848,6 +848,7 @@ static void event(uint8_t type, uint16_t cid, uint8_t *p, uint16_t len)
             auth_failed = 0;
             backoff_ms = 10000;
             save_bond();
+            handoff=lease_safe=0;
             launched=sys_now();
             if (!ctrl_cid) stack_fenced=1;
             if (platform==VITA_BOARD && !stack_fenced) status("CM4 DHCP");
@@ -869,6 +870,7 @@ static void event(uint8_t type, uint16_t cid, uint8_t *p, uint16_t len)
     }
     case BNEP_EVENT_CHANNEL_CLOSED:
         tx_reset(0);
+        handoff=lease_safe=0;
         cm4_closed(ctrl_cid);
         dhcp_stop(nic);
         netif_set_addr(nic, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
@@ -1009,6 +1011,13 @@ static void check_tx_progress(void)
     mail_snapshot();
 }
 
+__attribute__((noinline)) static void pan_stack_poll(void)
+{
+    struct netif *nic = netif_default;
+    stack_tick(nic);
+    if (stack_fenced) arm_dhcp(nic);
+}
+
 void pan_poll(void)
 {
     mailbox();
@@ -1031,15 +1040,9 @@ void pan_poll(void)
             failed("BT connect", rc, 0);
         }
     }
-    if (platform==VITA_BOARD && connected && !stack_fenced) {
-        struct netif *nic=bnep_lwip_get_interface();
-        stack_tick(nic);
-        if (stack_fenced) {
-            netif_set_addr(nic,IP4_ADDR_ANY4,IP4_ADDR_ANY4,IP4_ADDR_ANY4);
-            status(dhcp_start(nic)==ERR_OK ? "ARM DHCP" : "DHCP failed");
-        }
-    }
-    int up = connected && (bound || dhcp_supplied_address(bnep_lwip_get_interface()));
+    if (platform==VITA_BOARD && connected && !stack_fenced)
+        pan_stack_poll();
+    int up = connected && pan_lease_up(bnep_lwip_get_interface());
     if (up != online)
         status(up ? "lease acquired" : "no lease");
     if (up && !online) {

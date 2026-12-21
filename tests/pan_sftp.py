@@ -53,10 +53,44 @@ def run(folder):
     def used_ram():
         assert vita.call("ram_usage_bytes",scratch,scratch+4)
         return int.from_bytes(vita.cpu.mem_read(scratch,4),"little")
+    injected = None
+    def delayed_cm4():
+        # Model a completed CM4 timer RPC left unread across a slow SD
+        # operation, then withhold the very next completion. Keep the real
+        # ARM lwIP, DHCP server, SSH PTY and SFTP transfer running.
+        lane = 0x30100520
+        vita.cpu.mem_map(0x30100000,4096)
+        def read(addr):
+            return int.from_bytes(vita.cpu.mem_read(addr,4),"little")
+        nic = read(vita.addr["netif_default"])
+        ip, mask, gw = struct.unpack("<III",vita.cpu.mem_read(nic,12))
+        assert ip and mask and gw
+        stamp = read(vita.addr["uptime_ms"])
+        for addr,value in ((lane-4,0x89abcdef),(lane+192,0x76543210),
+                           (lane+4,0x31435052),(lane+8,gw),(lane+12,ip),
+                           (lane+20,mask),(lane+28,1),(lane+36,1),
+                           (lane,1),(lane+96,1)):
+            vita.put(addr,value)
+        vita.cpu.mem_write(vita.addr["started"],b"\x01")
+        for name,value in (("submitted",1),("pending_mode",5),
+                           ("sent_at",(stamp-215)&0xffffffff),
+                           ("stack_timer",(stamp-215)&0xffffffff)):
+            vita.put(vita.addr[name],value)
+        vita.call("pan_stack_poll")
+        assert read(vita.addr["delayed_replies"])==1 and vita.cpu.mem_read(vita.addr["bound"],1)[0]
+        assert read(lane)==2 and read(lane+96)==1 and not read(vita.addr["expired"])
+        vita.put(vita.addr["sent_at"],(stamp-500)&0xffffffff)
+        vita.call("pan_stack_poll")
+        assert read(vita.addr["expired"])==1 and read(vita.addr["handoff"])
+        assert read(nic)==ip and vita.call("pan_lease_up",nic)
+        assert read(vita.addr["handoff"]), "DHCP must actually be renegotiating"
+        return nic,ip
     def step():
-        nonlocal now, peak
+        nonlocal now, peak, injected
         now += 8
         ssh.step(vita,now)
+        if sample and not injected and vita.call("fd_volume_busy",1):
+            injected = delayed_cm4()
         if sample and now % 32 == 0:
             peak=max(peak,used_ram())
         time.sleep(.0006)
@@ -100,6 +134,11 @@ def run(folder):
         sample=True
         listing=batch("pwd\nls /sd\nls /sd/pictures\nget /sd/pictures/screenshot/frame.png frame.png\nquit\n")
         sample=False
+        assert injected and terminal.poll() is None
+        pump(lambda: vita.cpu.mem_read(vita.addr["handoff"],4)==bytes(4), "ARM DHCP handoff")
+        assert vita.call("pan_lease_up",injected[0]) and vita.cpu.mem_read(vita.addr["online"],1)[0]
+        assert int.from_bytes(vita.cpu.mem_read(injected[0],4),"little")==injected[1]
+        print("215 ms delayed CM4 reply, missing next reply and live ARM DHCP handoff OK",flush=True)
         assert "Remote working directory: /sd" in listing,listing
         assert all(f"item{i:02}.txt" in listing for i in range(19)),listing
         assert "This is a directory" in listing,listing
