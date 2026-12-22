@@ -1,15 +1,13 @@
-#define CLI_VERSION "1.0.0"
+#define CLI_VERSION "1.2.0"
 #include "cli.h"
 #include "graphics.h"
 #include "pios/bin.h"
 #include "pios/input.h"
 #include "pios/keys.h"
-#include "sdk/graphics.h"
+#include "render.h"
 #include "sdk/layout.h"
 
 PIOS_PACKAGE_VERSION(CLI_VERSION);
-
-int draw(const struct screen_v2 *s);
 
 static uint16_t pixels[FB_HEIGHT][FB_WIDTH];
 static const uint8_t font[] = {
@@ -80,12 +78,52 @@ static const char *draw_key(struct keys *keys)
     return key == '2' ? "Tecla 50" : key == '3' ? "Tecla 51" : "";
 }
 
+static void poll_keys(int fd, struct keys *keys, struct input_poll *poll)
+{
+    for (unsigned n = 0; n < 32; ++n) {
+        int rc = sys_ioctl(fd, INPUTIO_POLL, poll);
+        if (rc < 0) { put_err(rc); sys_exit(1); }
+        if (!rc) return;
+        handle_key(keys, &poll->event);
+    }
+}
+
+struct lcd_rate {
+    uint32_t sampled_at, frames;
+    int fps, sampled;
+};
+
+static void sample_lcd(struct lcd_rate *rate, uint32_t now)
+{
+    /* The kernel publishes a completed-scene rate once per second. Query
+     * its last sample only a few times per second, and only to draw. */
+    enum { SAMPLE_INTERVAL_MS = 250 };
+    if (rate->fps == TORUS_DRAW_RATE ||
+        (rate->sampled && now - rate->sampled_at < SAMPLE_INTERVAL_MS))
+        return;
+    rate->sampled = 1;
+    rate->sampled_at = now;
+    struct display_status status;
+    int rc = svc3(SYS_DISPLAY_STATS, DISPLAY_STATS_STATUS, (uintptr_t)&status, sizeof status);
+    if (rc < 0 || status.version != DISPLAY_STATUS_VERSION) {
+        rate->fps = TORUS_DRAW_RATE;
+        return;
+    }
+    if (!(status.flags & DISPLAY_GRAPHICS) || status.frames < rate->frames)
+        rate->fps = TORUS_LCD_WARMUP;
+    if ((status.flags & DISPLAY_GRAPHICS) && (status.fps || rate->fps >= 0))
+        rate->fps = status.fps > 999 ? 999 : (int)status.fps;
+    rate->frames = status.frames;
+}
+
 __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
 {
     env_init(envp);
     if (argc == 2 && cli_info("torus", argv[1],
-                              "torus\n2 mesh, 3 pace, right softkey exits.", 1)) sys_exit(0);
-    if (argc != 1) { err_text("usage: torus"); sys_exit(2); }
+                              "torus [--draw-fps]\n2 mesh, 3 pace, right softkey exits.", 1)) sys_exit(0);
+    int draw_rate = argc == 2 && str_eq(argv[1], "--draw-fps");
+    if (argc != 1 && !draw_rate) { err_text("usage: torus [--draw-fps]"); sys_exit(2); }
+    struct lcd_rate rate = {.fps = draw_rate ? TORUS_DRAW_RATE : TORUS_LCD_WARMUP};
     int fb = display_open("torus");
     if (fb < 0) sys_exit(1);
     int fd = sys_open("/dev/input0", O_RDONLY);
@@ -93,42 +131,56 @@ __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
 
     struct input_poll poll;
     struct keys keys = {0};
-    int rc = sys_ioctl(fd, INPUTIO_POLL, &poll);
-    if (rc < 0 || sys_ioctl(fb, FBIO_IMMEDIATE, (void *)1)) {
+    if (sys_ioctl(fb, FBIO_IMMEDIATE, (void *)1)) {
         err_text("torus: current PiOS realtime display ABI required");
         sys_exit(1);
     }
 
+    poll_keys(fd, &keys, &poll);
     uint32_t last = poll.now_ms;
-    enum { LEGACY_INTERVAL_MS = 80, LEGACY_IDLE_MS = 10 };
-    int pace = VUI2_ANIMATE_FAST;
+    enum { LEGACY_INTERVAL_MS = 80, LEGACY_IDLE_MS = 10, SLOT_TIMEOUT_MS = 150 };
+    int pace = VUI2_ANIMATE_FAST, wait_slot = 1;
     for (;;) {
-        for (unsigned n = 0; rc > 0 && n < 32; ++n) {
-            handle_key(&keys, &poll.event);
-            rc = sys_ioctl(fd, INPUTIO_POLL, &poll);
+        uint32_t elapsed = poll.now_ms - last;
+        if (pace != VUI2_ANIMATE_FAST && elapsed < LEGACY_INTERVAL_MS) {
+            unsigned remaining = LEGACY_INTERVAL_MS - elapsed;
+            svc3(SYS_SLEEP_MS, remaining < LEGACY_IDLE_MS ? remaining : LEGACY_IDLE_MS, 0, 0);
+            poll_keys(fd, &keys, &poll);
+            continue;
         }
-        if (rc < 0) { put_err(rc); sys_exit(1); }
 
-        uint32_t now = poll.now_ms;
-        if (pace == VUI2_ANIMATE_FAST || now - last >= LEGACY_INTERVAL_MS) {
-            struct screen_v2 surface = {
-                .text = {.line = line, .key = draw_key(&keys), .width = FB_WIDTH},
-                .pixel = pixel, .height = FB_HEIGHT, .frame_ms = now,
-            };
-            clear();
-            pace = draw(&surface);
-            if (pace < 0 || sys_write(fb, pixels, sizeof pixels) != FB_BYTES) {
-                err_text("torus: frame submission failed");
+        int ready = FB_READY_WRITE;
+        if (wait_slot) {
+            ready = svc3(SYS_IOCTL, fb, FBIO_WAIT_WRITABLE, FB_WAIT_INPUT | SLOT_TIMEOUT_MS);
+            if (ready == -ENOTTY_ || ready == -ENOSYS_) {
+                wait_slot = 0;
+                ready = FB_READY_WRITE;
+            } else if (ready == -ETIMEDOUT_ || ready == -EINTR_) {
+                ready = 0;
+            } else if (ready < 0) {
+                put_err(ready);
                 sys_exit(1);
             }
-            last = now;
-            /* Like the old VUIF host: service input/display after each draw,
-             * with no timer-based delay in the fast mode. */
-            svc3(SYS_YIELD, 0, 0, 0);
-        } else {
-            unsigned remaining = LEGACY_INTERVAL_MS - (now - last);
-            svc3(SYS_SLEEP_MS, remaining < LEGACY_IDLE_MS ? remaining : LEGACY_IDLE_MS, 0, 0);
         }
-        if (!rc) rc = sys_ioctl(fd, INPUTIO_POLL, &poll);
+        /* Use current input/time after sleeping. A key can wake us without
+         * granting a slot, so exiting never needs to wait for the panel. */
+        poll_keys(fd, &keys, &poll);
+        if (!(ready & FB_READY_WRITE)) continue;
+
+        uint32_t now = poll.now_ms;
+        sample_lcd(&rate, now);
+        struct screen_v2 surface = {
+            .text = {.line = line, .key = draw_key(&keys), .width = FB_WIDTH},
+            .pixel = pixel, .height = FB_HEIGHT, .frame_ms = now,
+        };
+        clear();
+        pace = draw(&surface, rate.fps);
+        if (pace < 0 || sys_write(fb, pixels, sizeof pixels) != FB_BYTES) {
+            err_text("torus: frame submission failed");
+            sys_exit(1);
+        }
+        last = now;
+        /* Let the board loop submit the frame and service input and PAN. */
+        svc3(SYS_YIELD, 0, 0, 0);
     }
 }

@@ -1,4 +1,4 @@
-#include "sdk/graphics.h"
+#include "render.h"
 #include "sdk/input.h"
 #include "sdk/layout.h"
 
@@ -311,7 +311,7 @@ static char *number(char *out, unsigned n)
     return out;
 }
 
-static void hud(const struct screen_v2 *s, unsigned tris, unsigned drawn, int stopped)
+static void hud(const struct screen_v2 *s, unsigned tris, unsigned drawn, int stopped, int lcd_fps)
 {
     char title[16] = "TORO ";
     char *p = number(title+5,tris);
@@ -322,13 +322,20 @@ static void hud(const struct screen_v2 *s, unsigned tris, unsigned drawn, int st
     *p = 0;
     s->text.line(2,title,0x47fa);
 
-    unsigned rate = callbacks(s->frame_ms);
-    char footer[16] = "FPS ";
-    p = footer+4;
-    if (!rate) {
+    int draws = lcd_fps == TORUS_DRAW_RATE;
+    unsigned rate = draws ? callbacks(s->frame_ms) : (unsigned)lcd_fps;
+#ifdef TORUS_PACKAGE
+    const char *label = draws ? "DRAW " : "LCD ";
+#else
+    const char *label = "FPS ";
+#endif
+    char footer[16];
+    p = footer;
+    while (*label) *p++ = *label++;
+    if ((draws && !rate) || lcd_fps == TORUS_LCD_WARMUP) {
         *p++ = '-';
         *p++ = '-';
-    } else if (rate > FPS_CAPACITY) {
+    } else if (draws && rate > FPS_CAPACITY) {
         *p++ = '>';
         p = number(p,FPS_CAPACITY);
     } else {
@@ -347,8 +354,15 @@ static void hud(const struct screen_v2 *s, unsigned tris, unsigned drawn, int st
 }
 
 __attribute__((section(".entry")))
+#ifdef TORUS_PACKAGE
+int draw(const struct screen_v2 *s, int lcd_fps)
+#else
 int draw(const struct screen_v2 *s)
+#endif
 {
+#ifndef TORUS_PACKAGE
+    int lcd_fps = TORUS_DRAW_RATE;
+#endif
     unsigned w = s->text.width, h = s->height;
     if (!s->pixel || !((w == WIDTH && h == HEIGHT) || (w == HEIGHT && h == WIDTH)))
         return -1;
@@ -405,7 +419,7 @@ int draw(const struct screen_v2 *s)
             if (before != limit.paint) ++drawn;
             if (stopped) break;
         }
-    hud(s,attempted,drawn,stopped);
+    hud(s,attempted,drawn,stopped,lcd_fps);
 #ifdef TORUS_FAST_BUILD
     return scratch.throttled ? VUI2_ANIMATE : VUI2_ANIMATE_FAST;
 #else
