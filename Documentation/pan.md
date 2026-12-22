@@ -1,13 +1,21 @@
 # Bluetooth tethering and SSH on the VITA
 
-On the physical VITA the default PAN image uses the Cortex-M4 for
-PANU control decisions, DHCP, DNS and selected TCP/UDP sockets. The
-ARM9 runs BTstack's channel and radio interface, its own lwIP instance,
-and wolfSSH with wolfCrypt. See [CM4 recovery and physical tests](../lab/cm4-atlas/net-live/README.md).
+On the physical VITA the default PAN image runs the Bluetooth controller
+and PiOS networking code together on the Cortex-M4. The ARM9 still
+owns BTstack's HCI and L2CAP path, its own TCP/IP stack, and SSH/SFTP.
+
+| Function | Processor |
+| --- | --- |
+| Bluetooth controller and PANU control decisions | Cortex-M4 |
+| PAN DHCP, DNS and selected TCP/UDP sockets | Cortex-M4, with ARM9 fallback for DHCP and DNS |
+| BTstack host, SSH/SFTP and ordinary ARM TCP traffic | ARM9 |
+
+See [CM4 integration and physical tests](../lab/cm4-atlas/net-live/README.md).
 Use `bt cm4` to inspect the link generation, lease, fallback and errors.
 `bt resolve HOST` uses a process-owned CM4 resolver. `bt tcp 8080`
 requests the test HTTP header from the gateway; `bt udp 53` sends a
 DNS question. The virtual NIC uses ARM9 networking.
+
 SSH sessions and outbound network traffic share the same Bluetooth
 link to a Network Access Point (NAP). No PiOS broker runs on the gateway.
 Use this build locally for personal development. The pinned dependencies
@@ -37,29 +45,6 @@ and their upstream license files live under `build-pan-src/` after `make arm`.
    Wi-Fi network needs routing and forwarding to the Bluetooth subnet.
    A Linux computer acting as the NAP can connect from its PAN interface.
 
-### Slow SD operations and CM4 takeover
-
-On 57c76ed a 215 ms disk operation preceded `ARM DHCP`, five TCP
-aborts and lease reacquisition 6.7 s later. There was no HCI disconnect;
-`bt cm4` still reported link 1, fallback 1 and timeout 1. The old code
-rejected a reply before reading its ID at age 100 ms. The incident log
-did not capture the ID, so it cannot establish when the CM4 replied.
-
-ARM9 now checks the guards, publication ID and result before accepting a
-reply, regardless of poll delay. Only an unpublished stack request times
-out at 500 ms. A timed-out slot is fenced, not recycled. `bt cm4` counts
-accepted replies observed after at least 100 ms as `delayed`; `peak_ms`
-is the largest observed poll age for successful stack, UDP and ICMP RPCs.
-These include ARM9 scheduling delay, not just CM4 execution time.
-
-On a stack fault the ARM DHCP client can keep the mirrored address for
-up to 15 seconds from the last eligible CM4 sample, on the same channel.
-The CM4 returns eligibility in the consumed size word of opcode 0x25:
-an infinite lease or more than two coarse timer ticks remaining. A NAK,
-a replacement address, grace expiry or channel closure can still end TCP
-sessions. Only ARM9 TCP sessions can survive takeover; CM4 sockets do not
-migrate. DNS and DHCP then use ARM9 until a fresh CM4 setup is possible.
-
 ## Select a gateway from tty1
 
 Run `bt disconnect` to stop an existing connection or automatic retry.
@@ -76,10 +61,43 @@ without tethering. Names and RSSI depend on the discovery response.
 Numbers apply only to the latest scan. For entry 1, run `bt pair 1`,
 wait for `BT ready: bt connect`, then run `bt connect`. Alternatively
 `bt connect 1` requests PAN directly and lets the link negotiate pairing.
-Use `bt paired` to list saved devices. The target is in /etc/nap.mac
-and the bonds are in /etc/bluetooth on microSD. While disconnected,
-use `bt connect P1` or `bt forget P1` for the corresponding saved entry.
-Scan numbers and saved-device numbers are separate.
+
+### Saved Bluetooth devices
+
+Use `bt paired` to list persisted peers by Bluetooth address. The star
+marks the selected peer, including when disconnected. The P numbers
+are local to this boot. Check the address after reboot. Scan numbers
+are independent and change with each inquiry.
+
+| Command on tty1 | Effect |
+| --- | --- |
+| `bt pair 1` | Pair scan result 1 without starting PAN |
+| `bt connect 1` | Connect to scan result 1, pairing if needed |
+| `bt connect P2` | Connect to saved peer P2 without scanning |
+| `bt disconnect` | Pause automatic reconnection, retaining all bonds |
+| `bt connect` | Resume the current target |
+| `bt forget P2` | Remove only P2 locally |
+| `bt forget` | Remove the selected peer locally |
+
+Disconnect before switching or forgetting. Device management runs on
+tty1. SSH can list saved peers. If a peer has lost its key, forget only
+that device on both ends and pair it again. A 0x05 status alone does
+not identify which side rejected authentication.
+
+The ARM PAN manager indexes addresses in RAM. The microSD directory
+`/etc/bluetooth` contains one binary file per address (12 lowercase hex
+digits followed by `.key`). Each record is 6 address bytes in display
+order, one link key type and 16 secret bytes. These are plaintext FAT
+files. Do not publish them. Only the selected device's key is needed
+in the BTstack cache. One PAN connection is supported at a time.
+
+A valid legacy `/etc/nap.key` is moved on startup if the destination
+does not exist. Previously overwritten bonds cannot be recovered.
+`/etc/nap.mac` remembers the most recent peer to open a PAN channel.
+Pairing alone does not change the boot target. Replacement writes use
+a read-back check and a backup rename. Startup can recover a missing
+destination from its backup. This cannot guarantee power-loss atomicity
+on FAT. SSH credentials are independent.
 
 ## Manage services
 
@@ -178,6 +196,33 @@ URLs, DNS and ping. HTTPS, general user sockets and port forwarding
 are unsupported.
 Login verification and key exchange run on the CPU and can delay other tasks.
 Avoid exposing this development server to the public internet.
+
+### Slow SD operations and CM4 takeover
+
+On 57c76ed a 215 ms disk operation preceded `ARM DHCP`, five TCP
+aborts and lease reacquisition 6.7 s later. There was no HCI disconnect;
+`bt cm4` still reported link 1, fallback 1 and timeout 1. The old code
+rejected a reply before reading its ID at age 100 ms. The incident log
+did not capture the ID, so it cannot establish when the CM4 replied.
+
+ARM9 now checks the guards, publication ID and result before accepting a
+reply, regardless of poll delay. Only an unpublished stack request times
+out at 500 ms. A timed-out slot is fenced, not recycled. `bt cm4` counts
+accepted replies observed after at least 100 ms as `delayed`; `peak_ms`
+is the largest observed poll age for successful stack, UDP and ICMP RPCs.
+These include ARM9 scheduling delay, not just CM4 execution time.
+
+On a stack fault the ARM DHCP client can keep the mirrored address for
+up to 15 seconds from the last eligible CM4 sample, on the same channel.
+The CM4 returns eligibility in the consumed size word of opcode 0x25:
+an infinite lease or more than two coarse timer ticks remaining. A NAK,
+a replacement address, grace expiry or channel closure can still end TCP
+sessions. Only ARM9 TCP sessions can survive takeover; CM4 sockets do not
+migrate. DNS and DHCP then use ARM9 until a fresh CM4 setup is possible.
+
+An HCI `0x08` takes down the Bluetooth link itself. The DHCP takeover
+fix does not prevent that failure and cannot preserve SSH across a lost
+link. See the [physical regression](../lab/cm4-atlas/net-live/README.md#delayed-mailbox-polling-during-sftp).
 
 ### Remote commands
 
@@ -423,3 +468,46 @@ The `merge` counter tracks replacement of queued cumulative TCP ACKs.
 The bulk queue retains an earlier ACK and can replace its tail when
 the ACK advances again on the same flow with an unchanged window.
 This optimization excludes TCP options and duplicate ACKs.
+
+### SC6531E mailbox interrupts
+
+The stock host descriptor at 0x042b380c associates IRQ29 with receive
+and IRQ30 with transmit completion. The handlers acknowledge doorbell
+bits 14 and 15. During IRQ-masked kernel work the same pending lines
+are serviced at I/O checkpoints. Only the network task calls BTstack.
+An RX slot held for queue space is released via bit 12 after copying.
+
+Only IRQ30 retires the current H4 transmission. HCI Number Of Completed
+Packets updates controller credits independently. `bt stats` counts
+IRQ30 observations and completions observed after at least 15 ms
+(`late`). The old `timer` fallback is gone. TX counts BNEP frames, which
+can require multiple H4 transfers. Compare counters within the same layer.
+
+A two-second outstanding submission triggers a diagnostic. A nonempty
+BNEP queue with no dequeue triggers snapshots at two and thirty seconds.
+They do not force a disconnect. Inspect `dmesg --all` for mailbox sizes,
+IRQ counts, uptime timestamps in milliseconds, ACL credits and analog
+register settings. BTPA and LED readbacks show configuration only.
+For a page timeout (0x04), the 20-second retry interval includes time
+spent paging. Authentication failures retain their previous delay.
+
+### Read-only radio and register diagnostics
+
+The ARM PAN driver schedules four read-only HCI commands after BNEP
+opens. Run `bt radio` to see the latest complete sample and request 36
+samples, spaced five seconds after the previous set finishes. A new
+request renews that measurement window. Check sample age and
+`dmesg --all` for radio and supervision events. Failed reads show
+controller status or timeout. The diagnostic never writes a timeout
+or resets a failure counter. Reads consume HCI command bandwidth.
+Keep the sampling policy the same in all trials.
+
+- `slots` is the local BR/EDR supervision value in units of 0.625 ms.
+- `rssi` is the signed BR/EDR relative reading, not absolute dBm.
+- `quality` is a controller-defined link quality byte.
+- `failed` is the controller's failed contact counter. Compare only
+  within one link. A controller may reject this optional command.
+
+See [Bluetooth Core Vol 4 Part E](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-61/out/en/host-controller-interface/host-controller-interface-functional-specification.html).
+See [PAN validation notes](pan-validation.md) for the dated physical
+results, prior build IDs and limits of the measurements.
