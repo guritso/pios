@@ -14,7 +14,7 @@ int main(int argc,char **argv)
         while(!race.finished&&steps++<4500){
             advance();
             if((steps&63)==1){
-                paint();assert(!io_error);
+                paint(race.pos,race.lane16/16,race.bank);assert(!io_error);
                 for(unsigned y=0;y<FB_HEIGHT;y+=3)for(unsigned x=0;x<FB_WIDTH;x+=3)
                     viewhash[c]=viewhash[c]*16777619u^fbmem[y][x];
             }

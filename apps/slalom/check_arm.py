@@ -39,7 +39,7 @@ def run(tmp):
     key,pub=ctypes.create_string_buffer(64),ctypes.create_string_buffer(32)
     c.crypto_eddsa_key_pair(key,pub,ctypes.create_string_buffer(bytes(range(32))))
     digest=hashlib.blake2b(ELF,digest_size=32).digest()
-    index=struct.pack("<8sII13s10sxI32s4x",b"PIOSIDX1",1,1,b"slalom",b"1.0.0",len(ELF),digest)
+    index=struct.pack("<8sII13s10sxI32s4x",b"PIOSIDX1",1,1,b"slalom",b"1.0.1",len(ELF),digest)
     sign=ctypes.create_string_buffer(64)
     c.crypto_eddsa_sign(sign,key,index,len(index))
     files={"/index.bin":index+sign.raw,"/pool/"+digest.hex()+".elf":ELF}
@@ -92,7 +92,7 @@ def run(tmp):
                     return wait(done)
                 wait(lambda:v.cpu.mem_read(v.addr["online"],1)[0],1800)
                 assert net(12)=="catalog synchronized"
-                r=net(8,"slalom");assert r=="installed /bin/slalom",r
+                r=net(8,"slalom");assert r in {"installed /bin/slalom", "installed /bin/slalom 1.0.1"},r
                 print(f"Signed PAN install: {r}; {len(ELF):,} bytes",flush=True)
                 def ticks(n,*keys):
                     nonlocal now
@@ -123,6 +123,12 @@ def run(tmp):
                 ticks(20,13,-13)
                 auto1=frm();ticks(32);auto2=frm()
                 assert auto1!=auto2 and auto1!=initial
+                if "immediate_frame" in v.addr and int.from_bytes(v.cpu.mem_read(v.addr["immediate_frame"],4),"little"):
+                    before=v.frames
+                    ticks(100)
+                    frames=v.frames-before
+                    assert frames>50,("presentation is still tied to the 25 Hz simulation",frames)
+                    print(f"ARM: {frames} presentations over two simulated seconds (25 Hz physics).",flush=True)
                 write_png(auto2,BUILD/"preview-verdant.png")
                 ticks(5,9,-9)
                 assert not owner(),v.lines

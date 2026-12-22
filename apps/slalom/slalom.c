@@ -5,14 +5,15 @@
 #include "pios/bin.h"
 #include "pios/input.h"
 #include "pios/keys.h"
-PIOS_PACKAGE_VERSION("1.0.0");
+#define SLALOM_VERSION "1.0.1"
+PIOS_PACKAGE_VERSION(SLALOM_VERSION);
 #else
 #include "test_abi.h"
 #endif
 #include "atlas.h"
 #include "render.h"
 
-enum { END=(ROWS-2)*16, COUNT=62 };
+enum { END=(ROWS-2)*16, COUNT=62, STEP_MS=40, MAX_CATCHUP_MS=4*STEP_MS };
 struct race {
     int pos, lane16, vx, speed, boost, flash, next, score, missed, countdown, finished, bank;
     unsigned ticks;
@@ -81,9 +82,9 @@ static void advance(void)
     race.bank=clampi(race.vx/3,-7,7);
     if(race.pos>=END){race.pos=END;race.finished=1;}
 }
-static void paint(void)
+static void paint(int pos,int lane,int lean)
 {
-    landscape(race.pos,race.lane16/16,race.bank,race.flash>5,race.boost,race.ticks);
+    landscape(pos,lane,lean,race.flash>5,race.boost,race.ticks);
     if(io_error)return;
     const uint16_t milk=RGB(242,248,232), mint=RGB(122,255,215),mute=RGB(157,177,203),
                    dark=RGB(21,27,49),warn=RGB(255,133,106);
@@ -93,7 +94,7 @@ static void paint(void)
     box(108,3,49,10,dark);textat(112,6,sc,mint);textat(132,6,clock,milk);
     if(pilot){box(3,15,22,9,dark);textat(6,17,"AUTO",mint);}
     box(5,122,150,2,RGB(35,39,58));
-    int progress=(int)((unsigned)race.pos*150u/(unsigned)END);
+    int progress=(int)((unsigned)pos*150u/(unsigned)END);
     if(progress)box(5,122,progress,2,mint);
     if(race.flash)box(73,121,14,2,warn);
     if(race.countdown){
@@ -113,12 +114,124 @@ static int direction(unsigned key)
     return 0;
 }
 static void fail(const char *s){err_text("slalom: ");err_text(s);sys_exit(1);}
+static void present(int fb,int pos,int lane,int lean)
+{
+    paint(pos,lane,lean);
+    if(io_error)fail("terrain read failed");
+    if(sys_write(fb,fbmem,sizeof fbmem)!=FB_BYTES)fail("frame write failed");
+}
+static int handle_event(const struct input_event *e,int *done_ticks)
+{
+    int d=direction(e->key);
+    if(e->type==INPUT_PRESS){
+        if(e->key==VITA_SOFT_RIGHT||e->key=='*')sys_exit(0);
+        if(e->key==VITA_SOFT_LEFT){pilot=!pilot;held=impulse=0;race.next=0;return 1;}
+        if(e->key==VITA_OK||e->key=='#'||e->key=='5'||e->key==0x135){
+            if(race.finished){if(!new_race((course+1)%COURSES))fail("next course read failed");*done_ticks=0;}
+            else if(race.countdown)race.countdown=0;
+            else if(!race.boost && race.speed>=9)race.boost=8;
+            return 1;
+        } else if(d && !pilot){
+            impulse=d;
+            if(e->key=='4'||e->key=='6'||e->key==0x134||e->key==0x136){held=d;held_key=e->key;}
+        }
+    } else if(e->type==INPUT_DROPPED){held=impulse=0;}
+    else if(e->type==INPUT_RELEASE && e->key==held_key){held=0;}
+    return 0;
+}
+struct view { int pos,lane16,lean; };
+static struct view race_view(void)
+{
+    return (struct view){race.pos,race.lane16,race.bank};
+}
+static int step_race(int *done_ticks,struct view *from)
+{
+    *from=race_view();
+    if(race.finished){
+        if(!pilot || ++*done_ticks<50)return 0;
+        if(!new_race((course+1)%COURSES))fail("next course read failed");
+        *done_ticks=0;
+        *from=race_view(); /* Do not interpolate between different courses. */
+        return 1;
+    }
+    advance();
+    if(race.finished)*from=race_view();
+    return 1;
+}
+static void legacy_loop(int fb,int input,struct input_poll *poll,int queued)
+{
+    struct input_event e;
+    unsigned last=0;
+    int have_time=0,done_ticks=0;
+    while(queued || sys_read(input,&e,sizeof e)==sizeof e){
+        if(queued){e=poll->event;queued=0;}
+        if(e.type!=INPUT_TICK){handle_event(&e,&done_ticks);continue;}
+        unsigned delta=have_time?e.ms-last:STEP_MS;
+        have_time=1;
+        if(delta>MAX_CATCHUP_MS)delta=MAX_CATCHUP_MS;
+        unsigned steps=delta/STEP_MS;
+        if(!steps)continue;
+        last=e.ms-delta%STEP_MS;
+        struct view from;
+        int dirty=0;
+        while(steps--)dirty|=step_race(&done_ticks,&from);
+        if(dirty)present(fb,race.pos,race.lane16/16,race.bank);
+    }
+}
+static int blend(int a,int b,unsigned elapsed)
+{
+    return a+(b-a)*(int)elapsed/STEP_MS;
+}
+static void live_loop(int fb,int input,struct input_poll poll,int rc)
+{
+    struct view from=race_view(), last_view={race.pos,race.lane16/16,race.bank};
+    unsigned last=poll.now_ms, elapsed=0;
+    int done_ticks=0;
+    for(;;){
+        int dirty=0;
+        for(unsigned n=0;rc>0 && n<32;n++){
+            if(handle_event(&poll.event,&done_ticks)){
+                if(race.countdown)from=race_view(); /* Manual course change. */
+                dirty=1;
+            }
+            rc=sys_ioctl(input,INPUTIO_POLL,&poll);
+            if(rc<0)fail("input poll failed");
+        }
+        unsigned delta=poll.now_ms-last;
+        last=poll.now_ms;
+        elapsed+=delta>MAX_CATCHUP_MS?MAX_CATCHUP_MS:delta;
+        while(elapsed>=STEP_MS){
+            dirty|=step_race(&done_ticks,&from);
+            elapsed-=STEP_MS;
+        }
+        struct view now={
+            blend(from.pos,race.pos,elapsed),
+            blend(from.lane16,race.lane16,elapsed)/16,
+            blend(from.lean,race.bank,elapsed)
+        };
+        if(dirty || now.pos!=last_view.pos || now.lane16!=last_view.lane16 || now.lean!=last_view.lean){
+            present(fb,now.pos,now.lane16,now.lean);
+            last_view=now;
+        }
+        /* LCD backpressure, not a target FPS, determines when to draw again.
+           Always yield so input, Bluetooth and other apps can run. */
+        if(!rc && (race.countdown || race.finished)){
+            /* A static countdown/finish screen does not need a busy loop. */
+            if(sys_read(input,&poll.event,sizeof poll.event)!=sizeof poll.event)fail("input closed");
+            rc=1;
+        } else {
+            svc3(SYS_YIELD,0,0,0);
+            if(!rc)rc=sys_ioctl(input,INPUTIO_POLL,&poll);
+        }
+        if(rc<0)fail("input poll failed");
+    }
+}
 __attribute__((noreturn)) void _start(int argc,char **argv,char **envp)
 {
     env_init(envp);
     int c=0;
     for(int i=1;i<argc;i++){
-        if(str_eq(argv[i],"--version")||str_eq(argv[i],"-V")){put("slalom 1.0.0");sys_exit(0);}
+        if(str_eq(argv[i],"--version")||str_eq(argv[i],"-V")){put("slalom " SLALOM_VERSION);sys_exit(0);}
         if(cli_info("slalom",argv[i],"slalom [--auto] [--course 1..6]\n4/6 steer, OK skips countdown/boosts, left softkey changes pilot, right softkey exits. Missing a gate costs two seconds.",1))sys_exit(0);
         if(str_eq(argv[i],"--auto"))pilot=1;
         else if(str_eq(argv[i],"--course") && i+1<argc){
@@ -132,42 +245,12 @@ __attribute__((noreturn)) void _start(int argc,char **argv,char **envp)
     int input=sys_open("/dev/input0",O_RDONLY);
     if(input<0){put_err(input);sys_exit(1);}
     if(!open_atlas(argc?argv[0]:0) || !new_race(c))fail("course atlas unavailable");
-    paint();
-    if(io_error || sys_write(fb,fbmem,sizeof fbmem)!=FB_BYTES)fail("could not present course");
-    struct input_event e;
-    unsigned last=0;int have_time=0,done_ticks=0;
-    while(sys_read(input,&e,sizeof e)==sizeof e){
-        int d=direction(e.key);
-        if(e.type==INPUT_PRESS){
-            if(e.key==VITA_SOFT_RIGHT||e.key=='*')sys_exit(0);
-            if(e.key==VITA_SOFT_LEFT){pilot=!pilot;held=impulse=0;race.next=0;}
-            else if(e.key==VITA_OK||e.key=='#'||e.key=='5'||e.key==0x135){
-                if(race.finished){if(!new_race((course+1)%COURSES))fail("next course read failed");done_ticks=0;}
-                else if(race.countdown)race.countdown=0;
-                else if(!race.boost && race.speed>=9)race.boost=8;
-            } else if(d && !pilot){
-                impulse=d;
-                if(e.key=='4'||e.key=='6'||e.key==0x134||e.key==0x136){held=d;held_key=e.key;}
-            }
-        } else if(e.type==INPUT_DROPPED){held=impulse=0;}
-        else if(e.type==INPUT_RELEASE && e.key==held_key){held=0;}
-        else if(e.type==INPUT_TICK){
-            /* Cap catch-up after suspensions, but preserve real game time for normal jitter. */
-            unsigned diff=have_time?e.ms-last:40u;have_time=1;
-            if(diff>160u)diff=160u;
-            unsigned steps=diff/40u;
-            if(!steps)continue;
-            last=e.ms-diff%40u;
-            while(steps--)advance();
-            if(pilot && race.finished && ++done_ticks>=50){
-                if(!new_race((course+1)%COURSES))fail("next course read failed");done_ticks=0;
-            } else if(race.finished && done_ticks>1 && !pilot)continue;
-            else if(race.finished&&!pilot)done_ticks++;
-            paint();
-            if(io_error)fail("terrain read failed");
-            if(sys_write(fb,fbmem,sizeof fbmem)!=FB_BYTES)fail("frame write failed");
-        }
-    }
+    struct input_poll poll={0};
+    int rc=sys_ioctl(input,INPUTIO_POLL,&poll);
+    int immediate=rc>=0 && sys_ioctl(fb,FBIO_IMMEDIATE,(void *)1)==0;
+    present(fb,race.pos,race.lane16/16,race.bank);
+    if(immediate)live_loop(fb,input,poll,rc);
+    else legacy_loop(fb,input,&poll,rc>0);
     fail("input closed");__builtin_unreachable();
 }
 #endif

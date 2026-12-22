@@ -22,9 +22,11 @@ Run directly from the phone's graphical terminal. For a remote shell, explicitly
 
 ## The ELF and its atlas
 
-`make -C apps/slalom` builds `build/slalom/slalom.elf`. Publish this whole file as package **slalom**, version **1.0.0**. Do not strip or truncate it afterwards: beyond the loadable ELF segments is an application-owned resource atlas with a 24-byte footer. All package bytes are covered by the repository's ordinary integrity verification. The old unsigned bridge's 128 KiB format is not suitable for this package.
+`make -C apps/slalom` builds `build/slalom/slalom.elf`. Publish this whole file as package **slalom**, version **1.0.1**. Do not strip or truncate it afterwards: beyond the loadable ELF segments is an application-owned resource atlas with a 24-byte footer. All package bytes are covered by the repository's ordinary integrity verification. The old unsigned bridge's 128 KiB format is not suitable for this package.
 
 The ARM9 projects and fills real 3D triangles using integer fixed-point math. The terrain and gate slabs are drawn in depth order; back-facing ground triangles are culled. The hovercraft is separate mesh geometry and banks with steering. Each course has its own 256×64 RGB565 panoramic horizon and 832 terrain cross-sections. The six panoramas and 4,992 cross-sections (heights, materials, course centre, gates) account for 516,096 bytes. Only the active panorama and a four-page terrain cache are kept in memory, alongside the 40 KiB framebuffer. The content needs no appended zero-filled filler or generated binary tracked in Git.
+
+On firmware with immediate framebuffer presentation, rendering has no fixed FPS limit. The race still advances on a 40 ms simulation step; the camera and steering are interpolated between steps. Older firmware falls back to tick-based rendering.
 
 ## Isolated tests
 
