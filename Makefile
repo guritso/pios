@@ -17,6 +17,7 @@ arm: pan-deps build/pack_reloc
 .PHONY: check-cm4
 ROM ?= $(HOME)/Documentos/vita/firmware/bluetooth/cm4.rom.bin
 check-cm4: arm
+	$(PY) tests/bt_ahb_b4.py
 	$(PY) tests/pan_irq.py build
 	$(MAKE) -C lab/cm4-net ../../build/cm4-net/host.bin ../../build/cm4-net/cm4.bin
 	uv run --no-project --with unicorn python -B lab/cm4-atlas/net-live/dual.py build/cm4-net "$(ROM)"

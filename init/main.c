@@ -99,11 +99,25 @@ __attribute__((noinline, used)) void radio(void)
     }
 }
 extern void board_off(void);
+
+#ifdef PIOS_PAN
+/* Match the stock SC6531E boot sequence at 0xb78. The individual
+ * bit functions are undocumented; preserve the other AHB fields. */
+__attribute__((noinline)) static void vita_ahb_init(void)
+{
+    volatile uint32_t *const b4 = (volatile uint32_t *)0x205000b4u;
+    *b4 |= 0x30000000u;
+}
+#endif
+
 int main(void)
 {
     if (sys_data.chip_id != 0x65620001 || sys_data.display.w2 != WIDTH ||
         sys_data.display.h2 != HEIGHT)
         return 1;
+#ifdef PIOS_PAN
+    vita_ahb_init();
+#endif
     sys_data.page_reset = 1;
     sys_start();
     printf("PiOS: LCD started, entering proc_init\n");

@@ -183,3 +183,30 @@ events, not yet on hardware. No supervision or FPS limits were changed.
   legacy migration, recovery, two-peer switch, reboot and scoped forget.
   Switching peers was verified on the VITA in image 677546b9; physical
   persistence across reboot was not established by that trial.
+
+## 2026-12-22 — stock AHB +0xb4 bits on master
+
+RAM boot on the VITA IV, master a4fc3b6 plus the +0xb4 change, image
+`63a7676b012cf5224b064019e32b94e05608c35107e279f4e5a1856c8c710aea`.
+After board validation and before sys_start, the PAN image ORs 0x30000000
+into 0x205000b4, matching the operation at stock 0xb78. The individual
+bit functions are unknown. Unlike the isolated AHB experiment, this run
+kept master's existing APB29 behavior. `bt hwregs` before and after load
+reported AHB +b4 0x38080808, +c4 0x08080808 and APB +a8 0x21698261.
+The Unicorn MMIO test checks the write and preservation of other bits,
+not Bluetooth behavior.
+
+Four OpenSSH PTYs ran foreground `hud on`, `top`, `DISPLAY=:0 breakout
+--auto`, and an idle shell. In PIO mode after a 30 s wait, a fifth
+connection fetched all eight PNGs in /sd/pictures/screenshot (510360
+bytes per batch). An initial batch passed PNG CRC checks but the harness
+lost the static top header from its rolling buffer. The repeat checked
+ongoing output instead, with three consecutive SFTP batches taking
+21.39, 21.46 and 21.80 seconds including login. All 24 PNGs passed
+chunk CRC checks. The fourth PTY listed all three foreground processes
+after the transfers. The four PTYs stayed connected until cleanup.
+
+One BNEP generation throughout, CM4 lease 1, fallback 0, RPC loss 0,
+timeout 0, delayed 1, peak 217 ms. Host TX full 63, errors 0, TCP drops
+0, late IRQ30 227. No HCI disconnect observed. These are repeated
+transfers on one boot, not proof of the cause of earlier 0x08 events.
