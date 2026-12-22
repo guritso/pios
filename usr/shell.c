@@ -168,15 +168,8 @@ __attribute__((noinline, used)) void shell(enum terminal tty, const char *input,
 
 void shell_tab_tty(int tty, char *line, char *choices)
 {
-    static const char *const builtins[] = {"cd", "exit", "help", "run", "export", "unset", "."};
-    const char *names[64];
-    unsigned n = 0;
-    for (unsigned i = 0; i < sizeof builtins / sizeof *builtins; i++)
-        names[n++] = builtins[i];
-    for (unsigned i = 0; n + 1 < sizeof names / sizeof *names && bin_name(i); i++)
-        names[n++] = bin_name(i);
-    names[n] = NULL;
-    complete_tty(tty, line, choices, names);
+    static const char *const builtins[] = {"cd", "exit", "help", "run", "export", "unset", ".", NULL};
+    complete_tty(tty, line, choices, builtins);
 }
 
 void shell_tab(char *line, char *choices)

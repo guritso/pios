@@ -532,6 +532,11 @@ void complete_tty(int tty, char *line, char *choices, const char *const *command
         m.prefix = buf;
         while (*commands)
             candidate(&m, *commands++, 0);
+        /* Stream every installed command; the choices display may be bounded,
+         * but the match set must not be truncated by a pointer array. */
+        const char *name;
+        for (unsigned i = 0; (name = bin_name(i)); ++i)
+            candidate(&m, name, 0);
         if (m.count == 1) {
             strcpy(line, m.common);
             strcat(line, " ");

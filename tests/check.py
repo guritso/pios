@@ -594,6 +594,19 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.prompt(), "st")
         self.assertIn("start stop", str(self.v.lines))
 
+    def test_tab_installed_commands_after_builtin_list(self):
+        # The local completion list must not stop after the first installed apps.
+        image = Path("build/hello.elf").read_bytes()
+        for name in ("aa", "ab", "ac", "ad", "ae", "af", "ag", "ah", "torus"):
+            ticket = self.submit("pkg install " + name)
+            self.assertEqual(self.cmd("@pkgpoll"), ticket + " pkg:install:" + name)
+            for frame in packet_stream(ticket, image):
+                self.assertEqual(self.cmd(frame), "OK")
+            self.assertEqual(self.result(ticket), "installed /bin/" + name + " 1.0.0")
+        self.assertIn("torus", self.list_bin())
+        self.key(*"tor", 1)
+        self.assertEqual(self.prompt(), "torus ")
+
     def test_tab_paths(self):
         for cmd in [
             "mkdir /tmp/docs",
