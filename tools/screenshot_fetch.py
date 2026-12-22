@@ -28,10 +28,15 @@ class RemoteError(Exception):
     pass
 
 
-def fetch(destination, path, port=None, config=None, timeout=180):
+def is_shell_prompt(buf):
+    """Match complete PiOS PTY prompts, including the optional failed-status dollar."""
+    return buf.endswith((b" $ ", b" # ", b" \x1b[31m$\x1b[0m "))
+
+
+def fetch(destination, path, port=None, config=None, timeout=180, *, ssh_options=()):
     if path and not REMOTE_PATH.fullmatch(path):
         raise RemoteError("expected a screenshot path reported by PiOS")
-    command = ["ssh", "-tt"]
+    command = ["ssh", *ssh_options, "-tt"]
     if config is not None:
         command += ["-F", str(config)]
     if port is not None:
@@ -100,7 +105,7 @@ def fetch(destination, path, port=None, config=None, timeout=180):
                             raise RemoteError(diag)
                 # Do not send before the attached shell is ready, or while
                 # the previous foreground command still owns the PTY.
-                if pending.endswith((b" $ ", b" # ")):
+                if is_shell_prompt(pending):
                     if queued:
                         send(queued)
                         queued = None
