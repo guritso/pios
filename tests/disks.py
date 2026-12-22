@@ -88,6 +88,7 @@ class Disks(unittest.TestCase):
         if self.v:
             self.v.close()
         self.v = Vita(self.path, auto_tmp=auto_tmp)
+        self.v.cpu.mem_write(self.v.addr["repo_source"], b"\0")
         self.cmd = self.v.command
 
     def test_large_tmp_directory_scans_in_background(self):
@@ -223,7 +224,7 @@ class Disks(unittest.TestCase):
         self.assertEqual(self.cmd("@pkgpoll"), f"{ticket} pkg:install:hello")
         for frame in packet_stream(ticket, Path("build/hello.elf").read_bytes()):
             self.assertEqual(self.cmd(frame), "OK")
-        self.assertEqual(self.cmd("@wait " + ticket), "done\ninstalled /bin/hello")
+        self.assertEqual(self.cmd("@wait " + ticket), "done\ninstalled /bin/hello 1.0.0")
         self.assertEqual(self.cmd("pkg -Q hello"), "hello 1.0.0")
         reader = self.hold_tmp("/bin/hello")
         self.assertEqual(self.cmd("pkg -R hello"), "removed hello")
@@ -254,7 +255,7 @@ class Disks(unittest.TestCase):
             self.assertEqual(response, "OK" if result.startswith(("installed", "updated")) else result)
             self.assertEqual(self.cmd("@wait " + ticket), "done\n" + result)
 
-        send("install", image, "installed /bin/hello")
+        send("install", image, "installed /bin/hello 1.0.0")
         self.assertEqual(self.cmd("run /bin/hello"), "Hello from /bin/hello!\nexit 0")
         reader = self.hold_tmp("/bin/hello")
         addr = self.v.buffer
@@ -264,7 +265,7 @@ class Disks(unittest.TestCase):
 
         send("update", b"X" * 80, "EINVAL")
         self.assertEqual(self.cmd("run /bin/hello"), "Hello from /bin/hello!\nexit 0")
-        send("update", updated, "updated /bin/hello")
+        send("update", updated, "updated /bin/hello 1.0.0 -> 1.0.0")
         self.assertEqual(self.cmd("run /bin/hello"), "Ready from /bin/hello!\nexit 0")
         self.assertEqual(self.cmd("umount /tmp"), "EBUSY")
         offset = image.index(b"Hello from")

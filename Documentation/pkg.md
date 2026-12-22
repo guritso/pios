@@ -1,6 +1,8 @@
 # Managing PiOS packages
 
-The PAN build downloads a signed HTTP index. Version 1.1.0 supports
+The PAN build downloads a signed HTTP index. Version 1.2.0 supports
+`pkg -Syu` to refresh the index and update all installed packages with a
+newer published version. It also supports
 `pkg -Sy nano` to refresh the catalog and install or update nano. Verification
 failure stops the command before the install request. To upgrade an earlier
 manager, run `pkg -Sy`, then `pkg -S pkg`. Check the active version with `pkg -V`.
@@ -9,13 +11,16 @@ The new kernel delivers the effective GET URL after any pkg.conf override.
 Each progress event belongs to the requesting process. Known lengths show
 a bar and byte counts. Unknown lengths show bytes received. The last
 transfer event is separate from verification and publication. Check the
-final result. Older kernels provide only the final blocking wait.
+final result. Installs display the version that was installed; upgrades
+display the previous and the resulting version. Older kernels provide
+only the final blocking wait.
 `make app-catalog` is for the legacy bridge.
 
 | Command | Long form | Action |
 | --- | --- | --- |
 | `pkg -Sy [NAME]` | | Refresh the signed index and optionally install or replace NAME. |
-| `pkg -Sl` | `pkg --sync --list` | List Arch catalog names and digest prefixes, one per line. |
+| `pkg -Syu` | | Refresh the signed index and upgrade installed packages to newer versions. |
+| `pkg -Sl` | `pkg --sync --list` | List catalog names and published versions, one per line. |
 | `pkg -S hello` | `pkg --sync hello` | Download and install hello, replacing the installed copy if present. |
 | `pkg -Q` | `pkg --query` | Show the active manager and installed packages with their versions. |
 | `pkg -Q hello` | `pkg --query hello` | Inspect one installed package without a bridge. |
@@ -26,8 +31,11 @@ final result. Older kernels provide only the final blocking wait.
 The commands `pkg install NAME` and `pkg update NAME` keep their strict
 create-only and replace-only behavior. `pkg list` keeps the compact
 single-line catalog. `pkg query`, `pkg remove NAME` and `pkg version`
-also work. Each transaction accepts one package. Sync installs the
-published build even if its version is equal or older.
+also work. Each transfer updates one package atomically. An explicit sync
+such as `pkg -S hello` installs the published build even if its version is
+equal or older. Bulk upgrade only replaces older installed releases;
+it does not install unrelated packages, reinstall equal versions, or
+roll back to an older published version.
 
 `pkg -S pkg` activates the standalone manager. `pkg -R pkg` restores the
 resident copy. Removing the resident copy or a system applet returns

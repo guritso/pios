@@ -23,6 +23,7 @@ from tty_wire import command_allowed, foreground_id
 class TerminalCases(unittest.TestCase):
     def setUp(self):
         self.v = Vita()
+        self.v.cpu.mem_write(self.v.addr["repo_source"], b"\0")
         self.addCleanup(self.v.close)
         # Put the permanent pane into its idle state before measuring resources.
         self.assertEqual(self.v.command("tty"), "remote")
@@ -243,7 +244,7 @@ class TerminalCases(unittest.TestCase):
                 for _ in range(bench.stat().st_size // 40 + 6):
                     pump.tick(self.v.command)
                     if pump.stream is None: break
-                self.assertEqual(self.v.command("@wait " + install), "done\ninstalled /bin/bench")
+                self.assertEqual(self.v.command("@wait " + install), "done\ninstalled /bin/bench 1.1.0")
             after_install = self.v.call("page_free_count")
             c, sc = start("bench", "256")
             until(lambda: count(sc, "bench 256"))

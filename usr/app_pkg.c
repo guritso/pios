@@ -3,7 +3,7 @@
 #include "pios/bin.h"
 
 #ifndef PKG_VERSION
-#define PKG_VERSION "1.1.0"
+#define PKG_VERSION "1.2.0"
 #endif
 PIOS_PACKAGE_VERSION(PKG_VERSION);
 

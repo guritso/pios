@@ -68,8 +68,9 @@ pkg -Q hello
 hello
 ```
 
-`pkg -S` installs or replaces a package after verification. A new install
-prints `installed /bin/hello`. Run `hello` to print `Hello from /bin/hello!`.
+`pkg -S` installs or replaces a package after verification. The manager
+reports the installed version, for example `installed /bin/hello 1.0.0`.
+Run `hello` to print `Hello from /bin/hello!`.
 Use `pkg install NAME` to require a new name and `pkg update NAME` to
 require an existing package. Only the manager can override a built-in
 command. Run `pkg -S pkg` to update it. On a compatible PiOS build, this downloads the separate

@@ -16,6 +16,7 @@ from tty_wire import foreground_id
 class PreemptionTests(unittest.TestCase):
     def test_busy_bench_keeps_other_terminal_and_board_tasks_live(self):
         vita = Vita()
+        vita.cpu.mem_write(vita.addr["repo_source"], b"\0")
         bench = Path("build/bench.elf")
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"PIOS_APP_CATALOG": tmp}):
             publish(Path(tmp), [f"bench={bench}"])
@@ -26,7 +27,7 @@ class PreemptionTests(unittest.TestCase):
                 pump.tick(vita.command)
                 if pump.stream is None:
                     break
-            self.assertEqual(vita.command("@wait " + install), "done\ninstalled /bin/bench")
+            self.assertEqual(vita.command("@wait " + install), "done\ninstalled /bin/bench 1.1.0")
 
         cwd = vita.command("pwd")
         job = foreground_id(vita.command("bench 256"))

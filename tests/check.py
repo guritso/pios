@@ -19,6 +19,8 @@ from packages import BinaryPump, PackagePump, LEGACY_BYTES, MAX_BYTES, catalog, 
 class Tests(unittest.TestCase):
     def setUp(self):
         self.v = Vita()
+        # This suite exercises the development bridge, not a provisioned repo.
+        self.v.cpu.mem_write(self.v.addr["repo_source"], b"\0")
         self.cmd = self.v.command
 
     def submit(self, command):
@@ -709,7 +711,7 @@ class Tests(unittest.TestCase):
                         callback(reply)
                 if pump.ticket is None:
                     break
-            self.assertEqual(self.result(ticket), "installed /bin/hello")
+            self.assertEqual(self.result(ticket), "installed /bin/hello 1.0.0")
             ticket = self.submit("pkg update hello")
             self.cmd("@pkgpoll")
             image = Path("build/hello.elf").read_bytes()
@@ -772,12 +774,12 @@ class Tests(unittest.TestCase):
                 return self.result(ticket)
 
             base = Path("build/hello.elf").read_bytes()
-            self.assertEqual(put("install", base.ljust(65536, b"\0")), "installed /bin/wide")
-            self.assertEqual(put("update", base.ljust(65537, b"\0")), "updated /bin/wide")
-            self.assertEqual(put("update", image), "updated /bin/wide")
+            self.assertEqual(put("install", base.ljust(65536, b"\0")), "installed /bin/wide 1.0.0")
+            self.assertEqual(put("update", base.ljust(65537, b"\0")), "updated /bin/wide 1.0.0 -> 1.0.0")
+            self.assertEqual(put("update", image), "updated /bin/wide 1.0.0 -> unknown")
             self.assertEqual(self.cmd("wide"), "WIDE\n")
             updated = image.replace(b"WIDE", b"NEXT").ljust(MAX_BYTES, b"\0")
-            self.assertEqual(put("update", updated), "updated /bin/wide")
+            self.assertEqual(put("update", updated), "updated /bin/wide unknown -> unknown")
             self.assertEqual(self.cmd("wide"), "NEXT\n")
             # The staging allocation and temporary process pages must both return.
             baseline = self.cmd("free")
@@ -812,7 +814,7 @@ class Tests(unittest.TestCase):
             publish(folder, [f"{n}={folder / n}" for n in ("small", "big")])
             pump = BinaryPump()
             pump.limit = radio.package_limit
-            for name, expected in [("small", "installed /bin/small"), ("big", "EINVAL")]:
+            for name, expected in [("small", "installed /bin/small 1.0.0"), ("big", "EINVAL")]:
                 ticket = self.submit("pkg install " + name)
                 for tick in range(1000):
                     work = pump.plan(tick, 4)
@@ -1065,7 +1067,7 @@ class Tests(unittest.TestCase):
                     pump.tick(command)
                     if pump.stream is None: break
                 return self.result(ticket)
-            self.assertEqual(pull("install"), "installed /bin/hello")
+            self.assertEqual(pull("install"), "installed /bin/hello 1.0.0")
             self.assertEqual(self.cmd("run hello"), "Hello from /bin/hello!\nexit 0")
             self.assertEqual(self.cmd("pkg install hello"), "EEXIST")
             self.assertEqual(self.cmd("pkg update sh"), "EROFS")
@@ -1096,7 +1098,7 @@ class Tests(unittest.TestCase):
             self.assertNotEqual(digest(updated), digest(image))
             source.write_bytes(updated)
             publish(root, [f"hello={source}"])
-            self.assertEqual(pull("update"), "updated /bin/hello")
+            self.assertEqual(pull("update"), "updated /bin/hello 1.0.0 -> 1.0.0")
             self.assertEqual(self.cmd("run /bin/hello"), "Ready from /bin/hello!\nexit 0")
             self.assertIn("hello", self.list_bin())
             from console import command_names
@@ -1114,7 +1116,7 @@ class Tests(unittest.TestCase):
                 pump.tick(self.cmd)
                 if pump.stream is None:
                     break
-            self.assertEqual(self.result(ticket), "installed /bin/bench")
+            self.assertEqual(self.result(ticket), "installed /bin/bench 1.1.0")
             self.assertIn("bench", self.list_bin())
             self.assertEqual(self.cmd("bench -V"), "bench 1.1.0")
             self.assertIn("Usage", self.cmd("bench --help"))
@@ -1180,21 +1182,21 @@ class Tests(unittest.TestCase):
             self.assertEqual(self.local("pkg version"), "pkg 1.0.0")
             for frame in frames:
                 self.assertEqual(self.cmd(frame), "OK")
-            self.assertEqual(self.result(ticket), "updated /bin/pkg")
-            self.assertEqual(self.cmd("pkg version"), "pkg 1.1.0")
+            self.assertEqual(self.result(ticket), "updated /bin/pkg 1.0.0 -> 1.2.0")
+            self.assertEqual(self.cmd("pkg version"), "pkg 1.2.0")
             self.assertEqual(self.list_bin().count("pkg"), 1)
 
-            changed = image.replace(b"1.1.0", b"1.1.1")
+            changed = image.replace(b"1.2.0", b"1.2.1")
             self.assertNotEqual(changed, image)
             ticket, frames = begin(changed)
             self.assertEqual(self.cmd("@intr " + ticket), "done\nECANCELED")
             self.assertEqual(self.cmd(next(frames)), "ENOENT")
-            self.assertEqual(self.cmd("pkg version"), "pkg 1.1.0")
+            self.assertEqual(self.cmd("pkg version"), "pkg 1.2.0")
             ticket, frames = begin(changed)
             for frame in frames:
                 self.assertEqual(self.cmd(frame), "OK")
-            self.assertEqual(self.result(ticket), "updated /bin/pkg")
-            self.assertEqual(self.cmd("pkg version"), "pkg 1.1.1")
+            self.assertEqual(self.result(ticket), "updated /bin/pkg 1.2.0 -> 1.2.1")
+            self.assertEqual(self.cmd("pkg version"), "pkg 1.2.1")
             self.assertEqual(Vita().command("pkg version"), "pkg 1.0.0")
 
     def test_pkg_keypad_progress(self):
@@ -1293,11 +1295,11 @@ class Tests(unittest.TestCase):
         replies = ["\x1equeued 00000002", "pending\nWaiting for bench",
                    "pending\nDownload bench\n40/100 B (40%)",
                    "pending\nDownload bench\n100/100 B (100%)",
-                   "done\ninstalled /bin/bench"]
+                   "done\ninstalled /bin/bench 1.1.0"]
         with patch("console.query", side_effect=replies), patch("console.time.sleep"), \
              redirect_stderr(StringIO()) as err, redirect_stdout(StringIO()) as out:
             run(None, "pkg install bench", once=True)
-        self.assertEqual(out.getvalue(), "installed /bin/bench\n")
+        self.assertEqual(out.getvalue(), "installed /bin/bench 1.1.0\n")
         self.assertIn("40/100 B (40%)", err.getvalue())
         self.assertIn("100/100 B (100%)", err.getvalue())
 

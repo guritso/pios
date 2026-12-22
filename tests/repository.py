@@ -122,7 +122,7 @@ class Repository(unittest.TestCase):
             log += deliver(data, "pool/" + h + ".elf")
             for needle in ("GET " + url + "/index.bin", "Installing hello",
                            "GET " + url + "/pool/" + h + ".elf", "[##########] 100%",
-                           "installed /bin/hello"):
+                           "installed /bin/hello 1.0.0"):
                 self.assertIn(needle.encode(), log)
             log = terminal(b"pkg -R hello\r")
             self.assertIn(b"Removing /bin/hello", log)
@@ -137,7 +137,7 @@ class Repository(unittest.TestCase):
             for invalid in (signed(1), signed(3)[:-1] + bytes([signed(3)[-1] ^ 1])):
                 index.write_bytes(invalid)
                 self.assertIn("EACCES", transfer("pkg -Sy", "index.bin"))
-            self.assertEqual(transfer("pkg -S hello", f"pool/{h}.elf"), "done\ninstalled /bin/hello")
+            self.assertEqual(transfer("pkg -S hello", f"pool/{h}.elf"), "done\ninstalled /bin/hello 1.0.0")
             self.assertEqual(cmd("pkg -Q hello"), "hello 1.0.0")
             ticket = foreground_id(cmd("pkg -S hello"))
             cmd("@pkgpoll")
@@ -174,7 +174,7 @@ class Repository(unittest.TestCase):
             self.assertEqual(cmd("pkg -Sl 2"), "hello@1.0.0")
             self.assertEqual(cmd("pkg -Q hello"), "hello 1.0.0")
             self.assertIn("Hello from", cmd("hello"))
-            self.assertEqual(transfer("pkg -S hello", f"pool/{h}.elf"), "done\nupdated /bin/hello")
+            self.assertEqual(transfer("pkg -S hello", f"pool/{h}.elf"), "done\nupdated /bin/hello 1.0.0 -> 1.0.0")
             boot()
             self.assertIn("Hello from", cmd("hello"))
             self.assertEqual(cmd("pkg -R hello"), "removed hello")

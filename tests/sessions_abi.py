@@ -7,12 +7,13 @@ from packages import packet_stream
 from tty_wire import foreground_id
 
 v = Vita()
+v.cpu.mem_write(v.addr["repo_source"], b"\0")
 cmd = v.command
 t = foreground_id(cmd("pkg -S probe"))
 assert cmd("@pkgpoll") == t + " pkg:install:probe"
 for packet in packet_stream(t, Path("build/probe.elf").read_bytes()):
     assert cmd(packet) == "OK"
-assert cmd("@wait " + t) == "done\ninstalled /bin/probe"
+assert cmd("@wait " + t) == "done\ninstalled /bin/probe unknown"
 assert cmd('TEST=abc') == 'OK'
 assert cmd('echo "$TEST" \'$TEST\'') == 'abc $TEST'
 assert "TEST=" not in cmd('env')
