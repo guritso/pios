@@ -159,15 +159,20 @@ pan-test-build: pan-deps build/pack_reloc
 	$(CC) -Wall -Wextra tests/pan_gateway.c -o build-pan-test/gateway $$(pkg-config --cflags --libs slirp)
 
 check-pan: pan-test-build build/hello.elf emu-arm-clock
+	$(CC) -Wall -Wextra -Inet/pan tests/pan_radio.c -o build/test-pan-radio
+	build/test-pan-radio
 	$(CC) -Wall -Wextra -I. -Inet/pan -Ibuild-pan-src/lwip/src/include tests/pan_tx.c -o build/test-pan-tx
 	build/test-pan-tx
 	$(CC) -Wall -Wextra -Inet/pan tests/pan_rx.c -o build/test-pan-rx
 	build/test-pan-rx
-	$(CC) -Wall -Wextra -Inet/pan tests/pan_credits.c -o build/test-pan-credits
-	build/test-pan-credits
+	$(CC) -Wall -Wextra -Inet/pan tests/pan_mail_irq.c -o build/test-pan-mail-irq
+	build/test-pan-mail-irq
+	uv run --no-project --with unicorn python -B tests/pan_irq.py build-pan-test
+	uv run --no-project --with unicorn python -B tests/pan_pairing.py build-pan-test
 	$(MAKE) -C apps/speedtest all
 	uv run --no-project --with unicorn --with pynacl python -B tests/pan_control.py
 	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_ssh.py
+	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_bonds.py
 	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_keys.py
 	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_sftp.py
 	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_repo_stream.py

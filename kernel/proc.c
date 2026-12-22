@@ -1563,7 +1563,8 @@ static int bt_service(struct proc *p, unsigned op, uint32_t out_va, unsigned cap
 {
 #ifdef PIOS_PAN
     if (op != BT_OP_STATUS && op != BT_OP_LIST && op != BT_OP_PAIRED &&
-        op != BT_OP_STATS && op != BT_OP_RADIO && op != BT_OP_REGS && op != BT_OP_CM4 && p->tty != TTY_LOCAL)
+        op != BT_OP_STATS && op != BT_OP_RADIO && op != BT_OP_REGS && op != BT_OP_CM4 &&
+        op != BT_OP_HWREGS && p->tty != TTY_LOCAL)
         return -EPERM_;
     char result[MSG];
     int rc = pan_control(op, index, result);

@@ -170,3 +170,40 @@ print("ARM 0x0c online guidance, retry delay, basic mode and EIR restoration pas
 # HCI Disconnection Complete reports the controller reason, not BNEP state.
 event(0x05, bytes([0, 42, 0, 8]))
 assert b"handle=42 reason=0x08" in logs[-1], logs[-1]
+
+# sys_timer_ms is stubbed to zero, so these attempts span clock wrap.
+for code, elapsed, auth, remaining in (
+    (4, 15364, 0, 4636), (4, 21000, 0, 0), (4, 0, 0, 20000),
+    (4, 15364, 1, 20000), (5, 15364, 0, 20000),
+):
+    for name, value in (("connecting", 1), ("failed_this_attempt", 0), ("auth_failed", auth),
+                        ("backoff_ms", 10000), ("attempt_started", -elapsed)):
+        cpu.mem_write(symbols[name], (value & 0xffffffff).to_bytes(4, "little"))
+    event(0xc1, bytes([code]) + bytes(12))
+    assert int.from_bytes(cpu.mem_read(symbols["retry"], 4), "little") == remaining
+    assert int.from_bytes(cpu.mem_read(symbols["backoff_ms"], 4), "little") == 20000
+print("ARM NAP page timeout, clock wrap, refusal and authentication backoff passed")
+
+# Layout of the leading 32-bit fields in net/pan/radio.h. Exercise
+# actual BTstack command descriptors and the ARM event parser together.
+from struct import pack
+sample = symbols["link_sample"]
+cpu.mem_write(symbols["connected"], pack("<I", 1))
+cpu.mem_write(sample, pack("<7I", 50, 0, 1, 0, 0, 0, 0))
+event(0x38, pack("<HH", 50, 8192))
+assert logs[-1] == b"slots=8192", logs[-1]
+for opcode, data in ((0x0c36, b"\x00\x20"), (0x1405, b"\xf8"),
+                     (0x1403, b"\xdc"), (0x1401, b"\x01\x01")):
+    cpu.mem_write(sample + 24, pack("<I", 1))
+    event(0x0e, pack("<BHBH", 1, opcode, 0, 50) + data)
+assert logs[-1] == b"slots=8192 rssi=-8 quality=220 failed=257", logs[-1]
+print("ARM link diagnostics and supervision change event passed")
+
+event(0x14, pack("<BHBH", 0, 50, 2, 800))
+assert logs[-1] == b"handle=50 status=0x00 mode=2 slots=800"
+count = len(logs)
+event(0x14, bytes(5))
+assert len(logs) == count
+event(0x14, pack("<BHBH", 12, 50, 0, 0))
+assert logs[-1] == b"handle=50 status=0x0c mode=0 slots=0"
+print("ARM link mode, failed transition and truncated event passed")

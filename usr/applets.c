@@ -716,6 +716,7 @@ static void cmd_bt(int argc, char **argv)
     else if (str_eq(verb, "cm4")) op = BT_OP_CM4;
     else if (str_eq(verb, "stats")) op = BT_OP_STATS;
     else if (str_eq(verb, "radio")) op = BT_OP_RADIO;
+    else if (str_eq(verb, "hwregs")) op = BT_OP_HWREGS;
     else if (str_eq(verb, "regs")) op = BT_OP_REGS;
     else if (str_eq(verb, "reconnect") || str_eq(verb, "connect")) op = BT_OP_RECONNECT;
     else if (str_eq(verb, "pause") || str_eq(verb, "disconnect")) op = BT_OP_PAUSE;

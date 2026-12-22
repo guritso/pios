@@ -293,6 +293,20 @@ plus a percentage when the server supplies a size. Redirected output
 contains only the final measurement. This measures the HTTP response body,
 not a package installation; the app does not save the file.
 
+## SSH through a tethering Android phone
+
+Connect the VITA to the phone's Bluetooth tethering service. On a trusted
+workstation with one authorized ADB target (USB or wireless), run
+`tools/vita-adb-ssh` or `tools/vita-adb-ssh 'bt status'`. This uses
+Android's bt-pan neighbor table and toybox nc as the OpenSSH transport.
+The Android device must allow local connections to tethered clients.
+No listening port or public route is created. The VITA still verifies the
+client key. The client must already know the VITA host key under its
+direct PAN alias. Set `VITA_BT_ADDRESS` to the handset Bluetooth address and
+`VITA_HOST_ALIAS` to its existing known-hosts name. Set `VITA_IDENTITY`
+if the key is not at `~/.ssh/id_ed25519_vita`.
+Disable wireless debugging when finished if it is no longer needed.
+
 ## Validation
 
 Install libslirp, pkg-config and OpenSSH for `make check-pan`. The test builds
@@ -509,5 +523,23 @@ Keep the sampling policy the same in all trials.
   within one link. A controller may reject this optional command.
 
 See [Bluetooth Core Vol 4 Part E](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-61/out/en/host-controller-interface/host-controller-interface-functional-specification.html).
+On Linux with BlueZ development headers, run the following with the
+handset's Bluetooth address in `VITA_BT_ADDRESS` during the same connection.
+
+```sh
+cc -Wall -O2 tools/pan_radio.c -lbluetooth -o build/pan-radio
+build/pan-radio "$VITA_BT_ADDRESS"
+```
+
+The Arch helper queries the local controller. Keep an independent
+timestamped trace of both endpoints. Linux may restrict HCI commands.
+Use the current adapter index for btmon. Do not log pairing secrets.
+
+On builds that provide `bt hwregs`, it reads fixed addresses on hardware.
+SMC is relative to 0x20000000, AHB to 0x20500000. Clock offsets 4c,
+2c and 30 are relative to 0x8b000000, 0x8d200000 and 0x8d200000
+respectively. APB a8, PA and LED are configuration readbacks, not
+measurements of RF behavior.
+
 See [PAN validation notes](pan-validation.md) for the dated physical
 results, prior build IDs and limits of the measurements.

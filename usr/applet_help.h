@@ -16,7 +16,7 @@ static const char *const usage[APP_COUNT] = {
 #ifdef PIOS_PAN
     [APP_service] = "service --status-all\nservice NAME ACTION\n  status start stop\n  restart\nChanges require tty1.\n\n  service sshd status",
     [APP_sshd] = "sshd\nStart the SSH service.\nSee service --help.",
-    [APP_bt] = "bt [status] | stats\n  bt cm4 | radio | regs\n  bt resolve HOST\n  bt tcp PORT | udp PORT\n  bt scan [stop] | list\n  bt paired\n  bt pair N | connect [N]\n  bt disconnect | forget\n  bt on | off\n  bt pause | resume\nControl from tty1.\nN comes from bt list.",
+    [APP_bt] = "bt [status] | stats\n  bt radio | regs | hwregs\n  bt cm4 | resolve HOST\n  bt tcp PORT | udp PORT\n  bt scan [stop] | list\n  bt paired\n  bt pair N | connect [N]\n  bt connect P1\n  bt forget [P1]\n  bt disconnect\n  bt on | off\n  bt pause | resume\nControl from tty1.\nN from bt list.\nP1 from bt paired.",
 #else
     [APP_bt] = "bt [status]\n  bt pause | resume\n  bt reconnect\nControl from tty1.",
 #endif

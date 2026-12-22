@@ -40,18 +40,31 @@ int main(void)
     bytes[35] = 22;
     for (int i = 0; i < 4; i++)
         assert(pan_output(NULL, &packet) == ERR_OK);
+    unsigned start = UINT32_MAX - 1000u;
     blocked = 1;
+    assert(tx_health_check(start) == TX_OK);
+    assert(tx_health_check(start + 1999) == TX_OK);
+    assert(tx_health_check(start + 2000) == TX_WARN);
+    assert(tx_health_check(start + 29999) == TX_OK);
+    assert(tx_health_check(start + 30000) == TX_STALLED);
+    assert(tx_health_check(start + 31000) == TX_OK);
     tx_poll();
     blocked = 0;
     result = BTSTACK_ACL_BUFFERS_FULL;
     tx_poll();
     assert(!writes && fast.count == 4);
     result = 0;
-    for (int i = 0; i < 20; i++)
+    tx_poll();
+    assert(tx_health_check(start + 32000) == TX_OK);
+    assert(tx_health_check(start + 33000) == TX_OK);
+    for (int i = 1; i < 20; i++)
         tx_poll();
+    assert(tx_health_check(start + 90000) == TX_OK);
     assert(writes == 20 && sent_ssh == 4 && full == 1);
     assert(pan_output(NULL, &packet) == ERR_OK);
+    assert(tx_health_check(10) == TX_OK);
     tx_reset(0);
+    assert(tx_health_check(40000) == TX_OK);
     assert(!fast.count && !bulk.count);
     packet.tot_len = 1515;
     tx_reset(1);

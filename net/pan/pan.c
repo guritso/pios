@@ -426,6 +426,14 @@ int pan_control(unsigned op, unsigned index, char *out)
         snprintf(out,MSG,"CM4 link=%u control=%u errors=%u\nlease=%u fallback=%u rx=%u tx=%u\nloss=%u timeout=%u\ndelayed=%u peak_ms=%u",
                  link_generation,ctrl_count,ctrl_errors,bound,stack_fenced,frame_rx,frame_tx,stack_drop,expired,delayed_replies,peak_ms);
         return 0;
+    case BT_OP_HWREGS:
+        if (!armed) return -ENETDOWN_;
+        snprintf(out, MSG, "SMC 50=%x 54=%x\n58=%x 5c=%x\nAHB b4=%x c4=%x\nCLK 4c=%x 2c=%x 30=%x\nAPB a8=%x\nPA=%x LED=%x",
+                 BT_MMIO(0x20000050u), BT_MMIO(0x20000054u), BT_MMIO(0x20000058u),
+                 BT_MMIO(0x2000005cu), BT_MMIO(0x205000b4u), BT_MMIO(0x205000c4u),
+                 BT_MMIO(0x8b00004cu), BT_MMIO(0x8d20002cu), BT_MMIO(0x8d200030u),
+                 BT_MMIO(0x8b0000a8u), adi_read(0x8200146c), adi_read(0x8200153c));
+        return 0;
     case BT_OP_REGS:
         if (!armed) return -ENETDOWN_;
         report_rx(out);

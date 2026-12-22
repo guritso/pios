@@ -1,0 +1,16 @@
+#!/bin/bash
+# OpenSSH over an authorized Android ADB transport and existing Bluetooth PAN.
+# Use the same pinned host identity as the direct Arch PAN connection.
+set -eu
+peer=${VITA_BT_ADDRESS:?Set VITA_BT_ADDRESS to the handset Bluetooth address}
+alias_ip=${VITA_HOST_ALIAS:?Set VITA_HOST_ALIAS to the existing SSH known-hosts entry}
+ip=$(adb shell -T ip -4 neigh show dev bt-pan | tr -d '\r' |
+    awk -v peer="$peer" 'tolower($3)==tolower(peer) && $NF!="FAILED" { print $1 }')
+if [[ ! $ip =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]]; then
+    echo 'Expected one IPv4 neighbor for VITA on Android bt-pan.' >&2
+    exit 1
+fi
+exec ssh -F /dev/null -o StrictHostKeyChecking=yes -o IdentitiesOnly=yes \
+    -o ConnectTimeout=35 -o "HostKeyAlias=$alias_ip" \
+    -o "ProxyCommand=adb shell -T toybox nc $ip 22" \
+    -i "${VITA_IDENTITY:-$HOME/.ssh/id_ed25519_vita}" root@"$ip" "$@"

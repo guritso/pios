@@ -5,7 +5,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from arm import Vita
 
-v = Vita(build="build-pan-test")
+v = Vita(build=sys.argv[1] if len(sys.argv) > 1 else "build-pan-test")
 
 
 def local(line):
@@ -23,10 +23,12 @@ assert not {"remoted", "remote_enqueue", "remote_init", "remote_direct", "remote
 v.call("schedule", 1)
 assert "remoted" not in local("ps") and "copy" in local("ps")
 assert local("dmesg -b") == "ENOSYS"
+assert local("bt list") == "No devices. Use bt scan"
 assert local("display") == "pio\n"
 assert local("display stats").startswith("pio frames ")
 assert local("bt cm4").startswith("CM4 link=0")
-assert local("bt list") == "No devices. Use bt scan"
+assert local("bt radio").startswith("ENETDOWN")
+assert local("bt hwregs").startswith("ENETDOWN")
 assert local("bt scan").startswith("ENETDOWN")
 set_word("working", 1)
 set_word("connected", 1)
@@ -105,3 +107,23 @@ set_word("uptime_ms", 16000)
 v.call("services_poll")
 assert local("service bluetooth status") == "bluetooth failed"
 print("ARM Bluetooth service start, stop, restart ordering and timeout passed")
+
+# Exercise the read-only diagnostic through the syscall, including
+# register offsets. The emulated ADI has no physical side effects.
+from unicorn import UC_HOOK_CODE
+from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_PC, UC_ARM_REG_LR
+
+def analog(cpu, addr, size, data):
+    addr = cpu.reg_read(UC_ARM_REG_R0)
+    cpu.reg_write(UC_ARM_REG_R0, {0x8200146c: 0, 0x8200153c: 16}[addr])
+    cpu.reg_write(UC_ARM_REG_PC, cpu.reg_read(UC_ARM_REG_LR))
+
+v.cpu.hook_add(UC_HOOK_CODE, analog, None, v.addr["adi_read"], v.addr["adi_read"])
+for base in (0x20000000, 0x20500000, 0x8b000000, 0x8d200000):
+    if not any(start <= base <= end for start, end, _ in v.cpu.mem_regions()):
+        v.cpu.mem_map(base, 4096)
+    v.cpu.mem_write(base, b"".join(i.to_bytes(4, "little") for i in range(0,4096,4)))
+set_word("armed", 1)
+report = local("bt hwregs")
+assert report == "SMC 50=50 54=54\n58=58 5c=5c\nAHB b4=b4 c4=c4\nCLK 4c=4c 2c=2c 30=30\nAPB a8=a8\nPA=0 LED=10", report
+print("ARM register diagnostic offsets passed")
