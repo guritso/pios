@@ -43,8 +43,9 @@ for the arrows, `0x0d` for the center key, `0x08` and `0x09` for the upper
 keys, and `0x01` for call. The photo guides the emulator's keypad layout.
 The physical function of `0x2b` remains unconfirmed. In PiOS, a short
 press of the red key cancels editing. Holding it for three seconds and
-releasing it requests shutdown. PiOS does not yet offer audio, FM, camera,
-battery measurement, or standalone boot. The phone's FM receiver does not
+releasing it requests shutdown. Read [battery telemetry](battery.md) with
+`battery` or `cat /proc/battery`. PiOS does not yet offer audio, FM, camera,
+or standalone boot. The phone's FM receiver does not
 provide a bidirectional IP link.
 
 ## Terminal path

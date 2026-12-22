@@ -171,7 +171,7 @@ static void cmd_ls(int argc, char **argv)
         return;
     }
     if (!stream && str_eq(abuf, "/proc")) {
-        put("version uptime meminfo tasks net kmsg console-actions");
+        put("version uptime meminfo tasks net kmsg console-actions battery");
         return;
     }
     unsigned offset = 0;
@@ -915,6 +915,14 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
         break;
 #endif
     case APP_bt: cmd_bt(argc, argv); break;
+    case APP_battery: {
+        if (argc > 2 || (*arg && !str_eq(arg, "status"))) { fail(-EINVAL_); break; }
+        int fd = sys_open("/proc/battery", O_RDONLY);
+        int rc = fd < 0 ? fd : stream_copy(fd);
+        if (fd >= 0) sys_close(fd);
+        if (rc < 0) fail(rc);
+        break;
+    }
     case APP_swapon: case APP_swapoff: cmd_swap(app, argc, argv); break;
     case APP_cat:
         if (argc <= 2 && (argc == 1 || str_eq(arg, "-") ||

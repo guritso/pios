@@ -1,0 +1,87 @@
+"""ARM battery command, proc ABI and synthetic register-level test; not hardware."""
+import os
+import sys
+from pathlib import Path
+from unicorn import UC_HOOK_MEM_WRITE, UC_HOOK_CODE
+from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_LR, UC_ARM_REG_PC
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from arm import Vita
+
+v = Vita(build=os.environ.get("PIOS_ARM_BUILD","build-legacy"))
+try:
+    unknown = v.command("battery")
+    assert "present=unknown" in unknown and "mV=unknown" in unknown, unknown
+    assert v.command("battery status") == unknown
+    # Only the legacy framed cat paginates long output; PTY cat streams.
+    page = v.command("cat /proc/battery")
+    if "\n[offset " in page:
+        head, offset = page.rsplit("\n[offset ",1)
+        page = head + v.command("cat /proc/battery " + offset.rstrip("]"))
+    assert page == unknown
+    assert "battery" in v.command("ls /proc") and "EINVAL" in v.command("battery xx")
+    assert "EROFS" in v.command("write /proc/battery nope")
+    assert "battery [status]" in v.command("battery --help")
+
+    # Exercise the physical ARM implementation against an explicit MMIO model.
+    # The original flash fixture supplies the real per-unit NV bytes.
+    v.put(v.addr["platform"], 0)
+    v.cpu.mem_map(0x82000000,0x2000)
+    v.put(0x82000004,1<<21)
+    regs={0x564:1<<9,0x55c:0,0x5a4:35,0x534:0x232,0x408:0x82,0x40c:1,
+          0x35c:1,0x34c:1} # stale DONE/data inherited from previous boot
+    samples=[4095,3173,3173,0,3173,3173,3173]
+    failures=set()
+    cold=[False]; ticks=[0]; reset_edges=[]
+    def write(cpu, access, addr, size, value, user):
+        if addr==0x82000008:
+            echo = value ^ (4 if value in failures else 0)
+            v.put(0x8200000c, (echo<<16) | regs.get(value,0))
+        elif 0x82001000<=addr<0x82002000:
+            offset=addr-0x82001000
+            assert offset in (0x300,0x304,0x348,0x354,0x408,0x40c,0x414,0x534), hex(offset)
+            if offset==0x534: assert (regs[offset]^value)&~0x100==0
+            if offset==0x414:
+                assert (regs.get(offset,0)^value)&~0x20==0
+                reset_edges.append(value)
+                if value&0x20:
+                    assert regs[0x534]&0x100 and regs[0x408]&0x20 and regs[0x40c]&0x60==0x60
+                    regs[0x300]=regs[0x304]=regs[0x348]=0
+                elif regs.get(offset,0)&0x20: cold[0]=False
+            if offset==0x300 and value&2:
+                assert regs[0x304]&0x7f==0x62 and regs[0x534]&0x100
+                if not cold[0]:
+                    regs[0x34c]=samples.pop(0); regs[0x35c]=1; value&=~2
+            if offset==0x354: regs[0x35c]=0
+            else: regs[offset]=value
+    v.cpu.hook_add(UC_HOOK_MEM_WRITE,write,None,0x82000000,0x82001fff)
+    def clock(cpu, pc, size, user):
+        # The test clock advances only if a cold sequencer does not finish.
+        if cold[0] and regs.get(0x300,0)&2: ticks[0]+=1
+        cpu.reg_write(UC_ARM_REG_R0,ticks[0])
+        cpu.reg_write(UC_ARM_REG_PC,cpu.reg_read(UC_ARM_REG_LR))
+    timer=v.addr["sys_timer_ms"]
+    v.cpu.hook_add(UC_HOOK_CODE,clock,None,timer,timer)
+    def snapshot():
+        n=v.call("battery_snapshot",v.buffer)
+        return dict(row.split("=") for row in bytes(v.cpu.mem_read(v.buffer,n)).decode().splitlines())
+    s=snapshot()
+    assert s["present"]=="1" and s["adc"]=="3173" and s["mV"]=="3800" and s["estimated_pct"]=="40",s
+    assert s["drop_count"]=="35" and not samples and regs[0x408]==0x82 and regs[0x40c]==1
+    assert (s["adc_status"],s["adc_samples"])==("ok","7")
+    assert (s["adc_ref_was_on"],s["adc_reset_retry"])==("0","0") and regs[0x534]==0x232
+    regs[0x300]=4; regs[0x350]=regs[0x35c]=0; cold[0]=True; samples.extend([3173]*7)
+    s=snapshot()
+    assert s["adc"]=="3173" and s["mV"]=="3800" and s["adc_reset_retry"]=="1" and s["adc_samples"]=="7",s
+    assert reset_edges==[0x20,0] and regs[0x300]==4 and regs[0x534]==0x232
+    regs[0x55c]=0x1c; samples.extend([3504]*7); s=snapshot()
+    assert (s["external"],s["vchg_ready"],s["cv_low"],s["mV"],s["estimated_pct"])==("1","1","1","4200","unknown"),s
+    regs[0x350]=1; regs[0x35c]=1; s=snapshot()
+    assert s["adc"]=="unknown" and s["adc_status"]=="irq-owned" and s["adc_initial_done"]=="0x1",s
+    assert s["adc_samples"]=="0" and regs[0x35c]==1
+    regs[0x564]=0; s=snapshot(); assert s["present"]=="0" and s["adc"]=="unknown" and s["adc_status"]=="no-pack"
+    failures.add(0x564); s=snapshot(); assert s["present"]=="unknown" and s["mV"]=="unknown"
+    v.put(0x82000004,0); s=snapshot()
+    assert s.pop("adc_status")=="presence-unknown" and s.pop("adc_samples")=="0" and all(x=="unknown" for x in s.values()),s
+    print("ARM: battery CLI, read-only /proc/battery, simulated MMIO ADC/calibration, charger and ADI failures OK")
+finally:
+    v.close()

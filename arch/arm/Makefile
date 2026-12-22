@@ -2,6 +2,7 @@ NAME = pios
 OBJDIR = arm
 vpath %.c ../drivers/tty ../drivers/input ../init ../kernel ../mm ../usr ../drivers ../drivers/mmc ../drivers/mtd ../vendor/fatfs ../drivers/bluetooth ../net/bluetooth ../net ../fs ../crypto ../arch/arm
 vpath %.s ../arch/arm
+vpath battery.c ../drivers/power
 TWO_STAGE = 0
 ifneq ($(PAN),1)
 LEGACY_CHANNEL = channel.o
@@ -9,6 +10,7 @@ LEGACY_REMOTE = remote.o
 endif
 APP_OBJS1 = $(addprefix arm/app/,main.o heap.o page.o proc.o pty.o swap.o mmu.o trap.o update.o bluetooth.o $(LEGACY_CHANNEL) sched.o log.o shell.o time.o block.o bin.o vfs.o fstab.o fd.o copy.o nv.o media.o sd_ro.o ff.o ffunicode.o $(LEGACY_REMOTE) queue.o repository.o package.o monocypher.o console.o events.o)
 SH_ELF = arm/sh_user.elf
+APP_OBJS1 += arm/app/battery.o
 APP_ELF = arm/applets.elf
 APP_OBJS1 += arm/app/sh_elf.o arm/app/apps_elf.o
 ifeq ($(PAN),1)
@@ -83,7 +85,8 @@ arm/app/bin.o arm/app/shell.o: ../include/pios/applets.def
 
 arm/app/console.o: ../drivers/video/damage.h ../drivers/video/scanout.h ../drivers/video/rotate.h ../drivers/video/fb.h ../drivers/video/lcd.h ../drivers/video/metrics.h ../drivers/video/overlay.h ../include/pios/overlay.h ../drivers/video/display.h ../include/pios/display.h ../include/pios/proc.h $(SYSDIR)/syscode.h
 arm/app/proc.o: ../include/pios/display.h ../include/pios/overlay.h ../include/pios/input.h
-arm/app/fd.o: ../include/pios/display.h ../include/pios/overlay.h ../include/pios/proc.h
+arm/app/fd.o: ../include/pios/display.h ../include/pios/overlay.h ../include/pios/proc.h ../include/pios/battery.h
+arm/app/battery.o: ../include/pios/battery.h ../drivers/power/battery_internal.h ../drivers/mtd/flash_ro.h
 
 arm/app/console.o arm/app/fd.o arm/app/events.o: ../include/pios/input.h
 arm/app/console.o arm/app/fd.o: ../include/pios/console_actions.h

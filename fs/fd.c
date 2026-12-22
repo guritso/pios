@@ -9,6 +9,7 @@
 #define PIOS_OVERLAY_DRIVER
 #include "pios/overlay.h"
 #include "pios/bin.h"
+#include "pios/battery.h"
 #include "pios/console_actions.h"
 #include "pios/fd.h"
 #include "pios/proc.h"
@@ -357,6 +358,8 @@ static int virtual_kind(const char *rooted)
         return INFO_KMSG;
     if (!strcmp(rooted, "/proc/console-actions"))
         return INFO_CONSOLE_ACTIONS;
+    if (!strcmp(rooted, "/proc/battery"))
+        return INFO_BATTERY;
     return 0;
 }
 
@@ -488,9 +491,9 @@ int fd_open(struct proc *p, const char *path, int flags)
         if (fd < 0)
             return fd;
         memset(v, 0, sizeof *v);
-        if (kind == INFO_CONSOLE_ACTIONS) {
+        if (kind == INFO_CONSOLE_ACTIONS || kind == INFO_BATTERY) {
             char tmp[CONSOLE_SNAPSHOT_CAP];
-            unsigned n = console_snapshot(tmp);
+            unsigned n = kind == INFO_BATTERY ? battery_snapshot(tmp) : console_snapshot(tmp);
             v->snapshot = malloc(n + 1);
             if (!v->snapshot)
                 return -ENOMEM_;
@@ -742,7 +745,7 @@ int fd_getdents(struct proc *p, int fd, char *name, uint32_t cap, int exact)
     if (d->kind != KDIR_FAT) {
         static const char *const root_names[] = {"tmp", "sd", "internal", "stock", "proc", "bin", "etc", "dev", "root"};
         static const char *const proc_names[] = {"version", "uptime", "meminfo",
-                                                 "tasks",   "net",    "kmsg", "console-actions"};
+                                                 "tasks",   "net",    "kmsg", "console-actions", "battery"};
         const char *s;
         if (d->kind == KDIR_ROOT) {
             if (d->pos >= sizeof root_names / sizeof *root_names)

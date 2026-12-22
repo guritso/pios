@@ -493,7 +493,7 @@ static const char *find_names(int tty, struct matches *m, char *parent, int dirs
     }
     if (!strcmp(full, "/proc")) {
         static const char *const nodes[] = {"version", "uptime", "meminfo", "tasks",
-                                            "net",     "kmsg", "console-actions", NULL};
+                                            "net",     "kmsg", "console-actions", "battery", NULL};
         for (unsigned i = 0; !dirs && nodes[i]; i++)
             candidate(m, nodes[i], 0);
         return NULL;
@@ -623,7 +623,7 @@ static const char *dispatch(enum terminal tty, const char *cmd, char *arg, char 
     if (IS("ls") && !strcmp(full, "/"))
         return "/tmp /sd /internal /stock /proc /bin /etc /root";
     if (IS("ls") && !strcmp(full, "/proc"))
-        return "version uptime meminfo tasks net kmsg console-actions";
+        return "version uptime meminfo tasks net kmsg console-actions battery";
     if (IS("ls") && !strcmp(full, "/bin")) {
         unsigned pos;
         if (!number(arg, &pos)) return "EINVAL";

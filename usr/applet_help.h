@@ -21,6 +21,7 @@ static const char *const usage[APP_COUNT] = {
     [APP_bt] = "bt [status]\n  bt pause | resume\n  bt reconnect\nControl from tty1.",
 #endif
     [APP_grep] = "grep [-F] TEXT [FILE]\nMatch literal text.",
+    [APP_battery] = "battery [status]\nRead battery telemetry.\nSee /proc/battery.",
     [APP_head] = "head [-n N] [FILE]\nPrint the first N lines.",
     [APP_tail] = "tail [-n N] [FILE]\nPrint the last N lines.",
     [APP_wc] = "wc [-l|-w|-c] [FILE]\nCount lines, words, bytes.",

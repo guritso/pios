@@ -1,5 +1,6 @@
 /* System multicall command names. Used by /bin, applets and the host catalog. */
 APP(bt)
+APP(battery)
 APP(cat)
 APP(clear)
 APP(cp)

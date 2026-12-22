@@ -1,0 +1,111 @@
+# Battery telemetry on the Vita IV
+
+Run **battery** (or **battery status**) on the phone or over SSH. Apps can open
+**/proc/battery** read-only and parse one newline-terminated key=value per row.
+Each open takes one fresh snapshot. Partial reads, seeks and dup() work on
+that same snapshot. There is no periodic poll, new syscall, charging service,
+battery policy or change to the power button. Stock charger settings, protection
+thresholds and the raw drop counter are never written.
+
+| Key | Meaning |
+| --- | --- |
+| present | PMU battery presence contact (1/0). Not the charge level. |
+| external | PMU charger-present flag. Does not prove current is flowing. |
+| vchg_ready | External charging voltage ready. Not "battery full." |
+| cv_low | Hardware low-current threshold indication during constant-voltage charging. Not a full/termination signal. |
+| vbat_ov, vchg_ov | Raw battery and external supply overvoltage flags. |
+| drop_count | Raw 12-bit VBAT drop **time** counter. No established conversion to events, duration, or cause. |
+| adc | Median of up to seven freshly completed 12-bit battery conversions. A single sample is used as-is; two middle samples are averaged when the count is even. |
+| adc_status, adc_samples | Acquisition result and number of fresh conversions completed. Normally `ok`, 7; `partial` means the four-millisecond per-attempt budget was reached after one or more conversions. No previous snapshot is reused. |
+| adc_ref_was_on, adc_reset_retry | Whether the analog die's 26 MHz output was enabled before the request, and whether a timed-out, initially disabled and unowned ADC needed its one reset/retry. These are acquisition diagnostics, not a battery health test. |
+| mV | Terminal voltage, calculated from factory ADC calibration on this board. |
+| estimated_pct | Voltage-based single-cell estimate, not a fuel or coulomb gauge. It may fall under game/radio load and recover afterwards. |
+
+A field can be **unknown** independently of the others. Removing the battery
+invalidates voltage/percentage, not the charger flags or the drop counter.
+There is no invented zero on a bus error or invented percentage when plugged
+in. Missing/disagreeing calibration still permits raw readings. The percentage
+is suppressed on external power, on charger-ready/CV/overvoltage flags, or
+outside the credible cell-voltage range. For the best estimate read the phone
+at rest after disconnecting external power. Voltage is **not** state of health,
+capacity in mAh, contact quality or charge current. An instantaneous loss of
+power cannot reliably be logged by a device that has just turned off.
+
+For an ADC failure, `adc_reg` identifies the failing ADI offset. The
+`adc_initial_ctrl`, `adc_initial_irq` and `adc_initial_done` fields carry
+the initial register values when available. `busy` means SW-RUN is set and
+its completion is not signaled; `irq-owned` means the SW conversion IRQ
+was already enabled; `in-reset` means the ADC module is held in reset.
+None of those cases is cleared by force. Other results distinguish missing
+or removed packs, failed ADI access or config readback, clear/conversion
+timeouts, invalid rail-to-rail codes, and restoration failures. On a timeout
+`adc_last_ctrl` and `adc_last_done` show the state observed before cleanup.
+
+## Evidence and scope
+
+* The project's SC6531E device specification (§5.2.6.1, §12.7, §13.1.1.88,
+  .90, .106) locates AUXADC at 0x82001300, analog-global at 0x82001400,
+  and the documented status fields. The ADI read reply must echo the same
+  offset; a busy, missing or mismatched reply does not mean an absent battery.
+* In the project's original 4 MiB Vita flash dumps (manifest in backup/),
+  the Thumb routine at flash offset 0x2b384 takes the middle of seven
+  channel-2, scale-0 readings. The voltage path calls it at 0x2ba58 and
+  then uses the two-point linear converter at 0x2b204. This is the board's
+  internal charger measurement path, not a guess based on a generic
+  channel label. The ADC routines around 0x10f28–0x110c8 select, run,
+  poll and acknowledge single conversions. Stock 0x11052 acknowledges
+  SW-DONE before each trigger. A completed, masked result left by boot is
+  not a new observation: discard its flag, wait for RAW to fall, trigger,
+  wait for RAW to rise, then read DATA. An in-flight conversion or active
+  interrupt owner is not disturbed. The driver bounds ADI and converter
+  polling and allows four milliseconds per acquisition attempt. Its timeout
+  uses the same 1 ms system counter as stock (0xf0d8, 0x8100300c);
+  0x1107c checks for more than one elapsed tick.
+* The original `ADC` descriptor at 0x8de48 names ADI and supplies callbacks
+  at 0x2c6fe (module bit 5 in +0x408 and clock bits 5:6 in +0x40c) and
+  0x2c752 (ADC-only reset). Stock ADC init 0x10f8c invokes both enable
+  and reset. The separate stock `ADIE_CLK_26M` descriptor at 0x8dc18
+  enables the analog die clock via +0x534 bit 8 (callback 0x2c378;
+  specification §13.1.1.78). The driver borrows only this output-enable
+  bit with its local gates while sampling, preserving XTL wait and
+  deep-sleep policy. It never resets ADI itself.
+* If the first conversion never completes, the driver retries at most once
+  using the ADC-only reset (+0x414 bit 5). It only does this if the converter
+  was disabled on entry, with no run, pending results, or enabled ADC IRQs.
+  It will not commandeer an already enabled engine or clear another client's
+  pending status. Each attempt is bounded; read/seek/dup reuse the snapshot
+  without retrying. The borrowed register bits are restored before return,
+  including after failures.
+* This exact factory layout has redundant calibration at flash offsets
+  0x3adc78 and 0x3bdc80: **3600 mV at 3008 counts; 4200 mV at 3504** in
+  the supplied dumps. The driver reads the actual points from the identified
+  stock flash on each new snapshot. It verifies the layout, live NV item
+  0x18e header and size, adjacent markers,
+  matching copies, references and sane raw span. Unknown layouts do not
+  silently inherit those ADC numbers. Calibration is never written.
+* Percent is **not** factory-calibrated: it interpolates the illustrative
+  4.2 V Li-ion voltage/percentage curve provided with the request. It never
+  uses charging voltage to infer a full pack. Although the stock backup also
+  contains two 12-entry voltage tables, voltage thresholds alone don't prove
+  their percentage mapping for this battery. No historical PiOS project,
+  previous driver's measurements or borrowed calibration was used.
+
+## Validation
+
+Run make check-battery. Host tests read the stock NV fixture and inject
+absent batteries, charger states, bad calibration, stale masked completion,
+delayed acknowledge, missing reference, a cold sequencer requiring reset,
+unchanged unrelated reset/clock bits, active IRQ owners, partial sampling, ADC saturation,
+timeouts and mid-transaction failures. ARM tests run the resident applet and the
+/proc file and exercise the actual hardware code with an explicitly
+**simulated** ADI bus. The normal emulator has no battery and reports
+unknown rather than posing as a charged phone.
+
+Physical validation on Vita IV, 2026-12-22 (build c695aa83): with USB attached,
+the driver reported present=1, external=1, ADC median 3180 and 3808 mV,
+seven valid samples and no reset retry. After disconnect, external=0 and the
+median was 3136–3137 (3755–3756 mV), giving a voltage-based estimate of 31%.
+The raw VBAT drop-time count was 59 in both cases. The reference clock was
+initially disabled and enabling it temporarily resolved the earlier conversion
+timeout; the ADC reset retry was not needed. This validates sensing on this
+device, not the accuracy of the estimated state of charge or its capacity.

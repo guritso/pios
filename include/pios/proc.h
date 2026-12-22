@@ -104,6 +104,7 @@ enum {
     INFO_NET,
     INFO_KMSG,
     INFO_CONSOLE_ACTIONS,
+    INFO_BATTERY,
 };
 
 enum {
