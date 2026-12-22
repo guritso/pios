@@ -32,7 +32,7 @@ static int base_on_front;
 static int previous_valid;
 #include "drivers/video/font.h"
 
-enum { CELL_W = 6, CELL_H = 12, COLS = HEIGHT / CELL_W, ROWS = WIDTH / CELL_H - 2 };
+enum { CELL_W = 6, CELL_H = 12, COLS = HEIGHT / CELL_W, ROWS = WIDTH / CELL_H - 1 };
 
 __attribute__((noinline, used)) static void line_at(int x, int y, const char *text, uint16_t color)
 {

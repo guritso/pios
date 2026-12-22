@@ -42,9 +42,10 @@ Each top-level shell command starts a process group. Its descendants inherit
 the PGID across spawn and exec. SYS_GETPGRP returns the calling PGID.
 The tty tracks the active group for a foreground request. Ctrl+C sends
 SIGINT to members of that group on the same tty. The shell waits for that group, including silent graphical programs.
-Ctrl+Z requests SIGTSTP. On the phone hold Dial for 600 ms, release it
-and press 9 to suspend or 2 to interrupt. Stopping a display owner gives
-tty1 the screen and keys back. Its device descriptors stay exclusive.
+Ctrl+Z requests SIGTSTP. At the physical terminal, tap the left softkey
+and then 9 to suspend a foreground terminal program. Red interrupts a
+graphics owner; Fn+OK suspends it and selects tty1. Stopping a display owner gives
+the local terminal the screen and keys back. Its device descriptors stay exclusive.
 Restoring the last frame requires a temporary 40 KiB allocation. If memory
 is exhausted the next application frame redraws the display.
 
@@ -134,9 +135,10 @@ with bounded queues and backpressure.
   PTY sessions deliver signals through input bytes and share one stream
   for visible output from all jobs. Ctrl+C interrupts the foreground group,
   Ctrl+Z stops it and Ctrl+D delivers canonical EOF.
-- On tty1 use the keypad editor with # or OK to send a line to a waiting
-  reader. Hold Dial, release it and press 3 for EOF. Raw readers receive
-  individual keys. Display owners keep their dedicated input device.
+- On a local VT, use OK to send a canonical line. Tap the left softkey and
+  then 3 for EOF. In raw mode the keypad emits bytes (arrows are ANSI escape
+  sequences). Graphical programs keep their raw key-event device. See the
+  [physical terminal keymap](keypad-console.md).
 
 See [termios.h](../include/pios/termios.h) and [user.h](../usr/user.h).
 The PiOS ABI implements TCGETS, TCSETS, TCSETSW, TCSETSF, TIOCGWINSZ,

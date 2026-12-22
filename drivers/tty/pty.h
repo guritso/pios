@@ -7,6 +7,7 @@ struct pty {
     struct winsize size;
     int foreground, session, alt_owner;
     uint32_t alt_saved_lflag;
+    uint8_t line_open;
     unsigned head, ready, edit, start, used;
     /* A separate EOF marker keeps every byte, including NUL, representable. */
     uint16_t input[PTY_QUEUE];

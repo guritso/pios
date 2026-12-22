@@ -62,7 +62,9 @@ __attribute__((noinline, used)) void schedule(unsigned now)
     uptime_ms = now;
     if (!started) {
         klog("kernel", "scheduler", "ready");
+        console_boot_status(0, "Started", "scheduler");
         started = 1;
+        console_boot_end();
     }
     if (online != link) {
         if (!online) {

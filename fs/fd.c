@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #define PIOS_DISPLAY_DRIVER
 #include "pios/display.h"
@@ -8,6 +9,7 @@
 #define PIOS_OVERLAY_DRIVER
 #include "pios/overlay.h"
 #include "pios/bin.h"
+#include "pios/console_actions.h"
 #include "pios/fd.h"
 #include "pios/proc.h"
 #include "pios/storage.h"
@@ -37,7 +39,42 @@ struct kvirt {
     uint8_t kind;
     uint32_t off;
     struct bin_image *app;
+    char *snapshot;
+    unsigned snapshot_len;
 };
+
+/* Cooperative console producer and FD_OPEN consumer. The retained verbs
+ * are bounded, with modulo-2^32 sequence numbers for gap detection.
+ * Only a new open observes new gestures; duplicated descriptors share
+ * one immutable snapshot and position as for any file description. */
+enum { CONSOLE_EVENTS = 16, CONSOLE_SNAPSHOT_CAP = 512 };
+static const char *const console_verbs[] = {
+    "shot", "play-pause", "previous", "next", "volume-up", "volume-down"
+};
+static uint8_t console_events[CONSOLE_EVENTS];
+static uint32_t console_head;
+static unsigned console_count;
+
+__attribute__((used, noinline)) void console_action_emit(enum console_action action)
+{
+    if ((unsigned)action >= sizeof console_verbs / sizeof *console_verbs)
+        return;
+    console_events[console_head % CONSOLE_EVENTS] = (uint8_t)action;
+    ++console_head;
+    if (console_count < CONSOLE_EVENTS) ++console_count;
+}
+
+static unsigned console_snapshot(char *out)
+{
+    unsigned used = (unsigned)sprintf(out, "v1 %u\n", (unsigned)console_head);
+    uint32_t seq = console_head - console_count;
+    for (unsigned i = 0; i < console_count; ++i, ++seq) {
+        const char *verb = console_verbs[console_events[seq % CONSOLE_EVENTS]];
+        /* Each line needs at most 10 + 1 + 11 + 1 bytes. */
+        used += (unsigned)sprintf(out + used, "%u %s\n", (unsigned)(seq + 1), verb);
+    }
+    return used;
+}
 
 struct kpipe {
     uint8_t used;
@@ -293,6 +330,7 @@ int fd_close(struct proc *p, int fd)
                 kvirts[idx].refs--;
             if (!kvirts[idx].refs) {
                 bin_release(kvirts[idx].app);
+                free(kvirts[idx].snapshot);
                 memset(&kvirts[idx], 0, sizeof kvirts[idx]);
             }
         }
@@ -317,6 +355,8 @@ static int virtual_kind(const char *rooted)
         return INFO_NET;
     if (!strcmp(rooted, "/proc/kmsg"))
         return INFO_KMSG;
+    if (!strcmp(rooted, "/proc/console-actions"))
+        return INFO_CONSOLE_ACTIONS;
     return 0;
 }
 
@@ -448,6 +488,15 @@ int fd_open(struct proc *p, const char *path, int flags)
         if (fd < 0)
             return fd;
         memset(v, 0, sizeof *v);
+        if (kind == INFO_CONSOLE_ACTIONS) {
+            char tmp[CONSOLE_SNAPSHOT_CAP];
+            unsigned n = console_snapshot(tmp);
+            v->snapshot = malloc(n + 1);
+            if (!v->snapshot)
+                return -ENOMEM_;
+            memcpy(v->snapshot, tmp, n + 1);
+            v->snapshot_len = n;
+        }
         v->used = 1;
         v->refs = 1;
         v->kind = (uint8_t)kind;
@@ -552,7 +601,8 @@ long fd_read(struct proc *p, int fd, void *buf, uint32_t len)
             return -EBADF_;
         struct kvirt *v = &kvirts[e->index];
         char tmp[512];
-        int total = v->app ? (int)v->app->size : proc_info_text(v->kind, tmp, sizeof tmp);
+        int total = v->app ? (int)v->app->size : v->snapshot ? (int)v->snapshot_len :
+                    proc_info_text(v->kind, tmp, sizeof tmp);
         if (total < 0)
             return total;
         if (v->off >= (uint32_t)total)
@@ -563,7 +613,7 @@ long fd_read(struct proc *p, int fd, void *buf, uint32_t len)
             int rc = bin_read(v->app, v->off, buf, n);
             if (rc) return rc;
         } else {
-            memcpy(buf, tmp + v->off, n);
+            memcpy(buf, (v->snapshot ? v->snapshot : tmp) + v->off, n);
         }
         v->off += n;
         return (long)n;
@@ -657,7 +707,8 @@ long fd_lseek(struct proc *p, int fd, int32_t offset, int whence)
             return -EBADF_;
         struct kvirt *v = &kvirts[e->index];
         char tmp[512];
-        int total = v->app ? (int)v->app->size : proc_info_text(v->kind, tmp, sizeof tmp);
+        int total = v->app ? (int)v->app->size : v->snapshot ? (int)v->snapshot_len :
+                    proc_info_text(v->kind, tmp, sizeof tmp);
         if (total < 0)
             return total;
         long long base;
@@ -691,7 +742,7 @@ int fd_getdents(struct proc *p, int fd, char *name, uint32_t cap, int exact)
     if (d->kind != KDIR_FAT) {
         static const char *const root_names[] = {"tmp", "sd", "internal", "stock", "proc", "bin", "etc", "dev", "root"};
         static const char *const proc_names[] = {"version", "uptime", "meminfo",
-                                                 "tasks",   "net",    "kmsg"};
+                                                 "tasks",   "net",    "kmsg", "console-actions"};
         const char *s;
         if (d->kind == KDIR_ROOT) {
             if (d->pos >= sizeof root_names / sizeof *root_names)
@@ -705,7 +756,7 @@ int fd_getdents(struct proc *p, int fd, char *name, uint32_t cap, int exact)
             s = bin_name(d->pos++);
             if (!s) return 0;
         } else {
-            if (d->pos >= 6)
+            if (d->pos >= sizeof proc_names / sizeof *proc_names)
                 return 0;
             s = proc_names[d->pos++];
         }

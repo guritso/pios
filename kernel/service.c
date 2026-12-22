@@ -97,11 +97,19 @@ static void advance(struct service *s)
     }
     s->request = 0;
     klog("service", s->name, describe(s));
+    if (s->boot_start) {
+        s->boot_start = 0;
+        console_boot_result(0, on ? "Started" : "Stopped", s->name);
+    }
     return;
 failed:
     s->request = 0;
     s->failed = 1;
     klog("service", s->name, "failed");
+    if (s->boot_start) {
+        s->boot_start = 0;
+        console_boot_result(-1, "Start", s->name);
+    }
 }
 
 void services_poll(void)
@@ -127,4 +135,6 @@ void service_register(struct service *s)
     }
     *tail = s;
     enqueue(s, SERVICE_START);
+    s->boot_start = console_boot_active();
+    if (s->boot_start) console_boot_status(1, "Starting", s->name);
 }

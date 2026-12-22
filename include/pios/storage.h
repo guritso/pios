@@ -24,6 +24,7 @@ void disk_report(char *, unsigned);
 int eject_sd(void);
 int sd_swap_health(void);
 int sd_health(const char *origin); /* Preflight FAT state before managed writes. */
+int sd_create_root_home(void); /* Create a missing account home on a healthy SD. */
 void copy_tick(void);
 int copy_busy(void);
 #define PATH_CAP 160

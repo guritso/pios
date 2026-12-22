@@ -123,7 +123,8 @@ __attribute__((noinline, used)) void shell(enum terminal tty, const char *input,
                 tasks[i].paused = IS("stop");
                 if (i == TASK_NET && tasks[i].paused) net_offline();
                 klog("sched", cmd, tasks[i].name);
-                strcpy(out, "OK");
+                if (tty != TTY_LOCAL) strcpy(out, "OK");
+                else *out = 0;
             }
     } else if (IS("echo"))
         strcpy(out, arg);
@@ -165,9 +166,9 @@ __attribute__((noinline, used)) void shell(enum terminal tty, const char *input,
 
 #endif
 
-void shell_tab(char *line, char *choices)
+void shell_tab_tty(int tty, char *line, char *choices)
 {
-    static const char *const builtins[] = {"cd", "exit", "help", "run", "export", "unset"};
+    static const char *const builtins[] = {"cd", "exit", "help", "run", "export", "unset", "."};
     const char *names[64];
     unsigned n = 0;
     for (unsigned i = 0; i < sizeof builtins / sizeof *builtins; i++)
@@ -175,5 +176,10 @@ void shell_tab(char *line, char *choices)
     for (unsigned i = 0; n + 1 < sizeof names / sizeof *names && bin_name(i); i++)
         names[n++] = bin_name(i);
     names[n] = NULL;
-    complete_local(line, choices, names);
+    complete_tty(tty, line, choices, names);
+}
+
+void shell_tab(char *line, char *choices)
+{
+    shell_tab_tty(TTY_LOCAL, line, choices);
 }

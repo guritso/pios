@@ -551,7 +551,7 @@ def display_phone(layout):
                         lcd.blit(glyph, (2 * x + 12 * i, 2 * y - 1))
                 cursor = frame.cursor if frame else vita.cursor_x
                 if cursor >= 0:
-                    pg.draw.rect(lcd, (74, 251, 0), (2 * cursor, 230, 2, 20))
+                    pg.draw.rect(lcd, (255, 255, 255), (2 * cursor, 230, 2, 20))
         light = frame.light if frame else vita.light
         lcd.set_alpha(36 + int(219 * (light / 100) ** 0.4))
         if not native or layout.phone.size == PHONE.size:
@@ -562,7 +562,7 @@ def display_phone(layout):
     # The central rocker is one physical group with separate matrix codes.
     mouse = pg.mouse.get_pos()
     for x, y, code, caption, color in (
-        (48, 389, 8, "Scroll", fg),
+        (48, 389, 8, "Ctrl", fg),
         (266, 389, 9, "Delete", fg),
         (48, 437, 1, "Tab", green),
         (266, 437, 2, "Cancel", "#ff9494"),
@@ -614,9 +614,9 @@ def display_phone(layout):
             "pqrs",
             "tuv",
             "wxyz",
-            "delete",
+            "shift",
             "space",
-            "send",
+            "text/nav",
         ]
     ):
         x, y = 48 + i % 3 * 109, 490 + i // 3 * 51
@@ -748,6 +748,7 @@ def phone_keys(*keys):
 
 def run_window():
     global native, last, mouse_key, release_power, remote_focus, selected, screen
+    fn_pc = False
     while True:
         tick()
         buttons = display()
@@ -763,6 +764,13 @@ def run_window():
             tab = active_tab()
             if event.type == pg.QUIT:
                 return
+            if event.type == pg.WINDOWFOCUSLOST and fn_pc:
+                fn_pc = False
+                phone_keys(-0x2b)
+            if event.type == pg.KEYUP and event.key == pg.K_F8 and fn_pc:
+                fn_pc = False
+                phone_keys(-0x2b)
+                continue
             if ssh and event.type == pg.VIDEORESIZE:
                 width, height = MIN_WINDOW
                 if event.w < width or event.h < height:
@@ -793,7 +801,7 @@ def run_window():
                 else:
                     release_power = True
                 if mouse_key:
-                    if event.type == pg.WINDOWFOCUSLOST and mouse_key in (1, 13):
+                    if event.type == pg.WINDOWFOCUSLOST:
                         # Losing focus must never submit a pending OK or trigger Tab.
                         phone_keys(0)
                     phone_keys(-mouse_key)
@@ -824,13 +832,20 @@ def run_window():
                                     release_power = False
                                     vita.power_pressed = True
                             elif isinstance(cmd, int):
-                                if cmd in (1, 4, 5, 13):
-                                    mouse_key = cmd
+                                mouse_key = cmd
                                 phone_keys(cmd)
                             else:
                                 send(cmd)
             if event.type == pg.KEYDOWN and not off:
                 ctrl_mod = bool(event.mod & pg.KMOD_CTRL)
+                if not remote_focus and event.key == pg.K_F8:
+                    if not fn_pc: phone_keys(0x2b)
+                    fn_pc = True
+                    continue
+                if fn_pc and event.unicode in tuple("0123456789#"):
+                    code = ord(event.unicode)
+                    phone_keys(code, -code)
+                    continue
                 if ssh and event.key == pg.K_F6:
                     remote_focus = not remote_focus
                     continue
@@ -948,11 +963,11 @@ def run_window():
                         tab.caret += 1
                     continue
                 if event.key in (pg.K_RETURN, pg.K_KP_ENTER):
-                    phone_keys(ord("#"))
+                    phone_keys(13, -13)
                 elif event.key == pg.K_F1:
-                    phone_keys(8)
+                    phone_keys(8, -8)
                 elif event.key == pg.K_BACKSPACE:
-                    phone_keys(9)
+                    phone_keys(9, -9)
                 elif (
                     not ctrl_mod
                     and len(event.unicode) == 1

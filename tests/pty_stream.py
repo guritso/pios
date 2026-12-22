@@ -32,8 +32,20 @@ assert rpc("@pty 00180050") == "OK"
 assert rpc("pwd") == "EBUSY: pty"
 assert rpc("@iozz") == "EINVAL"
 assert send(until=prompt) == prompt
-assert send(b"cd /\r", b"/ $ ").endswith(b"/ $ ")
-assert send(b"cd /tmp\r", prompt).endswith(prompt)
+assert send(b"cd /\r", b"/ $ ") == b"cd /\r\n/ $ "
+assert send(b"export HOME=/tmp\r", b"/ $ ").endswith(b"/ $ ")
+assert send(b"cd\r", b"~ $ ") == b"cd\r\n~ $ "
+assert send(b"export HOME=/root\r", prompt).endswith(prompt)
+assert send(b"cd /tmp\r", prompt) == b"cd /tmp\r\n/tmp $ "
+assert send(b"mkdir empty\r", prompt) == b"mkdir empty\r\n/tmp $ "
+assert send(b"ls empty\r", prompt) == b"ls empty\r\n..\r\n/tmp $ "
+assert b"\r\n0\r\n" in send(b"ls empty | wc -l\r", prompt)
+assert send(b"ls --all empty\r", prompt) == b"ls --all empty\r\n/tmp $ "
+assert send(b"touch empty/f\r", prompt) == b"touch empty/f\r\n/tmp $ "
+assert send(b"ls empty\r", prompt) == b"ls empty\r\nf\r\n/tmp $ "
+assert send(b"rm empty/f\r", prompt) == b"rm empty/f\r\n/tmp $ "
+assert send(b"rmdir empty\r", prompt) == b"rmdir empty\r\n/tmp $ "
+assert b"ENOENT" in send(b"ls empty\r", prompt)
 assert b"\x1b[2J\x1b[3J\x1b[H" in send(b"clear\r", prompt)
 assert b"24 80" in send(b"stty size\r", prompt)
 assert rpc("@pty 00100028") == "OK"
@@ -58,7 +70,8 @@ assert b"/tmp\r\n" in send(b"pd\033[Dw\r", prompt)
 assert b"1 2 8" in send(b"echo one two | wc\r", prompt)
 assert b"5\r\n" in send(b"echo ping | grep pin | wc -c\r", prompt)
 assert b"a|b" in send(b"echo 'a|b' | cat\r", prompt)
-assert b"ENOENT" in send(b"cat | unknown\r", prompt)
+assert b"unknown: command not found" in send(b"cat | unknown\r", prompt)
+assert b"\r\n127\r\n" in send(b"echo $?\r", prompt)
 assert b"\r\n/tmp\r\n" in send(b"pwd\r", prompt)
 send(b"cat /bin/sh | wc -c\r", prompt)
 size = int(send(b"cat /bin/sh | wc -c\r", prompt).splitlines()[1])
@@ -140,9 +153,9 @@ def keys(events):
         now += 50
         v.call("schedule", now)
     return [s for _,_,s,_ in v.lines]
-assert ">" in keys([*map(lambda c: 256+ord(c), "cat"), 13, -13, 0])
+assert "> " in keys([*map(lambda c: 256+ord(c), "cat"), 13, -13, 0])
 assert "x" in keys([256+ord("x"), 13, -13, 0, 0])
-assert "$" in keys([0x104, 0, 0])
+assert any(row.endswith(" $ ") for row in keys([0x104, 0, 0]))
 
 v.close()
 print("ARM PTY, signals, pipelines, raw bytes and keypad stdin OK")

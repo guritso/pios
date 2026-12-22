@@ -34,6 +34,26 @@ class Tests(unittest.TestCase):
         self.assertTrue(reply.startswith("done\n"), reply)
         return reply[5:]
 
+    def completed_command(self, command):
+        """Drain the actual foreground protocol, including CPU slices."""
+        reply = self.cmd(command)
+        ticket = foreground_id(reply)
+        if ticket is None:
+            return reply
+        data = bytearray()
+        for _ in range(256):
+            reply = self.cmd("@wait " + ticket)
+            if reply.startswith("done\n"):
+                data.extend(reply[5:].encode())
+                return data.decode()
+            elif reply.startswith("pending\n\x1elog "):
+                data.extend(reply[len("pending\n\x1elog "):].encode())
+            elif reply.startswith("pending\n\x1ehex "):
+                data.extend(bytes.fromhex(reply[len("pending\n\x1ehex "):]))
+            else:
+                self.assertTrue(reply == "pending" or reply.startswith("pending\n"), reply)
+        self.fail((command, ticket, "foreground did not complete", reply))
+
     def local(self, line):
         self.v.cpu.mem_write(self.v.buffer, line.encode() + bytes(1))
         self.v.call("shell_service", 0, self.v.buffer, self.v.buffer + 256)
@@ -113,6 +133,7 @@ class Tests(unittest.TestCase):
         before = self.v.frames
         self.v.call("schedule", 50)
         self.assertEqual(self.v.frames, before)
+        self.v.events.append(-ord("2"))
         self.cmd("start lcd")
         self.v.call("schedule", 100)
         self.assertGreater(self.v.frames, before)
@@ -120,9 +141,13 @@ class Tests(unittest.TestCase):
 
     def test_user_shell_process(self):
         self.assertIn("PID PPID STATE", self.cmd("procs"))
-        lines = self.cmd("procs").splitlines()
-        shell = next(line for line in lines[1:] if line.endswith(" sh"))
-        self.assertEqual(shell.split()[3], "remote")
+        shells = {tty: (int(pid), int(ppid)) for pid, ppid, _, tty, _, name in self.processes()
+                  if name == "sh"}
+        self.assertIn("remote", shells)
+        self.assertIn("tty1", shells)
+        self.assertNotEqual(shells["remote"][0], shells["tty1"][0])
+        self.assertEqual(shells["remote"][1], 0)
+        self.assertEqual(shells["tty1"][1], 0)
         self.assertNotIn("proc shell fallback", self.cmd("dmesg"))
         self.assertEqual(self.cmd("run /tmp/missing.elf"), "ENOENT")
 
@@ -149,6 +174,8 @@ class Tests(unittest.TestCase):
         from unicorn import UC_HOOK_CODE
 
         self.assertIn("CPU unavailable (emu)", self.cmd("cpu"))
+        shell_pid = next(row[0] for row in self.processes()
+                         if row[3] == "remote" and row[-1] == "sh")
         self.v.cpu.mem_map(0x81003000, 4096)
         self.v.put(self.v.addr["platform"], 0)
         clock = 0xFFFFFE00
@@ -160,15 +187,16 @@ class Tests(unittest.TestCase):
 
         addr = self.v.addr["sys_timer_ms"]
         self.v.cpu.hook_add(UC_HOOK_CODE, advance, None, addr, addr)
-        self.assertIn("CPU sampling", self.cmd("cpu"))
+        self.assertIn("CPU sampling", self.completed_command("cpu"))
         clock = (clock + 975) & 0xFFFFFFFF
-        result = self.cmd("cpu")
+        result = self.completed_command("cpu")
         self.assertIn("CPU proc ", result)
         self.assertIn("PID CPU% MS KiB", result)
         first = result.splitlines()[0].split()
         self.assertAlmostEqual(float(first[2][:-1]) + float(first[4][:-1]), 100.0)
-        pid, pct, ms, kib = result.splitlines()[2].split()
-        self.assertEqual(pid, "1")
+        pid, pct, ms, kib = next(row.split() for row in result.splitlines()[2:]
+                                 if row.split()[0] == shell_pid)
+        self.assertEqual(pid, shell_pid)
         self.assertGreater(float(pct), 0)
         # CPU is sampled by a new transient child each time. The total
         # includes both the persistent shell and the short-lived applets.
@@ -182,8 +210,8 @@ class Tests(unittest.TestCase):
             reply = self.cmd("@open")
             self.assertTrue(reply.startswith("tty "), reply)
             ids.append(str(int(reply.split()[1], 16)))
-        self.assertIn("[offset ", self.cmd("cpu 0"))
-        counters = cpu_counters(self.cmd)
+        self.assertIn("[offset ", self.completed_command("cpu 0"))
+        counters = cpu_counters(self.completed_command)
         self.assertTrue(all(pid in counters for pid in ids), counters)
         self.assertTrue(all(counters[pid][2] > 0 for pid in ids))
 
@@ -198,6 +226,8 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.cmd("swapon --show"), "No active swap")
 
     def test_top(self):
+        self.cmd("tty")
+        shells = {tty: pid for pid, _, _, tty, _, name in self.processes() if name == "sh"}
         lines = self.cmd("top").splitlines()
         self.assertTrue(lines[0].startswith("top "))
         self.assertTrue(lines[0].endswith(" ms"))
@@ -210,18 +240,27 @@ class Tests(unittest.TestCase):
         pages = int(info[2].split("/")[-1])
         self.assertEqual(total, heap // 1024 + pages * 4)
         self.assertGreater(used, 0)
-        self.assertTrue(any(l.startswith(("p 1 0 ready remote", "p 1 0 block remote")) for l in lines))
-        self.assertTrue(any(l.startswith("p 2 1 run remote") and l.endswith(" top") for l in lines))
+        rows = [l.split() for l in lines if l.startswith("p ")]
+        for tty in ("remote", "tty1"):
+            sh = next((r for r in rows if r[1] == shells[tty]), None)
+            self.assertIsNotNone(sh, lines)
+            self.assertEqual((sh[2], sh[4], sh[-1]), ("0", tty, "sh"))
+            self.assertIn(sh[3], ("ready", "block"))
+        top = next(r for r in rows if r[-1] == "top")
+        self.assertEqual((top[2], top[3], top[4]), (shells["remote"], "run", "remote"))
+        self.assertNotIn(top[1], shells.values())
         self.assertTrue(any(l.startswith("t 2 tty1 run") for l in lines))
         self.assertTrue(any(" lcd " in l for l in lines))
 
     def test_fslog_and_unknown(self):
         self.cmd("write flg.txt data")
-        self.assertIn("fs.pts0 write OK", self.cmd("dmesg"))
         self.cmd("rm /tmp/flg.txt")
-        self.assertIn("fs.pts0 rm OK", self.cmd("dmesg"))
         self.cmd("nope")
-        self.assertIn("sh.pts0 unknown command ENOENT", self.cmd("dmesg"))
+        # Boot records can fill the first legacy reply. Use the real log
+        # stream to check the latest events, without truncating the check.
+        self.assertEqual(self.cmd("dmesg --all > /tmp/test-log"), "")
+        for event in ("fs.pts0 write OK", "fs.pts0 rm OK", "sh.pts0 unknown command ENOENT"):
+            self.assertIn(event, self.cmd(f"grep -F '{event}' /tmp/test-log"))
         self.assertEqual(self.cmd("cat /proc/kmsg"), self.cmd("dmesg"))
 
     def test_observed_state(self):
@@ -251,20 +290,20 @@ class Tests(unittest.TestCase):
 
     def test_keypad(self):
         before = self.v.pixels()
-        # Multi-tap "ps": one 7, pause, four 7s, then enter.
-        for time, key in zip([40, 800, 840, 880, 920, 960], "77777#"):
-            self.v.events.append(ord(key))
-            self.v.call("schedule", time)
+        # Multi-tap "ps": one 7, pause, four 7s, then OK.
+        self.key(ord("7"))
+        self.step(720)
+        self.key(*([ord("7")] * 4))
+        self.assertEqual(self.prompt(), "ps")
+        self.key(13)
         self.assertNotEqual(before, self.v.pixels())
-        self.assertIn(
-            b"TID TASK", bytes(self.v.cpu.mem_read(self.v.addr["history"], 8 * 27))
-        )
+        self.assertTrue(any("TID TASK" in t for _, _, t, _ in self.v.lines))
 
     def key(self, *keys):
         for key in keys:
             self.v.events.append(key if isinstance(key, int) else 256 + ord(key))
             self.step()
-            if key in (1, 4, 5, 13):
+            if isinstance(key, int) and key < 256:
                 self.v.events.append(-key)
                 self.step()
 
@@ -272,8 +311,19 @@ class Tests(unittest.TestCase):
         self.now = getattr(self, "now", 0) + delta
         self.v.call("schedule", self.now)
 
+    def prompt_line(self):
+        # A nonzero command status draws the literal '$' as a separate red
+        # glyph, leaving the following cell blank instead of drawing a space.
+        return "".join(t + (" " if t == "$" and color == 0xf800 else "")
+                       for _, y, t, color in self.v.lines if y == 114)
+
     def prompt(self):
-        return "".join(t for x, y, t, _ in self.v.lines if y == 114 and x > 2)
+        line = self.prompt_line()
+        # The prompt can be horizontally scrolled out of view.
+        return line.split(" $ ", 1)[1] if " $ " in line else line
+
+    def has_prompt(self):
+        return self.prompt_line().endswith(" $ ")
 
     def test_live_top(self):
         self.key(*"top", 13)
@@ -287,7 +337,7 @@ class Tests(unittest.TestCase):
         self.assertNotEqual(stamp(), first)
         self.key(0x103)
         self.step(1100)
-        self.assertIn("$", [t for _, _, t, _ in self.v.lines])
+        self.assertTrue(self.has_prompt(), self.v.lines)
         self.key(*"tty", 13)
         self.assertIn("tty1", [t for _, _, t, _ in self.v.lines])
 
@@ -314,7 +364,7 @@ class Tests(unittest.TestCase):
             self.key(4)
         self.assertTrue(any(t.startswith("top ") for t in lines()))
         self.key(0x103)
-        self.assertIn("$", lines())
+        self.assertTrue(self.has_prompt(), lines())
 
     def test_bluetooth_commands_and_local_control(self):
         self.assertIn("bt", self.list_bin())
@@ -373,38 +423,35 @@ class Tests(unittest.TestCase):
         self.assertEqual(self.cmd("@poll"), "")
         self.step(550)
         self.finish("ping:gateway", "pong")
-        self.hold(1)
-        self.key(ord("2"))
+        self.key(8, ord("2"))
         self.step(2000)
         self.assertEqual(self.cmd("@poll"), "")
-        self.assertIn("$", [t for _, _, t, _ in self.v.lines])
+        self.assertTrue(self.has_prompt(), self.v.lines)
 
     def test_cursor(self):
         def bar(x):
             pixels = memoryview(self.v.pixels()).cast("H")
             return list(pixels[x * 128 + 3 : x * 128 + 13])
 
-        self.assertEqual(bar(14), [0x4FC0] * 10)
+        self.assertEqual(bar(44), [0xffff] * 10)
         frames = self.v.frames
         self.step(440)
         self.assertEqual(self.v.frames, frames)
         self.step(80)
-        self.assertEqual(bar(14), [0] * 10)
+        self.assertEqual(bar(44), [0] * 10)
         self.key("t", "o", "u", 1)
         self.assertEqual(self.prompt(), "touch ")
-        self.assertEqual(bar(50), [0x4FC0] * 10)
+        self.assertEqual(bar(80), [0xffff] * 10)
         self.step(520)
-        self.assertEqual(bar(50), [0] * 10)
+        self.assertEqual(bar(80), [0] * 10)
         self.step(500)
-        self.assertEqual(bar(50), [0x4FC0] * 10)
+        self.assertEqual(bar(80), [0xffff] * 10)
         self.key(*("x" * 23))
-        self.assertEqual(bar(158), [0x4FC0] * 10)
-        self.key(8)
-        before = self.v.frames
+        self.assertEqual(bar(152), [0xffff] * 10)
         self.step(540)
-        self.assertEqual(before, self.v.frames)
-        self.key(13)
-        self.assertEqual(bar(158), [0x4FC0] * 10)
+        self.assertEqual(bar(152), [0] * 10)
+        self.step(500)
+        self.assertEqual(bar(152), [0xffff] * 10)
 
     def hold(self, code=13):
         self.v.events.append(code)
@@ -415,31 +462,27 @@ class Tests(unittest.TestCase):
 
     def test_ctrl_sticky_and_codes(self):
         self.key(*"ec alfa beta")
-        self.hold(1)
-        self.assertIn("Ctrl", str(self.v.lines))
+        self.key(8)
+        self.assertNotIn("Ctrl", str(self.v.lines))
         self.assertEqual(self.prompt(), "ec alfa beta")
         self.key(4, "x")
-        self.assertNotIn("Ctrl", str(self.v.lines))
         self.assertEqual(self.prompt(), "xec alfa beta")
-        self.hold(1)
+        self.key(8)
         self.key(5, "!")
         self.assertEqual(self.prompt(), "xec alfa beta!")
-        self.hold(1)
+        self.key(8)
         self.key(ord("*"))
         self.assertEqual(self.prompt(), "xec alfa ")
-        self.hold(1)
+        self.key(8)
         self.key(ord("4"), "z")
         self.assertEqual(self.prompt(), "xec zalfa ")
-        self.hold(1)
+        self.key(8)
         self.key(ord("6"), "!")
         self.assertEqual(self.prompt(), "xec zalfa !")
-        self.hold(1)
+        self.key(8)
         self.key(1)
-        self.assertNotIn("Ctrl", str(self.v.lines))
         self.assertEqual(self.prompt(), "xec zalfa !")
-        self.hold(1)
-        self.hold(1)
-        self.assertNotIn("Ctrl", str(self.v.lines))
+        self.key(8, 8)
         # Direct PC Ctrl codes work without toggling sticky Ctrl.
         self.key(0x101, 0x11D, 0x10B)
         self.assertEqual(self.prompt(), "xec ")
@@ -448,61 +491,84 @@ class Tests(unittest.TestCase):
         self.key(0x105, "3", 0x115)
         self.assertEqual(self.prompt(), "")
         self.key(*"hi", 13)
-        self.assertIn("hi", [r[2] for r in self.v.lines])
-        self.hold(1)
-        self.key(8)
-        self.assertNotIn("hi", [r[2] for r in self.v.lines])
+        self.assertIn("/tmp $ hi", [r[2] for r in self.v.lines])
+        self.key(8, ord("0"))
+        self.assertNotIn("/tmp $ hi", [r[2] for r in self.v.lines])
         self.key(*"abc", 0x103)
         self.assertEqual(self.prompt(), "")
 
     def test_keypad_case(self):
-        self.hold(1)
-        self.key(ord("1"), ord("2"), ord("2"))
+        self.key(ord("*"), ord("2"), ord("2"))
         self.assertEqual(self.prompt(), "B")
-        self.hold(1)
-        self.key(ord("1"), ord("2"), ord("2"))
+        self.hold(ord("2"))
+        self.hold(ord("2"))
         self.assertEqual(self.prompt(), "B22")
-        self.hold(1)
-        self.key(ord("1"), ord("2"))
+        self.key(ord("*"), ord("2"))
         self.assertEqual(self.prompt(), "B22a")
+        self.key(ord("0"), ord("0"))
+        self.assertEqual(self.prompt(), "B22a  ")
+        self.key(9)
+        self.hold(ord("0"))
+        self.assertEqual(self.prompt(), "B22a 0")
+        self.hold(9)
+        self.assertEqual(self.prompt(), "B22a ")
+        for letter, key in zip("adgjmptw", "23456789"):
+            self.key(0x103, ord(key))
+            self.assertEqual(self.prompt(), letter)
+            self.key(0x103)
+            self.hold(ord(key))
+            self.assertEqual(self.prompt(), key)
+        self.key(0x103)
+        for symbol in "./-_|~":
+            self.key(ord("1"))
+            self.assertEqual(self.prompt(), symbol)
+        self.key(0x103)
+        self.hold(ord("1"))
+        self.assertEqual(self.prompt(), "1")
+        self.key(0x103)
+        self.hold(ord("*"))
+        self.assertIn("Symbol 1/", self.prompt())
+        self.key(13)
+        self.assertEqual(self.prompt(), ".")
+        self.hold(ord("*"))
+        self.key(5, 9)
+        self.assertEqual(self.prompt(), ".")
 
     def test_edit_rocker(self):
         self.key(*"echo ac")
-        self.hold()
-        self.assertIn("Edit   ^ left   v right", str(self.v.lines))
+        self.key(ord("#"))
         self.assertEqual(self.prompt(), "echo ac")
-        self.key(4, ord("2"), ord("2"))
+        self.key(ord("4"), ord("#"), ord("2"), ord("2"))
         self.assertEqual(self.prompt(), "echo abc")
-        self.assertEqual(self.v.cursor_x, 14 + 7 * 6)
-        self.key(9, "x", 5, "!")
+        self.assertEqual(self.v.cursor_x, 44 + 7 * 6)
+        self.key(9, "x", ord("#"), ord("6"), "!")
         self.assertEqual(self.prompt(), "echo axc!")
-        self.hold()
-        self.assertNotIn("Edit   ^ left   v right", str(self.v.lines))
-        self.key(13)
+        self.key(ord("5"))
         self.assertIn("axc!", [r[2] for r in self.v.lines])
-        self.key(*"ab", 6, 4, 5, "x")
-        self.assertEqual(self.prompt(), "axb")
+        self.key(*"ab", ord("1"), "x", ord("7"), "y")
+        self.assertEqual(self.prompt(), "xaby")
+        self.key(ord("#"))
 
     def test_edit_tab_and_pan(self):
         self.key(*"ec ok", 6, 6, 6, 1)
         self.assertEqual(self.prompt(), "echo ok")
         self.key(13, *("a" * 28), *([6] * 28), 6, 9, "b")
-        self.assertEqual(self.prompt(), "b" + "a" * 23)
-        self.assertEqual(self.v.cursor_x, 20)
+        self.assertEqual(self.prompt(), "b" + "a" * 18)
+        self.assertEqual(self.v.cursor_x, 50)
         self.key(*([7] * 30), "c")
-        self.assertEqual(self.prompt(), "a" * 23 + "c")
-        self.assertEqual(self.v.cursor_x, 158)
+        self.assertEqual(self.prompt(), "a" * 24 + "c")
+        self.assertEqual(self.v.cursor_x, 152)
 
     def test_hold_scroll(self):
         self.v.cpu.mem_write(
             self.v.buffer, "\n".join(f"row{i}" for i in range(25)).encode() + b"\0"
         )
         self.v.call("output", self.v.buffer)
-        self.key("z", 8)
+        self.key("z")
         self.v.events.append(4)
         self.step()
         self.assertIn("row16", [r[2] for r in self.v.lines])
-        self.step(320)
+        self.step(500)
         self.assertIn("row16", [r[2] for r in self.v.lines])
         self.step(80)
         self.step(100)
@@ -587,7 +653,15 @@ class Tests(unittest.TestCase):
         self.step()
         pending = self.v.addr["shutdown_pending"]
         self.assertFalse(self.v.cpu.mem_read(pending, 1)[0])
-        self.step(60)
+        self.assertIn("Power off? OK / Back", [t for _, _, t, _ in self.v.lines])
+        self.key(9)
+        self.assertFalse(self.v.cpu.mem_read(pending, 1)[0])
+        self.v.power_pressed = True
+        self.step()
+        self.step(600)
+        self.v.power_pressed = False
+        self.step()
+        self.key(13)
         self.assertTrue(self.v.cpu.mem_read(pending, 1)[0])
 
     def test_scrollback(self):
@@ -595,17 +669,18 @@ class Tests(unittest.TestCase):
             self.v.buffer, "\n".join(f"row{i}" for i in range(80)).encode() + b"\0"
         )
         self.v.call("output", self.v.buffer)
-        self.key("a", 8, 4)
-        self.assertIn("row71", [r[2] for r in self.v.lines])
-        self.key(5)
+        self.key("a", ord("#"), ord("3"))
+        self.assertIn("row70", [r[2] for r in self.v.lines])
+        self.key(ord("9"))
         self.assertIn("row79", [r[2] for r in self.v.lines])
-        self.key(*([4] * 66))
-        self.assertIn("row8", [r[2] for r in self.v.lines])
-        self.key(13)
+        self.key(ord("3"), ord("1"))
+        self.assertIn("row7", [r[2] for r in self.v.lines])
+        self.key(ord("7"))
+        self.assertIn("row79", [r[2] for r in self.v.lines])
         self.assertEqual(self.prompt(), "a")
-        self.key(9, *"clear", 13, 8, 4)
+        self.key(ord("#"), 9, *"clear", 13, ord("#"), ord("3"))
         self.assertNotIn("row", str(self.v.lines))
-        self.key(13, 4)
+        self.key(ord("2"))
         self.assertEqual(self.prompt(), "clear")
 
     def test_independent_terminals(self):
@@ -625,7 +700,7 @@ class Tests(unittest.TestCase):
         self.v.call("schedule", 31_080)
         self.assertEqual(self.v.frames, frames)
         self.assertEqual(self.v.pixels(), before)
-        self.v.events.extend([256 + ord("y"), ord("#")])
+        self.v.events.extend([256 + ord("y"), 13])
         self.v.call("schedule", 31_120)
         self.v.call("schedule", 31_160)
         self.assertIn("tty1", [r[2] for r in self.v.lines])
@@ -635,7 +710,7 @@ class Tests(unittest.TestCase):
         for i, ch in enumerate("get example", 1):
             self.v.events.append(256 + ord(ch))
             self.v.call("schedule", i * 10)
-        self.v.events.append(ord("#"))
+        self.v.events.append(13)
         self.v.call("schedule", 120)
         self.finish("get:example", "local-result")
         self.v.call("schedule", 200)
@@ -876,11 +951,53 @@ class Tests(unittest.TestCase):
         for i, c in enumerate("clear", 2):
             self.v.events.append(256 + ord(c))
             self.v.call("schedule", i * 40)
-        self.v.events.append(ord("#"))
+        self.v.events.append(13)
         self.v.call("schedule", 280)
         self.assertEqual(
-            [line[2] for line in self.v.lines], ["PiOS   ARM emulated", "$"]
+            [line[2] for line in self.v.lines], ["/tmp $ "]
         )
+
+    def test_local_tty_prompt(self):
+        self.assertIn("Welcome to PiOS.", [line[2] for line in self.v.lines])
+        self.assertNotIn("ARM emulated", str(self.v.lines))
+        self.assertNotIn("BT connected", str(self.v.lines))
+        self.key(*"echo $HOME", 13)
+        self.assertIn("/root", [line[2] for line in self.v.lines])
+        self.key(*"mkdir /tmp/sub", 13, *"cd /tmp/sub", 13)
+        rows = [line[2] for line in self.v.lines]
+        self.assertEqual(rows[-2:], ["/tmp $ cd /tmp/sub", "/tmp/sub $ "])
+        self.assertEqual(self.v.lines[-1][1] - self.v.lines[-2][1], 16)
+        self.key(*"cd", 13)
+        self.assertIn("ENODEV", [line[2] for line in self.v.lines])
+        self.assertEqual(self.prompt_line(), "/tmp/sub $ ")
+        self.assertTrue(any(y == 114 and text == "$" and color == 0xf800
+                            for _, y, text, color in self.v.lines))
+        self.key(*"export HOME=/tmp", 13, *"cd", 13, *"pwd", 13)
+        self.assertIn("/tmp", [line[2] for line in self.v.lines])
+        self.key(*"export HOME=/root", 13, *"cd /tmp/sub", 13)
+        self.key(*"clear", 13)
+        self.assertEqual([line[2] for line in self.v.lines], ["/tmp/sub $ "])
+
+    def test_local_empty_ls_and_mutations(self):
+        self.key(*"mkdir /tmp/empty", 13)
+        self.assertEqual([line[2] for line in self.v.lines][-2:],
+                         ["/tmp $ mkdir /tmp/empty", "/tmp $ "])
+        self.key(*"ls /tmp/empty", 13)
+        self.assertEqual([line[2] for line in self.v.lines][-2:], ["..", "/tmp $ "])
+        self.key(*"cd /tmp/empty", 13, *"touch a", 13, *"ls", 13)
+        self.assertEqual([line[2] for line in self.v.lines][-2:], ["a", "/tmp/empty $ "])
+        self.key(*"rm a", 13)
+        self.assertEqual([line[2] for line in self.v.lines][-2:],
+                         ["/tmp/empty $ rm a", "/tmp/empty $ "])
+        self.key(*"ls", 13)
+        self.assertEqual([line[2] for line in self.v.lines][-2:], ["..", "/tmp/empty $ "])
+        self.key(*"ls /missing", 13)
+        self.assertEqual([text for _, y, text, _ in self.v.lines if y < 114][-1], "ENOENT")
+        self.assertEqual(self.prompt_line(), "/tmp/empty $ ")
+        self.assertTrue(any(y == 114 and text == "$" and color == 0xf800
+                            for _, y, text, color in self.v.lines))
+        self.assertEqual(self.cmd("ls /tmp/empty"), "..")
+        self.assertEqual(self.cmd("ls /tmp/empty 0"), "(empty)")
 
     def test_ping(self):
         ticket = self.submit("ping")
@@ -995,16 +1112,23 @@ class Tests(unittest.TestCase):
     def test_queue_process_exit(self):
         old = self.submit("get example")
         self.assertEqual(self.poll("get:example"), old)
-        pid = int(next(row[0] for row in self.processes() if row[-1] == "sh"))
+        shells = {tty: int(pid) for pid, _, _, tty, _, name in self.processes() if name == "sh"}
+        pid = shells["remote"]
+        local_pid = shells["tty1"]
         self.assertEqual(self.v.call("proc_kill", pid, 9), 0)
         self.v.call("proc_run")
         self.assertEqual(self.cmd(wire_reply(old, "old owner")), "ENOENT")
         self.assertEqual(self.result(old), "ECANCELED")
         self.assertFalse(any(row[-1] == "get" for row in self.processes()))
+        self.assertEqual(self.local("tty"), "tty1")
+        self.assertTrue(any(int(row[0]) == local_pid and row[3] == "tty1" and row[-1] == "sh"
+                            for row in self.processes()))
         new = self.submit("get ip")
         self.assertNotEqual(new, old)
         self.assertEqual(self.finish("get:ip", "new owner"), new)
         self.assertEqual(self.cmd("@wait " + old), "ENOENT")
+        self.assertTrue(any(row[3] == "remote" and row[-1] == "sh" and int(row[0]) != pid
+                            for row in self.processes()))
 
     def test_bin_namespace(self):
         self.assertIn("/bin", self.cmd("ls /").split())
@@ -1132,7 +1256,8 @@ class Tests(unittest.TestCase):
 
             # Drive the board accounting path with a simulated timer. This
             # verifies the timing/reporting logic, not real handset speed.
-            from unicorn import UC_HOOK_CODE
+            from unicorn import UC_HOOK_CODE, UC_HOOK_INTR
+            from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R7
             self.v.cpu.mem_map(0x81003000, 4096)
             self.v.irq_every = 0
             self.v.put(self.v.addr["platform"], 0)
@@ -1145,9 +1270,55 @@ class Tests(unittest.TestCase):
 
             addr = self.v.addr["sys_timer_ms"]
             self.v.cpu.hook_add(UC_HOOK_CODE, advance, None, addr, addr)
-            result = self.cmd("run bench stress 1")
-            self.assertIn("CPU stress:", result)
-            self.assertIn("Peak bench CPU: 100.0%", result)
+            # The explicit clock advances on every hardware timer read,
+            # including scheduler work. Deferred foreground completion
+            # therefore includes real (fixture) loop/other-process time.
+            # Independently integrate the intervals passed to the CPU
+            # accounting boundary, not its reported counters or load.
+            attributed, samples = {}, []
+            before = pending_pid = None
+
+            def running_pid(cpu):
+                proc = int.from_bytes(cpu.mem_read(self.v.addr["current"], 4), "little")
+                # The ARM struct proc begins with a 32-bit next pointer, then pid.
+                return int.from_bytes(cpu.mem_read(proc + 4, 4), "little") if proc else 0
+
+            def sampled(cpu, number, _):
+                nonlocal pending_pid
+                if number == 2 and cpu.reg_read(UC_ARM_REG_R7) == 37: # SYS_CPU
+                    pending_pid = running_pid(cpu)
+
+            def accounted(cpu, pc, size, data):
+                nonlocal before, pending_pid
+                now, pid = cpu.reg_read(UC_ARM_REG_R0), running_pid(cpu)
+                if before is not None:
+                    attributed[pid] = attributed.get(pid, 0) + ((now - before) & 0xffffffff)
+                before = now
+                if pid and pending_pid == pid:
+                    samples.append((pid, now, attributed.get(pid, 0)))
+                    pending_pid = None
+
+            self.v.cpu.hook_add(UC_HOOK_INTR, sampled)
+            addr = self.v.addr["charge_cpu"]
+            self.v.cpu.hook_add(UC_HOOK_CODE, accounted, None, addr, addr)
+            result = self.completed_command("run bench stress 1")
+            self.assertIn("CPU stress: 262144 iterations", result)
+            self.assertIn("checksum: 2009472051", result)
+            self.assertGreaterEqual(len(samples), 2, samples)
+            self.assertEqual(len({row[0] for row in samples}), 1, samples)
+            elapsed = samples[-1][2] - samples[0][2]
+            peaks = []
+            for (_, t0, c0), (_, t1, c1) in zip(samples, samples[1:]):
+                dt, busy = t1 - t0, c1 - c0
+                self.assertGreaterEqual(dt, 100)
+                self.assertGreater(busy, 0)
+                self.assertLessEqual(busy, dt)
+                peaks.append((1000 * busy + dt // 2) // dt)
+            peak = max(peaks)
+            self.assertGreaterEqual(elapsed, 1000)
+            self.assertIn(f"CPU: {elapsed} ms", result)
+            self.assertIn(f"{262144 // elapsed} kiter/s", result)
+            self.assertIn(f"Peak bench CPU: {peak // 10}.{peak % 10}%", result)
             self.assertIn("exit 0", result)
 
     def test_pkg_self_update_and_progress(self):
@@ -1245,7 +1416,7 @@ class Tests(unittest.TestCase):
         stopped = self.submit("pkg install hello")
         self.cmd("@pkgpoll")
         self.assertEqual(self.cmd(next(packet_stream(stopped, image))), "OK")
-        self.assertEqual(self.local("stop net"), "OK")
+        self.assertEqual(self.local("stop net"), "")
         self.assertEqual(self.result(stopped), "ENETDOWN")
         self.assertEqual(self.cmd("@pkg " + stopped + " end"), "ENOENT")
         self.assertNotIn("hello", self.list_bin())

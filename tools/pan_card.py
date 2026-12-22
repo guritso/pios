@@ -35,11 +35,17 @@ def main():
     folder.mkdir(exist_ok=True)
     (args.mount / "root").mkdir(exist_ok=True)
     files = {}
+    if not (folder / "motd").exists():
+        files["motd"] = b"Welcome to PiOS.\n"
+    if not (folder / "profile").exists():
+        files["profile"] = (b"# PiOS login shell defaults\n"
+                            b"# Uncomment to disable the status-colored prompt:\n"
+                            b"# PROMPT_STATUS_COLOR=0\n")
     if not (folder / "host.der").exists() and not (folder / "ssh.pwd").exists():
         password = getpass.getpass("New SSH password for root: ")
         if not 1 <= len(password.encode()) <= 256 or password != getpass.getpass("Repeat: "):
             parser.error("invalid or mismatched password")
-        files = credentials(password)
+        files.update(credentials(password))
     elif not all((folder / name).is_file() for name in ("host.der", "ssh.pwd")):
         parser.error("incomplete SSH credentials")
     if addr is not None and (folder / "nap.mac").exists():

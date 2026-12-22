@@ -198,7 +198,7 @@ class Disks(unittest.TestCase):
         self.release_tmp(pid)
         self.ok("umount /tmp", "mount /tmp")
         self.assertIn("/tmp FAT12 (sparse RAM)", self.cmd("mount"))
-        self.assertEqual(self.cmd("ls /tmp"), "(empty)")
+        self.assertEqual(self.cmd("ls /tmp"), "..")
         pid = self.hold_tmp("/tmp", 64)
         self.assertEqual(self.cmd("mount /tmp sd"), "EBUSY")
         self.release_tmp(pid)
@@ -211,7 +211,7 @@ class Disks(unittest.TestCase):
         self.assertEqual(self.cmd("cat /sd/PIOS-TMP/T0000000/work/log"), "old")
         self.boot(auto_tmp=True)
         self.assertIn("/sd/PIOS-TMP/T0000002", self.cmd("mount"))
-        self.assertEqual(self.cmd("ls /tmp"), "(empty)")
+        self.assertEqual(self.cmd("ls /tmp"), "..")
         self.assertEqual(self.cmd("cat /sd/PIOS-TMP/T0000000/work/log"), "old")
         self.ok("umount /tmp", "umount /sd")
 
@@ -535,7 +535,7 @@ class Disks(unittest.TestCase):
             "rm /sd/a",
         )
         self.boot()
-        self.assertEqual(self.cmd("ls /sd"), "(empty)")
+        self.assertEqual(self.cmd("ls /sd"), "..")
 
     def test_nv_overlay(self):
         self.format_image(16)

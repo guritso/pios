@@ -275,7 +275,7 @@ int vfs_lookup(const char *base, const char *in, char *rooted, char *native)
 }
 
 #ifndef __arm__
-static const char *list(const char *name, unsigned skip, char *out)
+static const char *list(const char *name, unsigned skip, int ordinary, char *out)
 {
     DIR dir;
     FILINFO info;
@@ -301,11 +301,12 @@ static const char *list(const char *name, unsigned skip, char *out)
         }
         len += sprintf(out + len, "%s%s\n", s, info.fattrib & AM_DIR ? "/" : "");
     }
-    f_closedir(&dir);
+    FRESULT closed = f_closedir(&dir);
+    if (!rc) rc = closed;
     if (len && out[strlen(out) - 1] == '\n')
         out[strlen(out) - 1] = 0;
-    if (!*out)
-        strcpy(out, "(empty)");
+    if (!*out && !rc)
+        strcpy(out, ordinary && !i ? ".." : "(empty)");
     return rc ? fs_error(rc) : NULL;
 }
 
@@ -471,10 +472,10 @@ static void candidate(struct matches *m, const char *name, int directory)
         strcat(m->choices, " ...");
 }
 
-static const char *find_names(struct matches *m, char *parent, int dirs)
+static const char *find_names(int tty, struct matches *m, char *parent, int dirs)
 {
     char full[PATH_CAP], native[PATH_CAP];
-    if (!path(TTY_LOCAL, parent, full))
+    if (!path(tty, parent, full))
         return "EINVAL";
     if (!strcmp(full, "/")) {
         for (unsigned i = 0; i < FF_VOLUMES; i++)
@@ -492,7 +493,7 @@ static const char *find_names(struct matches *m, char *parent, int dirs)
     }
     if (!strcmp(full, "/proc")) {
         static const char *const nodes[] = {"version", "uptime", "meminfo", "tasks",
-                                            "net",     "kmsg",   NULL};
+                                            "net",     "kmsg", "console-actions", NULL};
         for (unsigned i = 0; !dirs && nodes[i]; i++)
             candidate(m, nodes[i], 0);
         return NULL;
@@ -520,7 +521,7 @@ static const char *find_names(struct matches *m, char *parent, int dirs)
 }
 
 /* Edit only the last token. Never execute or replace a partial scan. */
-void complete_local(char *line, char *choices, const char *const *commands)
+void complete_tty(int tty, char *line, char *choices, const char *const *commands)
 {
     *choices = 0;
     char buf[LINE];
@@ -563,7 +564,7 @@ void complete_local(char *line, char *choices, const char *const *commands)
         strcpy(prefix, base);
         *base = 0;
         m.prefix = prefix;
-        const char *error = find_names(&m, token, dirs);
+        const char *error = find_names(tty, &m, token, dirs);
         if (error) {
             strcpy(choices, error);
             return;
@@ -584,6 +585,11 @@ void complete_local(char *line, char *choices, const char *const *commands)
     }
     if (m.count == 1)
         *choices = 0;
+}
+
+void complete_local(char *line, char *choices, const char *const *commands)
+{
+    complete_tty(TTY_LOCAL, line, choices, commands);
 }
 
 #ifndef __arm__
@@ -612,7 +618,7 @@ static const char *dispatch(enum terminal tty, const char *cmd, char *arg, char 
     if (IS("ls") && !strcmp(full, "/"))
         return "/tmp /sd /internal /stock /proc /bin /etc /root";
     if (IS("ls") && !strcmp(full, "/proc"))
-        return "version uptime meminfo tasks net kmsg";
+        return "version uptime meminfo tasks net kmsg console-actions";
     if (IS("ls") && !strcmp(full, "/bin")) {
         unsigned pos;
         if (!number(arg, &pos)) return "EINVAL";
@@ -656,9 +662,10 @@ static const char *dispatch(enum terminal tty, const char *cmd, char *arg, char 
     if (mapping<=0) return mapping ? errno_text(mapping) : "ENOENT";
     if (IS("ls") || IS("cat")) {
         unsigned offset;
+        int ordinary = !*arg;
         if (!number(arg, &offset))
             return "EINVAL";
-        return IS("ls") ? list(src, offset, out) : read_text(src, offset, out);
+        return IS("ls") ? list(src, offset, ordinary, out) : read_text(src, offset, out);
     }
     if (IS("cd") || IS("mount")) {
         if (IS("mount") && !strcmp(full,"/tmp") && !strcmp(arg,"sd")) {
@@ -743,6 +750,7 @@ void files(enum terminal tty, const char *cmd, char *arg, char *out)
             (reply[0] == 'E' || !strcmp(reply, "OK") || !strcmp(reply, "queued: jobs")))
             klog(tty == TTY_LOCAL ? "fs.tty1" : "fs.pts0", cmd, reply);
         strcpy(out, reply);
+        if (tty == TTY_LOCAL && !strcmp(reply, "OK")) *out = 0;
     }
 }
 #endif

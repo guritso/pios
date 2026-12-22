@@ -60,7 +60,7 @@ USER_FLAGS = $(if $(filter 1,$(PAN)),-DPIOS_PAN) -Os -mthumb -march=armv5te -ffr
     -fno-asynchronous-unwind-tables -fno-unwind-tables -I../include \
     -Wl,-T,../arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-n -Wl,--strip-all
 arm/app/proc.o arm/app/pty.o: ../drivers/tty/pty.h ../include/pios/termios.h
-USER_DEPS = ../include/pios/termios.h ../usr/env.h ../arch/arm/Makefile ../usr/user.h ../usr/user_rt.c ../include/pios/proc.h ../arch/arm/user.ld
+USER_DEPS = ../include/pios/termios.h ../include/pios/tty.h ../usr/env.h ../arch/arm/Makefile ../usr/user.h ../usr/user_rt.c ../include/pios/proc.h ../arch/arm/user.ld
 
 $(SH_ELF): ../usr/shell_user.c ../usr/line_edit.h ../usr/cli.h ../usr/env.h $(USER_DEPS) | objdir
 	$(CC) $(USER_FLAGS) $< ../usr/user_rt.c -o $@
@@ -83,7 +83,9 @@ arm/app/proc.o: ../include/pios/display.h ../include/pios/overlay.h ../include/p
 arm/app/fd.o: ../include/pios/display.h ../include/pios/overlay.h ../include/pios/proc.h
 
 arm/app/console.o arm/app/fd.o arm/app/events.o: ../include/pios/input.h
+arm/app/console.o arm/app/fd.o: ../include/pios/console_actions.h
 $(filter-out arm/app/apps_elf.o arm/app/sh_elf.o,$(APP_OBJS1)): ../include/pios/proc.h
+$(filter-out arm/app/apps_elf.o arm/app/sh_elf.o,$(APP_OBJS1)): ../include/pios/tty.h
 
 ifeq ($(PAN_TEST),1)
 APP_CFLAGS += -DPAN_TEST

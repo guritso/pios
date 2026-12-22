@@ -52,16 +52,19 @@ static void provision(void)
         if (ok && (len == size || len == capacity) && !memcmp(buf, "VBT1", 4)) {
             char status[40];
             bt_test((struct bt_packet *)buf, status);
-            output(status);
+            klog("bt", "firmware", status);
             if (!strcmp(status, "BT 17.47.4")) {
 #ifdef PIOS_PAN
                 if (len == size || pan_setup(buf + size))
                     ready = pan_start(buf + size - 32);
-                else
+                else {
+                    klog("pan", "provision", "SD setup failed");
                     output("PAN SD setup failed");
+                }
 #else
                 if (!memcmp(buf + sizeof(struct bt_packet), (uint8_t[6]){0}, 6)) {
                     if (!remote_direct(buf + size - 32)) {
+                        klog("bt", "provision", "key unavailable");
                         output("Check /etc/vita.key");
                         goto done;
                     }
@@ -120,15 +123,18 @@ int main(void)
 #endif
     sys_data.page_reset = 1;
     sys_start();
+    console_boot_begin();
+    console_boot_status(0, "Initialized", "display");
     printf("PiOS: LCD started, entering proc_init\n");
     fflush(stdout);
     proc_init();
+    console_boot_status(0, "Initialized", "processes");
     printf("PiOS: proc_init returned, starting USB provisioning\n");
     fflush(stdout);
-    klog("kernel", "boot", "USB");
-    output("PiOS boot USB");
     refresh();
     provision();
+    console_boot_status(ready ? 0 : -1, ready ? "Provisioned" : "Provision", "BT");
+    refresh(); /* Offer an actual startup frame; a busy LCD returns immediately. */
     fstab_boot();
 #ifdef PIOS_PAN
     if (ready) {
@@ -140,8 +146,6 @@ int main(void)
     klog("bt", "provision", ready ? "ready" : "unavailable");
     printf("PiOS USB done, BT=%d\n", ready);
     fflush(stdout);
-    output("help   # enter");
-    output("* erase  2-9 abc");
     unsigned start = sys_timer_ms();
     while (!shutdown_pending)
         schedule(sys_timer_ms() - start);

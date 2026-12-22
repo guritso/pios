@@ -1,6 +1,7 @@
 /* PiOS command lexer, foreground launcher, and directory state. */
 #include "cli.h"
 #include "env.h"
+#include "pios/tty.h"
 
 /* Independent of the old 112-byte command-message protocol. */
 enum { SHELL_LINE_CAP = 512 };
@@ -21,7 +22,11 @@ struct redirect { uint16_t path; uint8_t fd, flags; };
 static struct redirect redirects[SHELL_LINE_CAP / 2 + 1];
 static unsigned nredirect, last_job;
 static int background;
-static int pipeline, stage_pid, command_status, one_shot;
+static int pipeline, stage_pid, command_status, previous_status, one_shot;
+static unsigned source_depth;
+enum { SOURCE_LEVELS = 4 };
+struct source_buffer { char text[SHELL_LINE_CAP], bytes[128]; };
+static struct source_buffer *source_buffers;
 
 static void shell_error(int rc)
 {
@@ -73,11 +78,32 @@ static int split(char *s, char **argv)
             argv[argc++] = out;
         }
         char quote = 0;
+        /* An unquoted tilde is a prefix only at the start of a word.
+         * Do not expand quoted '~', ~user or embedded tildes. */
+        if (*s == '~' && (!s[1] || s[1] == '/' || s[1] == ' ' || s[1] == '\t' ||
+                          s[1] == '<' || s[1] == '>' || s[1] == '&')) {
+            const char *home = getenv("HOME");
+            if (home) {
+                ++s;
+                while (*home) {
+                    if (out == end) return -E2BIG_;
+                    *out++ = *home++;
+                }
+            }
+        }
         while (*s && (quote || (*s != '&' && *s != '>' && *s != '<' && *s != ' ' && *s != '\t'))) {
             char c = *s++;
             if (c == quote) { quote = 0; continue; }
             if (!quote && (c == '"' || c == 39)) { quote = c; continue; }
-            if (quote != 39 && c == '$' && (identifier(*s, 1) || *s == '{')) {
+            if (quote != 39 && c == '$' && (*s == '?' ||
+                (*s == '{' && s[1] == '?' && s[2] == '}'))) {
+                s += *s == '?' ? 1 : 3;
+                char number[4] = "";
+                unsigned count = 0;
+                append_uint(number, &count, sizeof number, (unsigned)previous_status & 255u);
+                if ((unsigned)(end - out) < count) return -E2BIG_;
+                for (unsigned i = 0; i < count; ++i) *out++ = number[i];
+            } else if (quote != 39 && c == '$' && (identifier(*s, 1) || *s == '{')) {
                 int braces = *s == '{';
                 s += braces;
                 char *start = s;
@@ -171,7 +197,7 @@ static void help(int argc, char **argv)
     if (fd < 0) { shell_error(fd); return; }
     char out[OUT_CAP] = "", name[PROC_NAME];
     unsigned used = 0, pos = 0;
-    if (!offset) append_text(out, &used, sizeof out, "cd exit help run export unset fg bg wait kill disown");
+    if (!offset) append_text(out, &used, sizeof out, "cd exit help run export unset . fg bg wait kill disown");
     int kind;
     while ((kind = sys_getdents(fd, name, sizeof name)) > 0) {
         if (kind != 1 || pos++ < offset) continue;
@@ -224,7 +250,7 @@ static void wait_child(int pid, unsigned id, int legacy)
 {
     int status = 0, rc;
     do { rc = sys_wait(pid, &status); } while (rc == -EINTR_);
-    command_status = status;
+    command_status = status < 0 ? 128 - status : status;
     if (rc < 0) shell_error(rc);
     else if (status == -SIGTSTP) {
         if (!id) id = ++last_job;
@@ -269,6 +295,7 @@ static int jobs(int argc, char **argv)
         if (wait) {
             int status, rc = sys_wait(j.pid, &status);
             if (rc < 0) { shell_error(rc); return 1; }
+            if (target) command_status = status < 0 ? 128 - status : status;
         }
     }
     if (list) return !!cursor; /* keep the file-copy applet available */
@@ -284,11 +311,31 @@ static int jobs(int argc, char **argv)
     return 1;
 }
 
+static void exec_error(const char *name, int rc, int legacy)
+{
+    if (!legacy && rc == -ENOENT_) {
+        sys_fslog(FSLOG_UNKNOWN, rc);
+        command_status = 127;
+        if (!tty_vt_number(sys_tty()) && !one_shot &&
+            svc3(SYS_FDTYPE, 0, 0, 0) == FD_CONSOLE && sys_ioctl(0, TIOCGPTY, 0) == 0)
+            err_text("ENOENT: help"); /* Legacy framed reply. */
+        else {
+            err_text(name);
+            err_text(": command not found");
+        }
+    } else {
+        shell_error(rc);
+        if (!legacy && (rc == -EACCES_ || rc == -EISDIR_)) command_status = 126;
+    }
+}
+
+static void source_builtin(int argc, char **argv);
+
 static void dispatch(int argc, char **argv)
 {
     if (pipeline) {
         stage_pid = exec_name(argc, argv, 0);
-        if (stage_pid < 0) shell_error(stage_pid);
+        if (stage_pid < 0) exec_error(argv[0], stage_pid, 0);
         return;
     }
     if (jobs(argc, argv)) return;
@@ -296,10 +343,11 @@ static void dispatch(int argc, char **argv)
         static const struct { const char *name, *usage; } builtins[] = {
             {"export", "export NAME[=VALUE]\nPass a variable to apps."},
             {"unset", "unset NAME\nRemove a variable."},
-            {"cd", "cd DIR\nChange directory.\n\n  cd /sd"},
+            {"cd", "cd [DIR]\nChange to DIR or HOME.\n\n  cd /sd"},
             {"exit", "exit\nEnd this shell."},
             {"help", "help [OFFSET]\nList commands.\n\n  cat --help"},
             {"run", "run APP [ARG ...]\nReport exit status.\n\n  run uname"},
+            {".", ". FILE\nRead commands into the current shell."},
         };
         for (unsigned i = 0; i < sizeof builtins / sizeof *builtins; ++i)
             if (str_eq(argv[0], builtins[i].name) &&
@@ -310,8 +358,12 @@ static void dispatch(int argc, char **argv)
         if (rc) shell_error(rc);
         return;
     }
+    if (str_eq(argv[0], ".")) {
+        source_builtin(argc, argv);
+        return;
+    }
     if (str_eq(argv[0], "exit")) {
-        unsigned code = 0;
+        unsigned code = (unsigned)previous_status;
         if (argc > 2 || (argc == 2 && !parse_u32(argv[1], &code))) {
             shell_error(-EINVAL_);
             return;
@@ -323,9 +375,19 @@ static void dispatch(int argc, char **argv)
         return;
     }
     if (str_eq(argv[0], "cd")) {
-        int rc = argc == 2 && *argv[1] ? sys_chdir(argv[1]) : -EINVAL_;
+        const char *dest = argc == 1 ? getenv("HOME") : argc == 2 ? argv[1] : 0;
+        if (argc == 1 && !dest) {
+            sys_fslog(FSLOG_CD, -EINVAL_);
+            command_status = 1;
+            err_text("cd: HOME not set");
+            return;
+        }
+        int rc = dest && *dest ? sys_chdir(dest) : -EINVAL_;
         sys_fslog(FSLOG_CD, rc);
-        if (rc) shell_error(rc); else if (!one_shot) put("OK");
+        if (rc) shell_error(rc);
+        else if (!one_shot && !tty_vt_number(sys_tty()) &&
+                 svc3(SYS_FDTYPE, 1, 0, 0) == FD_CONSOLE && sys_ioctl(0, TIOCGPTY, 0) == 0)
+            put("OK"); /* Legacy command/reply client, never a terminal byte stream. */
         return;
     }
     int legacy = str_eq(argv[0], "run");
@@ -336,11 +398,7 @@ static void dispatch(int argc, char **argv)
     int pid = argc > legacy ? exec_name(argc - legacy, argv + legacy, legacy) : -EINVAL_;
     if (pid < 0) {
         if (background) svc3(SYS_JOBCTL, JOB_PREPARE, 0, 0);
-        if (!legacy && pid == -ENOENT_) {
-            sys_fslog(FSLOG_UNKNOWN, pid);
-            command_status = 127;
-            err_text("ENOENT: help");
-        } else shell_error(pid);
+        exec_error(argv[0], pid, legacy);
         return;
     }
     if (background) {
@@ -367,7 +425,12 @@ static void execute(int argc, char **argv)
     for (unsigned i = 0; i < sizeof saved; i++) a[i] = b[i];
     int rc = 0;
     for (int i = 0; !rc && i < n; i++) rc = assign(argv[i], n < argc, 0);
-    if (!rc && n == argc) { put("OK"); return; }
+    if (!rc && n == argc) {
+        if (!source_depth && !one_shot && !tty_vt_number(sys_tty()) &&
+            svc3(SYS_FDTYPE, 1, 0, 0) == FD_CONSOLE && sys_ioctl(0, TIOCGPTY, 0) == 0)
+            put("OK"); /* Legacy command/reply protocol. */
+        return;
+    }
     if (rc) shell_error(rc);
     else dispatch(argc - n, argv + n);
     for (unsigned i = 0; i < sizeof saved; i++) b[i] = a[i];
@@ -418,6 +481,10 @@ static void stage(char *text, int in, int out)
 
 static void run_line(char *text)
 {
+    while (*text == ' ' || *text == '\t') ++text;
+    if (!*text || *text == '#') return;
+    previous_status = command_status;
+    command_status = 0; /* Builtins without output succeed, too. */
     char *parts[MAX_PIPES + 1] = {text};
     unsigned stages = 1;
     char quote = 0;
@@ -474,10 +541,219 @@ static void run_line(char *text)
 
 static void command_too_long(void)
 {
+    command_status = 2;
     err_text("E2BIG: command too long; not executed\n");
 }
 
+/* Source regular, newline-delimited shell commands on the same shell stack.
+ * This uses the actual parser/dispatcher; it is not an independent config
+ * grammar. The shell's existing syntax limitations still apply. */
+static int source_open(const char *name, int search)
+{
+    if (!*name) return -EINVAL_;
+    if (!search || has_slash(name)) return sys_open(name, O_RDONLY | FD_CLOEXEC);
+    const char *path = getenv("PATH");
+    if (!path) return -ENOENT_;
+    char file[PROC_PATH];
+    unsigned len = text_len(name);
+    while (*path) {
+        unsigned n = 0;
+        while (path[n] && path[n] != ':') ++n;
+        if (n && n + len + 2 <= sizeof file) {
+            for (unsigned i = 0; i < n; ++i) file[i] = path[i];
+            unsigned end = n;
+            if (file[end - 1] != '/') file[end++] = '/';
+            copy_str(file + end, name);
+            int fd = sys_open(file, O_RDONLY | FD_CLOEXEC);
+            if (fd != -ENOENT_ && fd != -ENOTDIR_) return fd;
+        }
+        path += n;
+        if (*path) ++path;
+    }
+    return -ENOENT_;
+}
+
+static char *source_strip_comment(char *s)
+{
+    while (*s == ' ' || *s == '\t') ++s;
+    char quote = 0;
+    int boundary = 1;
+    for (char *p = s; *p; ++p) {
+        if (quote) {
+            if (*p == quote) quote = 0;
+            boundary = 0;
+        } else if (*p == '#' && boundary) {
+            *p = 0;
+            break;
+        } else if (*p == '"' || *p == 39) {
+            quote = *p;
+            boundary = 0;
+        } else boundary = *p == ' ' || *p == '\t';
+    }
+    return s;
+}
+
+static int source_line(char *text)
+{
+    char *cmd = source_strip_comment(text);
+    if (!*cmd) return 0;
+    run_line(cmd);
+    if (sys_ioctl(1, TIOCGOPENLINE, 0) == 1) put("\n");
+    return 1;
+}
+
+static void source_path(const char *name, int search, int optional)
+{
+    /* Nested scripts retain parser call frames on the small process stack.
+     * Allocate shared scratch space only when sourcing an actual file and
+     * keep per-level input away from that stack. */
+    if (source_depth >= SOURCE_LEVELS) { shell_error(-E2BIG_); return; }
+    int fd = source_open(name, search);
+    if (fd < 0) {
+        if (!optional || (fd != -ENOENT_ && fd != -ENOTDIR_ && fd != -ENODEV_ && fd != -ENOTFAT_))
+            shell_error(fd);
+        return;
+    }
+    if (svc3(SYS_FDTYPE, fd, 0, 0) != FD_FAT) {
+        sys_close(fd);
+        shell_error(-EINVAL_);
+        return;
+    }
+    if (!source_buffers) {
+        int page = svc3(SYS_ALLOC_PAGE, 0, 0, 0);
+        if (page < 0) { sys_close(fd); shell_error(page); return; }
+        source_buffers = (struct source_buffer *)(uintptr_t)page;
+    }
+    struct source_buffer *frame = source_buffers + source_depth;
+    char *text = frame->text, *buf = frame->bytes;
+    unsigned used = 0;
+    int old_bg = background, old_stage = stage_pid;
+    ++source_depth;
+    int ran = 0;
+    command_status = optional ? 0 : previous_status;
+    for (;;) {
+        int n = sys_read(fd, buf, sizeof frame->bytes);
+        if (n < 0) { shell_error(n); break; }
+        if (!n) {
+            if (used) { text[used] = 0; ran |= source_line(text); }
+            if (!ran) command_status = 0;
+            break;
+        }
+        for (int i = 0; i < n; ++i) {
+            char c = buf[i];
+            if (c == '\r') continue;
+            if (c == '\n') {
+                text[used] = 0;
+                ran |= source_line(text);
+                used = 0;
+            } else if (!c || used == sizeof frame->text - 1) {
+                shell_error(!c ? -EINVAL_ : -E2BIG_);
+                goto done;
+            } else text[used++] = c;
+        }
+    }
+done:
+    sys_close(fd);
+    --source_depth;
+    background = old_bg;
+    stage_pid = old_stage;
+}
+
+static void source_builtin(int argc, char **argv)
+{
+    if (argc != 2 || background) { shell_error(-EINVAL_); return; }
+    source_path(argv[1], 1, 0);
+}
+
+/* ENV is parameter-expanded before it is used as a file name. This is
+ * deliberately not command substitution or a second eval pass. */
+static int expand_startup_path(const char *s, char *path)
+{
+    unsigned n = 0;
+    while (*s) {
+        if (*s != '$') {
+            if (n + 1 >= PROC_PATH) return -ENAMETOOLONG_;
+            path[n++] = *s++;
+            continue;
+        }
+        ++s;
+        int braces = *s == '{';
+        s += braces;
+        if (!identifier(*s, 1)) return -EINVAL_;
+        char key[PROC_PATH];
+        unsigned k = 0;
+        while (identifier(*s, 0)) {
+            if (k + 1 >= sizeof key) return -ENAMETOOLONG_;
+            key[k++] = *s++;
+        }
+        key[k] = 0;
+        if (braces && *s++ != '}') return -EINVAL_;
+        const char *v = getenv(key);
+        if (v) while (*v) {
+            if (n + 1 >= PROC_PATH) return -ENAMETOOLONG_;
+            path[n++] = *v++;
+        }
+    }
+    path[n] = 0;
+    return 0;
+}
+
+static void shell_startup(int login)
+{
+    char path[PROC_PATH];
+    if (login) {
+        if (!getenv("PROMPT_STATUS_COLOR")) {
+            char default_color[] = "PROMPT_STATUS_COLOR=1";
+            (void)assign(default_color, 1, 0);
+        }
+        source_path("/etc/profile", 0, 1);
+        const char *home = getenv("HOME");
+        if (home && *home) {
+            unsigned n = text_len(home);
+            if (n + sizeof "/.profile" <= sizeof path) {
+                copy_str(path, home);
+                copy_str(path + n, "/.profile");
+                source_path(path, 0, 1);
+            } else shell_error(-ENAMETOOLONG_);
+        }
+    }
+    const char *env = getenv("ENV");
+    if (env && *env) {
+        int rc = expand_startup_path(env, path);
+        if (rc < 0) shell_error(rc);
+        else if (*path) source_path(path, 0, 1);
+    }
+    command_status = 0;
+}
+
 #include "line_edit.h"
+
+/* Display MOTD only for an interactive login (argv[0] == "-sh").
+ * Do not add bytes to an SSH exec, non-PTY command stream, or subshell. */
+static void login_motd(void)
+{
+    char buf[128];
+    int fd = sys_open("/etc/motd", O_RDONLY);
+    if (fd < 0) {
+        put("Welcome to PiOS.\n");
+        return;
+    }
+    int n, last = '\n';
+    while ((n = sys_read(fd, buf, sizeof buf)) > 0) {
+        int pos = 0;
+        while (pos < n) {
+            int written = sys_write(1, buf + pos, n - pos);
+            if (written <= 0) {
+                sys_close(fd);
+                return;
+            }
+            pos += written;
+        }
+        last = buf[n - 1];
+    }
+    sys_close(fd);
+    if (last != '\n') put("\n");
+}
 
 __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
 {
@@ -490,16 +766,30 @@ __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
     }
     if (argc == 2 && cli_info("sh", argv[1], "sh [-c COMMAND]\nRead commands from stdin.\nType help for commands.", 1))
         sys_exit(0);
+    int login = argc == 1 && str_eq(argv[0], "-sh");
+    int startup_done = 0;
     for (;;) {
         int interactive = sys_ioctl(0, TIOCGPTY, 0) == 1;
+        int local = tty_vt_number(sys_tty()) &&
+                    svc3(SYS_FDTYPE, 0, 0, 0) == FD_CONSOLE;
+        if (!startup_done && (interactive || local)) {
+            if (login && interactive) login_motd();
+            shell_startup(login);
+            startup_done = 1;
+        }
         if (interactive) {
             int n = edit_command();
             if (n < 0) sys_exit(0);
             if (n) {
                 run_line(line);
-                put("\n");
+                if (sys_ioctl(1, TIOCGOPENLINE, 0) == 1) put("\n");
             }
             continue;
+        }
+        if (local) {
+            struct local_prompt prompt;
+            get_prompt(&prompt);
+            sys_ioctl(0, TIOCSETLOCALPROMPT, &prompt);
         }
         unsigned used = 0;
         int interrupted = 0, overflow = 0, eof = 0;
@@ -515,12 +805,12 @@ __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
             } else if (n == -EINTR_) { interrupted = 1; break; }
             else sys_exit(1);
         }
-        if (interrupted) continue;
+        if (interrupted) { command_status = 130; continue; }
         if (overflow) command_too_long();
         else if (used) {
             line[used] = 0;
             run_line(line);
         }
-        if (eof) sys_exit(!!overflow);
+        if (eof) sys_exit((unsigned)command_status & 255);
     }
 }

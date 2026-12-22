@@ -15,8 +15,7 @@ enum {
 #endif
     TASK_COPY, TASK_COUNT
 };
-/* tty1 and the legacy pane are permanent; pts1..3 are scoped to host sockets. */
-enum terminal { TTY_LOCAL, TTY_REMOTE, TTY_FIRST_TAB };
+#include "pios/tty.h"
 extern struct task tasks[TASK_COUNT];
 extern unsigned uptime_ms, light, heap_bytes;
 extern uintptr_t heap_base;
@@ -24,6 +23,14 @@ void meminfo(char *);
 int ram_usage_bytes(unsigned *used, unsigned *total);
 int sync_wall(const char *);
 void klog(const char *, const char *, const char *);
+void console_boot_begin(void);
+int console_boot_active(void);
+void console_boot_end(void);
+/* Actual lifecycle result: zero completed, positive pending, negative failed. */
+void console_boot_status(int result, const char *action, const char *name);
+/* Complete an operation which was actually queued during startup. */
+void console_boot_result(int result, const char *action, const char *name);
+void console_motd(void);
 void log_read(const char *, char *);
 void log_read_skip(unsigned, char *);
 enum platform { VITA_BOARD, UNICORN_ARM, NATIVE_SIM };
@@ -39,6 +46,8 @@ void radio(void);
 void refresh(void);
 int display_irq(void);
 void output(const char *);
+void console_boot_row(const char *s, int result, unsigned marker_len);
+void console_boot_clear(void);
 void brightness(unsigned);
 void shell(enum terminal, const char *, char *);
 #ifdef __arm__
@@ -61,6 +70,8 @@ int remote_send(const uint8_t *, unsigned);
 #endif
 void complete_local(char *, char *, const char *const *);
 void shell_tab(char *, char *);
+void complete_tty(int, char *, char *, const char *const *);
+void shell_tab_tty(int, char *, char *);
 
 void board_io_checkpoint(void);
 extern unsigned lcd_busy_ms, user_dispatch_ms;

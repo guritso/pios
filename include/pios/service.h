@@ -9,7 +9,7 @@ struct service {
     void (*detail)(char *);
     void (*poll)(int);
     unsigned request, since;
-    int failed;
+    int failed, boot_start;
     struct service *next;
 };
 

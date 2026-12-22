@@ -76,10 +76,32 @@ static int read_command(char *buf)
     return svc3(SYS_READCMD, 0, (uintptr_t)buf, 1);
 }
 
+/* One formatter for the handset and SSH. It abbreviates the current HOME
+ * only on a path boundary and sends no escape bytes to the local keypad. */
+static void get_prompt(struct local_prompt *prompt)
+{
+    char *cwd = prompt->directory;
+    if (sys_getcwd(cwd, sizeof prompt->directory) < 0) copy_str(cwd, "?");
+    const char *home = getenv("HOME");
+    if (home && *home) {
+        unsigned n = text_len(home);
+        while (n > 1 && home[n - 1] == '/') --n;
+        unsigned i = 0;
+        while (i < n && home[i] == cwd[i]) ++i;
+        if (i == n && (!cwd[i] || cwd[i] == '/')) {
+            /* Source is at or after the destination; copy forward. */
+            copy_str(cwd + 1, cwd + n);
+            cwd[0] = '~';
+        }
+    }
+    const char *style = getenv("PROMPT_STATUS_COLOR");
+    prompt->error_marker = command_status != 0 && style && str_eq(style, "1");
+}
+
 static int edit_command(void)
 {
     struct termios saved;
-    char draft[SHELL_LINE_CAP], cwd[PROC_PATH];
+    char draft[SHELL_LINE_CAP];
     unsigned used = 0, pos = 0, depth = 0, esc = 0;
     int overflow = 0;
     if (tcgetattr(0, &saved)) return -1;
@@ -90,17 +112,10 @@ static int edit_command(void)
         edit.c_cc[VMIN] = 1;
         if (tcsetattr(0, TCSETS, &edit)) return -1;
     }
-    if (sys_getcwd(cwd, sizeof cwd) >= 0) {
-        const char *home = getenv("HOME");
-        if (!home) home = "/root";
-        unsigned n = 0;
-        while (home[n] && home[n] == cwd[n]) ++n;
-        if (n && !home[n] && (!cwd[n] || cwd[n] == '/')) {
-            put("~");
-            put(cwd + n);
-        } else put(cwd);
-    } else put("?");
-    put(" $ ");
+    struct local_prompt prompt;
+    get_prompt(&prompt);
+    put(prompt.directory);
+    put(prompt.error_marker ? " \033[31m$\033[0m " : " $ ");
     line[0] = 0;
     int rc;
     for (;;) {
@@ -187,7 +202,7 @@ static int edit_command(void)
     if (editing) tcsetattr(0, TCSETS, &saved);
     line[used] = 0;
     if (!rc) return -1;
-    if (rc == -EINTR_ && editing) put("^C\n");
+    if (rc == -EINTR_ && editing) { command_status = 130; put("^C\n"); }
     if (overflow && rc == 1) {
         command_too_long();
         return 0;

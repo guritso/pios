@@ -316,10 +316,38 @@ static struct pty keypad;
 static struct ttybuf builtin_ttys[TTY_FIRST_TAB];
 static struct tab *tabs;
 
+/* Additional consoles are allocated lazily and survive remote reset. */
+struct local_vt { struct ttybuf buf; struct pty keypad; };
+static struct local_vt *vts[TTY_VT_COUNT - 1];
+
+__attribute__((noinline, used)) int tty_vt_prepare(unsigned slot)
+{
+    if (slot >= TTY_VT_COUNT) return -EINVAL_;
+    if (!slot) return TTY_LOCAL;
+    if (!vts[slot - 1]) {
+        struct local_vt *v = malloc(sizeof *v);
+        if (!v) return -ENOMEM_;
+        memset(v, 0, sizeof *v);
+        pty_init(&v->keypad, 0, (struct winsize){10,26,0,0});
+        vts[slot - 1] = v;
+    }
+    return tty_vt_id(slot);
+}
+
+static struct pty *find_keypad(int tty)
+{
+    unsigned number = tty_vt_number(tty);
+    if (number == 1) return &keypad;
+    if (number && vts[number - 2]) return &vts[number - 2]->keypad;
+    return NULL;
+}
+
 static struct ttybuf *find_tty(int tty)
 {
     if (tty < 0) return NULL;
     if (tty < TTY_FIRST_TAB) return &builtin_ttys[tty];
+    unsigned number = tty_vt_number(tty);
+    if (number) return vts[number - 2] ? &vts[number - 2]->buf : NULL;
     for (struct tab *tab = tabs; tab && tab->tty <= tty; tab = tab->next)
         if (tab->tty == tty) return &tab->buf;
     return NULL;
@@ -395,6 +423,10 @@ void proc_init(void)
         free(tabs->buf.pty);
         free(tabs);
         tabs = next;
+    }
+    for (unsigned i = 0; i < TTY_VT_COUNT - 1; i++) {
+        free(vts[i]);
+        vts[i] = NULL;
     }
     memset(builtin_ttys, 0, sizeof builtin_ttys);
     pty_init(&keypad, 0, (struct winsize){10,26,0,0});
@@ -1288,6 +1320,12 @@ void proc_suspend_group(int pid)
     if (p) signal_group(p->tty, p->pgid, SIGTSTP);
 }
 
+void proc_resume_group(int pid)
+{
+    struct proc *p = proc_by_pid(pid);
+    if (p) signal_group(p->tty, p->pgid, SIGCONT);
+}
+
 void proc_interrupt_group(int pid)
 {
     struct proc *p = proc_by_pid(pid);
@@ -1408,9 +1446,11 @@ static const char *fs_command(unsigned op)
 static void fs_log(unsigned op, int code)
 {
     char pts[15] = "pts0";
-    if (current->tty >= TTY_FIRST_TAB)
+    unsigned vt = tty_vt_number(current->tty);
+    if (vt) snprintf(pts, sizeof pts, "tty%u", vt);
+    else if (current->tty >= TTY_FIRST_TAB)
         snprintf(pts, sizeof pts, "pts%u", (unsigned)current->tty - TTY_REMOTE);
-    const char *suffix = current->tty == TTY_LOCAL ? "tty1" : pts;
+    const char *suffix = pts;
     if (op == FSLOG_UNKNOWN) {
         char source[20];
         snprintf(source, sizeof source, "sh.%s", suffix);
@@ -1564,7 +1604,7 @@ static int bt_service(struct proc *p, unsigned op, uint32_t out_va, unsigned cap
 #ifdef PIOS_PAN
     if (op != BT_OP_STATUS && op != BT_OP_LIST && op != BT_OP_PAIRED &&
         op != BT_OP_STATS && op != BT_OP_RADIO && op != BT_OP_REGS && op != BT_OP_CM4 &&
-        op != BT_OP_HWREGS && p->tty != TTY_LOCAL)
+        op != BT_OP_HWREGS && !tty_vt_number(p->tty))
         return -EPERM_;
     char result[MSG];
     int rc = pan_control(op, index, result);
@@ -1575,7 +1615,7 @@ static int bt_service(struct proc *p, unsigned op, uint32_t out_va, unsigned cap
         return -EINVAL_;
     /* Observation is useful over the bridge, but remote clients must not
      * pause or reset the very link that carries their replies. */
-    if (op != BT_OP_STATUS && p->tty != TTY_LOCAL)
+    if (op != BT_OP_STATUS && !tty_vt_number(p->tty))
         return -EPERM_;
     struct bt_menu_status s = channel_bt_status();
     if (op == BT_OP_STATUS) {
@@ -1737,12 +1777,29 @@ static int terminal_ioctl(unsigned fd, unsigned op, uint32_t va)
     struct ttybuf *t = find_tty(current->tty);
     if (!t || current->fds[fd].type != FD_CONSOLE) return -25;
     if (op == TIOCGPTY && !t->pty) return 0;
-    struct pty *p = current->tty == TTY_LOCAL ? &keypad : t->pty;
+    struct pty *p = find_keypad(current->tty);
+    if (!p) p = t->pty;
     if (!p) return -25; /* ENOTTY */
     struct termios attr;
     struct winsize size;
     switch (op) {
     case TIOCGPTY: return 1;
+    case TIOCGOPENLINE: {
+        if (t->pty) return t->pty->line_open;
+        if (!tty_vt_number(current->tty)) return -25;
+        unsigned len = t->job_live ? t->job_len : t->out_len;
+        const char *text = t->job_live ? t->job_out : t->out;
+        return len && text[len-1] != '\n' && text[len-1] != '\r';
+    }
+    case TIOCSETLOCALPROMPT: {
+        if (!tty_vt_number(current->tty) || !current->is_shell || current->ppid)
+            return -EPERM_;
+        struct local_prompt prompt;
+        if (copy_from_user(current, va, &prompt, sizeof prompt)) return -EFAULT_;
+        if (!memchr(prompt.directory, 0, sizeof prompt.directory) || prompt.error_marker > 1)
+            return -EINVAL_;
+        return console_set_prompt(current->tty, &prompt);
+    }
     case TIOCENTERALT: {
         if (!t->pty) return -25;
         if (current->background) return -EBUSY_;
@@ -2028,9 +2085,10 @@ static void handle_syscall(struct trapframe *tf)
         if (rc == -EAGAIN_) {
             block_current();
             struct ttybuf *t = find_tty(current->tty);
-            if (current->is_shell && current->tty == TTY_LOCAL) {
+            struct pty *local = find_keypad(current->tty);
+            if (current->is_shell && local) {
                 struct proc *child = proc_by_pid(current->waiting_pid);
-                if (child && !child->background) keypad.foreground = child->pgid;
+                if (child && !child->background) local->foreground = child->pgid;
             }
             if (current->is_shell && t && t->pty) {
                 struct proc *child = proc_by_pid(current->waiting_pid);
@@ -2250,7 +2308,7 @@ static void handle_syscall(struct trapframe *tf)
             break;
         }
         int rc = copy_string_from_user(current, tf->r[1], name, sizeof name);
-        if (!rc && op != SERVICE_LIST && op != SERVICE_STATUS && current->tty != TTY_LOCAL)
+        if (!rc && op != SERVICE_LIST && op != SERVICE_STATUS && !tty_vt_number(current->tty))
             rc = -EPERM_;
         if (!rc)
             rc = service_request(name, op, reply);
@@ -2724,28 +2782,39 @@ void tty_console_input(int tty, const char *line)
 }
 
 /* The handset edits multi-tap input before submitting canonical lines. */
-int tty_local_reading(void)
+__attribute__((noinline, used)) int tty_keypad_reading(int tty)
 {
+    struct pty *local = find_keypad(tty);
+    if (!local) return 0;
     for (struct proc *p = procs; p; p = p->next) {
-        if (p->tty != TTY_LOCAL || p->background || !p->blocked ||
+        if (p->tty != tty || p->background || !p->blocked ||
             p->state == PROC_STOPPED || p->tf->r[7] != SYS_READ) continue;
         unsigned fd = p->tf->r[0];
         if (fd < MAX_FDS && p->fds[fd].type == FD_CONSOLE)
-            return (keypad.attr.c_lflag & ICANON) ? 1 : 2;
+            return (local->attr.c_lflag & ICANON) ? 1 : 2;
     }
     return 0;
 }
 
+int tty_local_reading(void) { return tty_keypad_reading(TTY_LOCAL); }
+
+__attribute__((noinline, used)) void tty_keypad_input(int tty, const char *text, unsigned char end)
+{
+    struct pty *local = find_keypad(tty);
+    if (!local) return;
+    unsigned flags = local->attr.c_lflag;
+    local->attr.c_lflag &= ~ECHO; /* already displayed by the keypad editor */
+    int sig;
+    while (*text) pty_receive(local, *text++, &sig);
+    pty_receive(local, end, &sig);
+    local->attr.c_lflag = flags;
+    if (sig) signal_group(tty, local->foreground, sig);
+    proc_wake_blocked();
+}
+
 void tty_local_input(const char *text, unsigned char end)
 {
-    unsigned flags = keypad.attr.c_lflag;
-    keypad.attr.c_lflag &= ~ECHO; /* already displayed by the keypad editor */
-    int sig;
-    while (*text) pty_receive(&keypad, *text++, &sig);
-    pty_receive(&keypad, end, &sig);
-    keypad.attr.c_lflag = flags;
-    if (sig) signal_group(TTY_LOCAL, keypad.foreground, sig);
-    proc_wake_blocked();
+    tty_keypad_input(TTY_LOCAL, text, end);
 }
 
 int tty_console_read(int tty, void *buf, uint32_t len)
@@ -2757,8 +2826,9 @@ int tty_console_read(int tty, void *buf, uint32_t len)
         if (current->state == PROC_STOPPED) current->blocked = 1;
         return -EINTR_;
     }
-    if (tty == TTY_LOCAL && current && current->tf->r[7] == SYS_READ)
-        return pty_slave_read(&keypad, buf, len);
+    struct pty *local = find_keypad(tty);
+    if (local && current && current->tf->r[7] == SYS_READ)
+        return pty_slave_read(local, buf, len);
     if (t->pty) {
         if (current && current->is_shell) t->pty->foreground = current->pgid;
         return pty_slave_read(t->pty, buf, len);
@@ -2978,7 +3048,12 @@ static int spawn_shell(int tty, const char *command)
     int rc = load_elf_path("/", "/bin/sh", 2);
     if (rc)
         return rc;
-    prepare_args("sh", 0, 0);
+    int login = tty >= TTY_FIRST_TAB && !tty_vt_number(tty);
+#ifndef PIOS_PAN
+    login = login && direct_login();
+#endif
+    int local = tty_vt_number(tty) != 0;
+    prepare_args((login || local) && !command ? "-sh" : "sh", 0, 0);
     if (command) {
         startup.offset[1] = startup.used;
         memcpy(startup.text + startup.used, "-c", 3);
@@ -2991,24 +3066,32 @@ static int spawn_shell(int tty, const char *command)
     strcpy(startup.env, "PATH=/bin");
     startup.env_used = sizeof "PATH=/bin";
     startup.envc = 1;
-    if (tty == TTY_LOCAL) {
+    if (local) {
         strcpy(startup.env + startup.env_used, "DISPLAY=:0");
         startup.env_used += sizeof "DISPLAY=:0";
         startup.envc++;
     }
-    int login = tty >= TTY_FIRST_TAB;
-#ifndef PIOS_PAN
-    login = login && direct_login();
-#endif
-    if (login) {
+    if (login || local) {
         static const char env[] = "HOME=/root\0USER=root\0LOGNAME=root";
         memcpy(startup.env + startup.env_used, env, sizeof env);
         startup.env_used += sizeof env;
         startup.envc += 3;
     }
     int pid = spawn_image(&load_tmp, tty, 0, "sh", 1, NULL, &startup);
-    if (login && pid > 0) strcpy(proc_by_pid(pid)->cwd, "/root");
+    if (pid > 0 && (login || local)) {
+        struct proc *sh = proc_by_pid(pid);
+        /* Keep the actual, usable /tmp cwd if the SD home cannot be opened.
+         * HOME describes the account, not whichever directory was available. */
+        if (vfs_chdir(sh, "/root") == -ENOENT_ && !sd_create_root_home())
+            (void)vfs_chdir(sh, "/root");
+    }
     return pid;
+}
+
+int tty_vt_login(int tty)
+{
+    if (!tty_vt_number(tty) || !find_tty(tty)) return -EINVAL_;
+    return find_shell(tty) ? 0 : spawn_shell(tty, NULL);
 }
 
 /* Only called in the outer cooperative loop, never from a trap or an IRQ.
@@ -3056,7 +3139,7 @@ int tty_session_exec(const char *command, struct pfd *peer)
     struct tab **link = &tabs;
     int tty = TTY_FIRST_TAB;
     while (*link && (*link)->tty == tty) {
-        if (tty == INT_MAX) return -ENOSPC_;
+        if (tty == TTY_VT_BASE - 1) return -ENOSPC_;
         ++tty;
         link = &(*link)->next;
     }
@@ -3235,7 +3318,7 @@ __attribute__((noinline, used)) void shell_service(int tty, const char *input, c
     }
     struct proc *sh = find_shell(tty);
     if (!sh) {
-        if (tty >= TTY_FIRST_TAB) {
+        if (tty >= TTY_FIRST_TAB && !tty_vt_number(tty)) {
             /* An exited private shell is never implicitly resurrected. */
             strcpy(reply, "ENOTCONN: terminal closed");
             return;
@@ -3367,8 +3450,12 @@ int proc_info_text(int kind, char *out, unsigned cap)
 static int proc_line(char *out, unsigned cap, const struct proc *p)
 {
     char pts[15];
-    const char *tty = p->tty == TTY_LOCAL ? "tty1" : p->tty == TTY_REMOTE ? "remote" : "-";
-    if (p->tty >= TTY_FIRST_TAB) {
+    unsigned vt = tty_vt_number(p->tty);
+    const char *tty = p->tty == TTY_REMOTE ? "remote" : "-";
+    if (vt) {
+        snprintf(pts, sizeof pts, "tty%u", vt);
+        tty = pts;
+    } else if (p->tty >= TTY_FIRST_TAB) {
         snprintf(pts, sizeof pts, "pts%u", (unsigned)p->tty - TTY_REMOTE);
         tty = pts;
     }

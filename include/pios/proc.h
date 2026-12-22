@@ -103,6 +103,7 @@ enum {
     INFO_TASKS,
     INFO_NET,
     INFO_KMSG,
+    INFO_CONSOLE_ACTIONS,
 };
 
 enum {
@@ -270,6 +271,10 @@ struct procstat {
     int tty, timed;
     char name[PROC_NAME];
 };
+/* Local shell renders its directory in userspace, as on an SSH PTY.
+ * Only the login shell may set the LCD editor's own prompt. */
+struct local_prompt { char directory[PROC_PATH]; unsigned error_marker; };
+int console_set_prompt(int tty, const struct local_prompt *prompt);
 struct job_info {
     unsigned id;
     int pid, state;
@@ -309,6 +314,7 @@ void proc_run(void);
 int proc_ssh_step(void (*run)(void *), void *arg);
 int proc_kill(int pid, int sig);
 void proc_suspend_group(int pid);
+void proc_resume_group(int pid);
 void proc_interrupt_group(int pid);
 int tty_device_access(const struct proc *p);
 int proc_wait(int pid, int *status);
@@ -323,6 +329,10 @@ int tty_session_result(int tty);
 int tty_session_lookup(unsigned id);
 void tty_session_close(int tty);
 void tty_sessions_reset(void);
+int tty_vt_prepare(unsigned slot);
+int tty_vt_login(int tty);
+int tty_keypad_reading(int tty);
+void tty_keypad_input(int tty, const char *text, unsigned char end);
 int tty_local_reading(void);
 void tty_local_input(const char *text, unsigned char end);
 int tty_master_io(int tty, const uint8_t *, unsigned *, uint8_t *, unsigned, int *);

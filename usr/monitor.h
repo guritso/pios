@@ -88,8 +88,10 @@ static void process_line(struct monitor_frame *f, const struct procstat *r, int 
     field(&line, r->kib, 6);
     field(&line, r->ticks, 9);
     line_text(&line, " ");
-    if (r->tty < 0) line_text(&line, "-");
-    else if (r->tty < 2) line_text(&line, r->tty ? "remote" : "tty1");
+    unsigned vt = tty_vt_number(r->tty);
+    if (vt) { line_text(&line, "tty"); field(&line, vt, 0); }
+    else if (r->tty < 0) line_text(&line, "-");
+    else if (r->tty == TTY_REMOTE) line_text(&line, "remote");
     else { line_text(&line, "pts"); field(&line, r->tty - 1, 0); }
     line_text(&line, " "); line_text(&line, r->name);
     draw_row(f, &line);

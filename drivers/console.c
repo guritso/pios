@@ -8,67 +8,84 @@
 #include "pios/storage.h"
 #include "pios/keys.h"
 #include "pios/multitap.h"
+#include "pios/console_actions.h"
 #include "drivers/video/lcd.h"
 #include "drivers/input/keypad.h"
-#include "drivers/power/power_button.h"
 #include "drivers/power/power.h"
 
-static char history[ROWS][COLS + 1], input[LINE];
-enum { COMMANDS = 16, SCROLLBACK = 64 };
-static char commands[COMMANDS][LINE], draft[LINE];
-static unsigned next_cmd, count, depth;
-static char past[SCROLLBACK][COLS + 1];
-static unsigned next_row, saved_rows, offset, filled;
-static int reading, red_pressed, input_overflow;
-static char live_ticket[NET_TICKET + 1], live[LINE], snapshot[ROWS][COLS + 1];
-static unsigned last_refresh;
+enum { COMMANDS = 16, SCROLLBACK = 64, LOCAL_VTS = 4 };
 enum { OVERLAY_NONE, OVERLAY_TEXT, OVERLAY_TOP };
-static int overlay, repeat_ping;
-static unsigned view_offset, view_rows;
-static char overlay_text[MSG], live_progress[64];
-static uint8_t text_start[MSG], text_len[MSG];
-static unsigned used, cursor, draft_cursor, last_key, when, edited_at;
-static int editing, ctrl, held;
-static unsigned tap_mode;
-static unsigned pressed_at, repeated_at;
+struct console_view {
+    int tty, initialized, raw_pending, selecting, overlay, repeat_ping, reading, input_overflow, nav, ctrl;
+    char history[ROWS][COLS + 1], input[LINE], commands[COMMANDS][LINE], draft[LINE];
+    char past[SCROLLBACK][COLS + 1], live_ticket[NET_TICKET + 1], live[LINE];
+    char snapshot[ROWS][COLS + 1], overlay_text[MSG], live_progress[64];
+    uint8_t text_start[MSG], text_len[MSG];
+    unsigned next_cmd, count, depth, next_row, saved_rows, offset, filled;
+    unsigned last_refresh, view_offset, view_rows, used, cursor, draft_cursor;
+    unsigned last_key, when, edited_at, tap_mode, tap_pos, symbol;
+    struct local_prompt prompt;
+};
+static struct console_view tty1, *views[LOCAL_VTS] = {&tty1}, *vt = &tty1;
 static int cursor_x __attribute__((used));
+static int dirty = 1, power_menu, pc_media, locked;
+static const char symbols[] = "./-_|~:=@+#*,!?$%&()[]{}<>^;'\"\\";
+int console_set_prompt(int tty, const struct local_prompt *prompt)
+{
+    unsigned id = tty_vt_number(tty);
+    if (!id || !views[id - 1]) return -ENODEV_;
+    struct console_view *v = views[id - 1];
+    if (v->prompt.error_marker != prompt->error_marker ||
+        strcmp(v->prompt.directory, prompt->directory)) {
+        v->prompt = *prompt;
+        if (v == vt) dirty = 1;
+    }
+    return 0;
+}
 
+static void prompt_directory(char *dir)
+{
+    if (*vt->prompt.directory) { strcpy(dir, vt->prompt.directory); return; }
+    proc_shell_cwd(vt->tty, dir, PATH_CAP);
+    if (!strncmp(dir, "/root", 5) && (!dir[5] || dir[5] == '/')) {
+        memmove(dir + 1, dir + 5, strlen(dir + 5) + 1);
+        dir[0] = '~';
+    }
+}
 static void recall(int up)
 {
-    if (up && depth < count) {
-        if (!depth) {
-            strcpy(draft, input);
-            draft_cursor = cursor;
+    if (up && vt->depth < vt->count) {
+        if (!vt->depth) {
+            strcpy(vt->draft, vt->input);
+            vt->draft_cursor = vt->cursor;
         }
-        ++depth;
-    } else if (!up && depth) {
-        --depth;
+        ++vt->depth;
+    } else if (!up && vt->depth) {
+        --vt->depth;
     } else
         return;
-    strcpy(input, depth ? commands[(next_cmd + COMMANDS - depth) % COMMANDS] : draft);
-    used = strlen(input);
-    cursor = depth ? used : draft_cursor;
+    strcpy(vt->input, vt->depth ? vt->commands[(vt->next_cmd + COMMANDS - vt->depth) % COMMANDS] : vt->draft);
+    vt->used = strlen(vt->input);
+    vt->cursor = vt->depth ? vt->used : vt->draft_cursor;
 }
 
 static void remember(void)
 {
-    if (used && (!count || strcmp(input, commands[(next_cmd + COMMANDS - 1) % COMMANDS]))) {
-        strcpy(commands[next_cmd], input);
-        next_cmd = (next_cmd + 1) % COMMANDS;
-        if (count < COMMANDS)
-            ++count;
+    if (vt->used && (!vt->count || strcmp(vt->input, vt->commands[(vt->next_cmd + COMMANDS - 1) % COMMANDS]))) {
+        strcpy(vt->commands[vt->next_cmd], vt->input);
+        vt->next_cmd = (vt->next_cmd + 1) % COMMANDS;
+        if (vt->count < COMMANDS)
+            ++vt->count;
     }
-    depth = 0;
+    vt->depth = 0;
 }
 
 static const char *visible_row(unsigned row)
 {
-    if (row >= offset)
-        return history[row - offset];
-    return past[(next_row + SCROLLBACK - offset + row) % SCROLLBACK];
+    if (row >= vt->offset)
+        return vt->history[row - vt->offset];
+    return vt->past[(vt->next_row + SCROLLBACK - vt->offset + row) % SCROLLBACK];
 }
-static int dirty = 1;
-static struct power_button button;
 
 void lcd_appinit(void)
 {
@@ -78,31 +95,94 @@ void lcd_appinit(void)
 void keytrn_init(void) { keypad_init(); }
 __attribute__((noinline, used)) void brightness(unsigned n) { sys_brightness(n); }
 
-void output(const char *s)
+static void append_output(struct console_view *view, const char *s)
 {
     do {
-        if (filled < ROWS)
-            ++filled;
+        if (view->filled < ROWS)
+            ++view->filled;
         else {
-            strcpy(past[next_row], history[0]);
-            next_row = (next_row + 1) % SCROLLBACK;
-            if (saved_rows < SCROLLBACK)
-                ++saved_rows;
-            if (reading && offset < saved_rows)
-                ++offset;
+            strcpy(view->past[view->next_row], view->history[0]);
+            view->next_row = (view->next_row + 1) % SCROLLBACK;
+            if (view->saved_rows < SCROLLBACK)
+                ++view->saved_rows;
+            if (view->reading && view->offset < view->saved_rows)
+                ++view->offset;
         }
         for (int i = 0; i < ROWS - 1; i++)
-            strcpy(history[i], history[i + 1]);
+            strcpy(view->history[i], view->history[i + 1]);
         int k = 0;
         while (*s && *s != '\n' && k < COLS) {
-            history[ROWS - 1][k++] = (*s >= 32 && *s <= 126) ? *s : '?';
+            view->history[ROWS - 1][k++] = (*s >= 32 && *s <= 126) ? *s : '?';
             s++;
         }
-        history[ROWS - 1][k] = 0;
+        view->history[ROWS - 1][k] = 0;
         if (*s == '\n')
             s++;
     } while (*s);
+    if (view == vt) dirty = 1;
+}
+/* Pre-login output has its own small viewport. It cannot enter a user's
+ * scrollback, acquire a cursor, or replace output on another terminal. */
+enum { BOOT_ROWS = WIDTH / CELL_H };
+struct boot_row {
+    char text[COLS + 1];
+    unsigned char marker;
+    uint16_t color;
+};
+static struct boot_row boot_rows[BOOT_ROWS];
+static unsigned boot_head, boot_count;
+
+void console_boot_row(const char *s, int result, unsigned marker_len)
+{
+    if (!console_boot_active()) return;
+    do {
+        struct boot_row *r = &boot_rows[boot_head];
+        unsigned n = 0;
+        while (*s && *s != '\n' && n < COLS) {
+            unsigned char c = (unsigned char)*s++;
+            r->text[n++] = (c >= 32 && c <= 126) ? (char)c : '?';
+        }
+        r->text[n] = 0;
+        r->marker = marker_len < n ? marker_len : n;
+        r->color = result < 0 ? 0xf800 : result == 0 ? 0x07e0 : 0xffff;
+        boot_head = (boot_head + 1) % BOOT_ROWS;
+        if (boot_count < BOOT_ROWS) boot_count++;
+        if (*s == '\n') s++;
+        marker_len = 0; /* A label wrapping to the following row stays neutral. */
+    } while (*s);
     dirty = 1;
+}
+
+void console_boot_clear(void)
+{
+    memset(boot_rows, 0, sizeof boot_rows);
+    boot_head = boot_count = 0;
+    dirty = 1; /* Next normal LCD presentation erases the startup scene. */
+}
+
+static void draw_boot_rows(int left)
+{
+    unsigned at = (boot_head + BOOT_ROWS - boot_count) % BOOT_ROWS;
+    for (unsigned i = 0; i < boot_count; i++, at = (at + 1) % BOOT_ROWS) {
+        const struct boot_row *r = &boot_rows[at];
+        unsigned n = r->marker;
+        int y = 2 + (int)i * CELL_H;
+        if (!n || r->color == 0xffff) {
+            line_at(left, y, r->text, 0xffff);
+        } else {
+            char marker[COLS + 1];
+            memcpy(marker, r->text, n);
+            marker[n] = 0;
+            line_at(left, y, marker, r->color);
+            if (r->text[n]) line_at(left + (int)n * CELL_W, y, r->text + n, 0xffff);
+        }
+    }
+}
+
+void output(const char *s)
+{
+    if (console_boot_active()) console_boot_row(s, 0, 0);
+    else append_output(vt, s);
 }
 
 #include "drivers/video/fb.h"
@@ -196,11 +276,11 @@ void refresh(void)
         }
         return;
     }
-    static int previous = -1;
+    char dir[PATH_CAP], prompt_text[PATH_CAP + 3];
     static int was_visible;
-    int accepting = *live && tty_local_reading();
-    int visible = (!*live || accepting) && !reading && (uptime_ms - edited_at) % 1000 < 500;
-    if (!dirty && previous == online && was_visible == visible) {
+    int accepting = *vt->live && tty_keypad_reading(vt->tty);
+    int visible = !locked && !power_menu && !pc_media && (!*vt->live || accepting) && !vt->reading && (uptime_ms - vt->edited_at) % 1000 < 500;
+    if (!dirty && was_visible == visible) {
         if (plane_changed) {
             frame = base_on_front ? previous_frame : back;
             present(0);
@@ -208,29 +288,22 @@ void refresh(void)
         return;
     }
     was_visible = visible;
-    previous = online;
     dirty = 0;
     base_on_front = 0;
     frame = back;
     memset(frame, 0, FRAME_BYTES);
     const int left = (HEIGHT - COLS * CELL_W) / 2;
     const int prompt = WIDTH - CELL_H - 2;
-    unsigned skip = used > COLS - 2 ? used - (COLS - 2) : 0;
-    if (cursor < skip + 4)
-        skip = cursor > 4 ? cursor - 4 : 0;
     cursor_x = -1;
-    line_at(left, 2,
-            ctrl && !reading          ? "Ctrl 1:Aa ^home vEnd *word"
-            : editing && !reading     ? "Edit   ^ left   v right"
-            : platform == UNICORN_ARM ? "PiOS   ARM emulated"
-            : online                  ? "PiOS   BT connected"
-                                      : "PiOS   BT offline",
-            0x67fa);
-    if (!ctrl && !reading && !editing) line_at(left + 23 * CELL_W, 2, tap_label(tap_mode), 0xffff);
+    if (console_boot_active()) {
+        draw_boot_rows(left);
+        present(1);
+        return;
+    }
     for (int i = 0; i < ROWS; i++) {
-        const char *row = overlay ? snapshot[i] : visible_row(i);
+        const char *row = vt->overlay ? vt->snapshot[i] : visible_row(i);
         uint16_t color = 0xffff;
-        if (overlay == OVERLAY_TOP) {
+        if (vt->overlay == OVERLAY_TOP) {
             if (!strncmp(row, "top ", 4) || !strncmp(row, "  PID", 5) ||
                 !strcmp(row, "SYSTEM TASKS"))
                 color = 0x67fa;
@@ -238,30 +311,45 @@ void refresh(void)
                      !strncmp(row, "Swap ", 5))
                 color = 0x4fc0;
         }
-        line_at(left, 4 + (i + 1) * CELL_H, row, color);
+        line_at(left, 2 + i * CELL_H, row, color);
     }
-    if (*live && !accepting) {
-        char status[COLS + 1];
-        if (ctrl) strcpy(status, "Ctrl + 2: exit");
-        else if (overlay && view_rows > ROWS)
-            snprintf(status, sizeof status, "^v %u/%u  RED: exit", view_offset + 1, view_rows);
-        else strcpy(status, "Ctrl+C or red: exit");
-        line_at(left, prompt, status, 0x4fc0);
+    if (power_menu || locked || pc_media) {
+        line_at(left, prompt, power_menu ? "Power off? OK / Back" :
+                locked ? "Keypad locked" : "PC media", 0xffff);
         present(1);
         return;
     }
-    if (reading) {
-        line_at(left, prompt, "Scroll  ^ v   OK: back", 0x4fc0);
+    if (vt->selecting) {
+        char choice[COLS + 1];
+        snprintf(choice, sizeof choice, "Symbol %u/%u: %c   OK/Back", vt->symbol + 1,
+                 (unsigned)sizeof symbols - 1, symbols[vt->symbol]);
+        line_at(left, prompt, choice, 0xffff);
         present(1);
         return;
     }
-    line_at(left, prompt, accepting ? ">" : "$", 0x4fc0);
-    line_at(left + 2 * CELL_W, prompt, input + skip, 0x4fc0);
+    if ((*vt->live && !accepting) || vt->reading) { present(1); return; }
+    if (accepting) strcpy(prompt_text, "> ");
+    else {
+        prompt_directory(dir);
+        snprintf(prompt_text, sizeof prompt_text, "%s $ ", dir);
+    }
+    /* Treat the prompt and the command as one horizontally scrolling line.
+     * Preserve the caret cell even after a long path or a long command. */
+    unsigned plen = strlen(prompt_text), caret = plen + vt->cursor;
+    unsigned skip = caret >= COLS ? caret - (COLS - 1) : 0;
+    if (skip < plen) {
+        if (!accepting && vt->prompt.error_marker && skip <= plen - 2) {
+            prompt_text[plen - 2] = 0; /* Draw only the status marker red. */
+            line_at(left, prompt, prompt_text + skip, 0xffff);
+            line_at(left + (plen - 2 - skip) * CELL_W, prompt, "$", 0xf800);
+        } else line_at(left, prompt, prompt_text + skip, 0xffff);
+    }
+    unsigned xcells = skip < plen ? plen - skip : 0;
+    line_at(left + xcells * CELL_W, prompt, vt->input + (skip > plen ? skip - plen : 0), 0xffff);
     if (visible) {
-        // The right margin leaves two pixels even at the end of a full line.
-        cursor_x = left + (2 + cursor - skip) * CELL_W;
+        cursor_x = left + (caret - skip) * CELL_W;
         for (int y = prompt + 1; y < prompt + CELL_H - 1; ++y)
-            frame[position(cursor_x, y)] = 0x4fc0;
+            frame[position(cursor_x, y)] = 0xffff;
     }
     present(1);
 }
@@ -269,52 +357,52 @@ void refresh(void)
 static void navigate(int key)
 {
     int up = key == VITA_UP;
-    last_key = 0;
-    if (reading) {
-        if (up && offset < saved_rows)
-            ++offset;
-        else if (key == VITA_DOWN && offset)
-            --offset;
-    } else if (editing || key == VITA_LEFT || key == VITA_RIGHT) {
+    vt->last_key = 0;
+    if (vt->reading) {
+        if (up && vt->offset < vt->saved_rows)
+            ++vt->offset;
+        else if (key == VITA_DOWN && vt->offset)
+            --vt->offset;
+    } else if (key == VITA_LEFT || key == VITA_RIGHT) {
         if (up || key == VITA_LEFT) {
-            if (cursor)
-                --cursor;
-        } else if (cursor < used)
-            ++cursor;
+            if (vt->cursor)
+                --vt->cursor;
+        } else if (vt->cursor < vt->used)
+            ++vt->cursor;
     } else
         recall(up);
-    edited_at = uptime_ms;
+    vt->edited_at = uptime_ms;
     dirty = 1;
 }
 
 static void insert(char c)
 {
-    if (used == LINE - 1) {
-        input_overflow = 1;
+    if (vt->used == LINE - 1) {
+        vt->input_overflow = 1;
         return;
     }
-    memmove(input + cursor + 1, input + cursor, used - cursor + 1);
-    input[cursor++] = c;
-    ++used;
+    memmove(vt->input + vt->cursor + 1, vt->input + vt->cursor, vt->used - vt->cursor + 1);
+    vt->input[vt->cursor++] = c;
+    ++vt->used;
 }
 
 static void complete(void)
 {
     // Only complete at a word boundary. Keep all later arguments intact.
-    if (cursor < used && input[cursor] != ' ')
+    if (vt->cursor < vt->used && vt->input[vt->cursor] != ' ')
         return;
     char prefix[LINE], choices[MSG];
-    memcpy(prefix, input, cursor);
-    prefix[cursor] = 0;
-    shell_tab(prefix, choices);
+    memcpy(prefix, vt->input, vt->cursor);
+    prefix[vt->cursor] = 0;
+    shell_tab_tty(vt->tty, prefix, choices);
     unsigned n = strlen(prefix);
-    if (cursor < used && n && prefix[n - 1] == ' ')
+    if (vt->cursor < vt->used && n && prefix[n - 1] == ' ')
         --n;
-    if (n + used - cursor < LINE) {
-        memmove(input + n, input + cursor, used - cursor + 1);
-        memcpy(input, prefix, n);
-        used = n + used - cursor;
-        cursor = n;
+    if (n + vt->used - vt->cursor < LINE) {
+        memmove(vt->input + n, vt->input + vt->cursor, vt->used - vt->cursor + 1);
+        memcpy(vt->input, prefix, n);
+        vt->used = n + vt->used - vt->cursor;
+        vt->cursor = n;
     }
     if (*choices)
         output(choices);
@@ -322,59 +410,59 @@ static void complete(void)
 
 static unsigned word_left(unsigned pos)
 {
-    while (pos && input[pos - 1] == ' ')
+    while (pos && vt->input[pos - 1] == ' ')
         --pos;
-    while (pos && input[pos - 1] != ' ')
+    while (pos && vt->input[pos - 1] != ' ')
         --pos;
     return pos;
 }
 
 static unsigned word_right(unsigned pos)
 {
-    while (pos < used && input[pos] != ' ')
+    while (pos < vt->used && vt->input[pos] != ' ')
         ++pos;
-    while (pos < used && input[pos] == ' ')
+    while (pos < vt->used && vt->input[pos] == ' ')
         ++pos;
     return pos;
 }
 
 static void erase_to_cursor(unsigned from)
 {
-    if (from >= cursor)
+    if (from >= vt->cursor)
         return;
-    memmove(input + from, input + cursor, used - cursor + 1);
-    used -= cursor - from;
-    cursor = from;
+    memmove(vt->input + from, vt->input + vt->cursor, vt->used - vt->cursor + 1);
+    vt->used -= vt->cursor - from;
+    vt->cursor = from;
 }
 
 static void clear_screen(void)
 {
-    memset(history, 0, sizeof history);
-    saved_rows = offset = next_row = filled = 0;
+    memset(vt->history, 0, sizeof vt->history);
+    vt->saved_rows = vt->offset = vt->next_row = vt->filled = 0;
 }
 
 static void clear_line(void)
 {
-    edited_at = uptime_ms;
-    used = cursor = last_key = depth = offset = 0;
-    input_overflow = 0;
-    editing = ctrl = held = 0;
-    reading = 0;
-    input[0] = 0;
+    vt->edited_at = uptime_ms;
+    vt->used = vt->cursor = vt->last_key = vt->depth = vt->offset = 0;
+    vt->input_overflow = vt->selecting = vt->raw_pending = 0;
+    vt->ctrl = 0;
+    vt->reading = 0;
+    vt->input[0] = 0;
     dirty = 1;
 }
 
 static void stop_live(void)
 {
-    if (*live) {
-        if (*live_ticket) {
+    if (*vt->live) {
+        if (*vt->live_ticket) {
             char reply[MSG];
-            tty_foreground(TTY_LOCAL, live_ticket, 1, reply);
-            live_ticket[0] = 0;
+            tty_foreground(vt->tty, vt->live_ticket, 1, reply);
+            vt->live_ticket[0] = 0;
         }
-        live[0] = 0;
-        overlay = repeat_ping = 0;
-        view_offset = view_rows = 0;
+        vt->live[0] = 0;
+        vt->overlay = vt->repeat_ping = 0;
+        vt->view_offset = vt->view_rows = 0;
         output("^C");
     }
     clear_line();
@@ -382,15 +470,15 @@ static void stop_live(void)
 
 static void redraw_overlay(void)
 {
-    if (overlay == OVERLAY_TOP) {
-        view_rows = proc_top_page(&view_offset, &snapshot[0][0], ROWS, sizeof snapshot[0]);
+    if (vt->overlay == OVERLAY_TOP) {
+        vt->view_rows = proc_top_page(&vt->view_offset, &vt->snapshot[0][0], ROWS, sizeof vt->snapshot[0]);
     } else {
-        if (view_offset > (view_rows > ROWS ? view_rows - ROWS : 0))
-            view_offset = view_rows > ROWS ? view_rows - ROWS : 0;
-        memset(snapshot, 0, sizeof snapshot);
-        for (unsigned i = 0; i < ROWS && view_offset + i < view_rows; ++i) {
-            unsigned idx = view_offset + i;
-            memcpy(snapshot[i], overlay_text + text_start[idx], text_len[idx]);
+        if (vt->view_offset > (vt->view_rows > ROWS ? vt->view_rows - ROWS : 0))
+            vt->view_offset = vt->view_rows > ROWS ? vt->view_rows - ROWS : 0;
+        memset(vt->snapshot, 0, sizeof vt->snapshot);
+        for (unsigned i = 0; i < ROWS && vt->view_offset + i < vt->view_rows; ++i) {
+            unsigned idx = vt->view_offset + i;
+            memcpy(vt->snapshot[i], vt->overlay_text + vt->text_start[idx], vt->text_len[idx]);
         }
     }
     dirty = 1;
@@ -398,51 +486,51 @@ static void redraw_overlay(void)
 
 static void show_overlay(const char *text)
 {
-    snprintf(overlay_text, sizeof overlay_text, "%s", text);
-    view_rows = 0;
-    for (unsigned i = 0; overlay_text[i];) {
+    snprintf(vt->overlay_text, sizeof vt->overlay_text, "%s", text);
+    vt->view_rows = 0;
+    for (unsigned i = 0; vt->overlay_text[i];) {
         unsigned start = i;
-        while (overlay_text[i] && overlay_text[i] != '\n' && i - start < COLS) ++i;
-        text_start[view_rows] = (uint8_t)start;
-        text_len[view_rows++] = (uint8_t)(i - start);
-        if (overlay_text[i] == '\n') ++i;
+        while (vt->overlay_text[i] && vt->overlay_text[i] != '\n' && i - start < COLS) ++i;
+        vt->text_start[vt->view_rows] = (uint8_t)start;
+        vt->text_len[vt->view_rows++] = (uint8_t)(i - start);
+        if (vt->overlay_text[i] == '\n') ++i;
     }
-    overlay = OVERLAY_TEXT;
+    vt->overlay = OVERLAY_TEXT;
     redraw_overlay();
 }
 
 static void scroll_overlay(int up)
 {
-    if (up && view_offset) --view_offset;
-    else if (!up && view_offset + ROWS < view_rows) ++view_offset;
+    if (up && vt->view_offset) --vt->view_offset;
+    else if (!up && vt->view_offset + ROWS < vt->view_rows) ++vt->view_offset;
     else return;
     redraw_overlay();
 }
 
 static void start_top(void)
 {
-    strcpy(live, "top");
-    overlay = OVERLAY_TOP;
-    view_offset = 0;
-    last_refresh = uptime_ms;
+    strcpy(vt->live, "top");
+    vt->overlay = OVERLAY_TOP;
+    vt->view_offset = 0;
+    vt->last_refresh = uptime_ms;
     proc_top_sample(1);
     redraw_overlay();
 }
 
 static void live_tick(void)
 {
-    if (!*live) return;
-    if (overlay == OVERLAY_TOP) {
-        if (uptime_ms - last_refresh >= 1000) {
-            last_refresh = uptime_ms;
+    if (!*vt->live) return;
+    if (vt->overlay == OVERLAY_TOP) {
+        if (uptime_ms - vt->last_refresh >= 1000) {
+            vt->last_refresh = uptime_ms;
             proc_top_sample(0);
             redraw_overlay();
         }
         return;
     }
     char reply[MSG];
-    if (*live_ticket) {
-        tty_foreground(TTY_LOCAL, live_ticket, 0, reply);
+    if (*vt->live_ticket) {
+        tty_foreground(vt->tty, vt->live_ticket, 0, reply);
         if (!strncmp(reply, TTY_JOB_BYTES, sizeof TTY_JOB_BYTES - 1)) {
             const char *s = reply + sizeof TTY_JOB_BYTES - 1;
             char *dst = reply;
@@ -464,45 +552,46 @@ static void live_tick(void)
             return;
         if (!strncmp(reply, TTY_JOB_PROGRESS, sizeof TTY_JOB_PROGRESS - 1)) {
             const char *status = reply + sizeof TTY_JOB_PROGRESS - 1;
-            if (!overlay || strcmp(status, live_progress)) {
-                strncpy(live_progress, status, sizeof live_progress - 1);
-                live_progress[sizeof live_progress - 1] = 0;
-                overlay = 1;
-                show_overlay(live_progress);
+            if (!vt->overlay || strcmp(status, vt->live_progress)) {
+                strncpy(vt->live_progress, status, sizeof vt->live_progress - 1);
+                vt->live_progress[sizeof vt->live_progress - 1] = 0;
+                vt->overlay = 1;
+                show_overlay(vt->live_progress);
             }
             return;
         }
-        overlay = 0;
-        live_progress[0] = 0;
-        live_ticket[0] = 0;
+        vt->overlay = 0;
+        vt->live_progress[0] = 0;
+        vt->live_ticket[0] = 0;
+        vt->raw_pending = 0;
         const unsigned prefix = sizeof TTY_JOB_DONE - 1;
         const char *result = !strncmp(reply, TTY_JOB_DONE, prefix) ? reply + prefix : reply;
-        if ((!strcmp(live, "top") && !strncmp(result, "top ", 4)) ||
-            ((!strcmp(live, "df") || !strcmp(live, "df -h")) && !strncmp(result, "SD scan ", 8))) {
-            overlay = 1;
+        if ((!strcmp(vt->live, "top") && !strncmp(result, "top ", 4)) ||
+            ((!strcmp(vt->live, "df") || !strcmp(vt->live, "df -h")) && !strncmp(result, "SD scan ", 8))) {
+            vt->overlay = 1;
             show_overlay(result);
             return;
         }
         output(result);
-        if (!repeat_ping) {
-            live[0] = 0;
+        if (!vt->repeat_ping) {
+            vt->live[0] = 0;
             dirty = 1;
             return;
         }
     }
-    if (uptime_ms - last_refresh < 1000) return;
-    last_refresh = uptime_ms;
-    shell_submit(TTY_LOCAL, live, reply);
-    if ((!strcmp(live, "top") && !strncmp(reply, "top ", 4)) ||
-        ((!strcmp(live, "df") || !strcmp(live, "df -h")) && !strncmp(reply, "SD scan ", 8))) {
-        overlay = 1;
+    if (uptime_ms - vt->last_refresh < 1000) return;
+    vt->last_refresh = uptime_ms;
+    shell_submit(vt->tty, vt->live, reply);
+    if ((!strcmp(vt->live, "top") && !strncmp(reply, "top ", 4)) ||
+        ((!strcmp(vt->live, "df") || !strcmp(vt->live, "df -h")) && !strncmp(reply, "SD scan ", 8))) {
+        vt->overlay = 1;
         show_overlay(reply);
     }
     else if (!strncmp(reply, TTY_JOB_PREFIX, sizeof TTY_JOB_PREFIX - 1))
-        strcpy(live_ticket, reply + sizeof TTY_JOB_PREFIX - 1);
+        strcpy(vt->live_ticket, reply + sizeof TTY_JOB_PREFIX - 1);
     else {
-        live[0] = 0;
-        overlay = repeat_ping = 0;
+        vt->live[0] = 0;
+        vt->overlay = vt->repeat_ping = 0;
         output(reply);
         dirty = 1;
     }
@@ -512,8 +601,10 @@ static int ctrl_code(int k)
 {
     if (k >= 0x101 && k <= 0x11f)
         return k;
-    if (!ctrl)
+    if (!vt->ctrl)
         return 0;
+    if (k >= 0x161 && k <= 0x17a) return 0x100 + (k - 0x160);
+    if (k == '3') return 0x104;
     switch (k) {
     case VITA_UP:
     case 0x161:
@@ -549,254 +640,494 @@ static int ctrl_code(int k)
 
 static void apply_ctrl(int code)
 {
-    ctrl = 0;
-    last_key = 0;
-    edited_at = uptime_ms;
+    vt->ctrl = 0;
+    vt->last_key = 0;
+    vt->edited_at = uptime_ms;
     dirty = 1;
     switch (code) {
     case 0x101:
-        cursor = 0;
+        vt->cursor = 0;
         break;
     case 0x103:
         stop_live();
         break;
     case 0x105:
-        cursor = used;
+        vt->cursor = vt->used;
         break;
     case 0x10b:
-        used = cursor;
-        input[used] = 0;
+        vt->used = vt->cursor;
+        vt->input[vt->used] = 0;
         break;
     case 0x10c:
         clear_screen();
         break;
     case 0x115:
-        if (input_overflow) clear_line();
+        if (vt->input_overflow) clear_line();
         else erase_to_cursor(0);
         break;
     case 0x117:
-        erase_to_cursor(word_left(cursor));
+        erase_to_cursor(word_left(vt->cursor));
         break;
     case 0x11c:
-        cursor = word_left(cursor);
+        vt->cursor = word_left(vt->cursor);
         break;
     case 0x11d:
-        cursor = word_right(cursor);
+        vt->cursor = word_right(vt->cursor);
         break;
     }
 }
 
-void keyboard(void)
+static void enter_line(int accepting)
 {
-    static unsigned pos;
-    int k = 0;
-    int active_input = paused_owner(input_owner) ? 0 : input_owner;
-    if (active_input) input_tick();
-    int red = red_down() != 0;
-    enum power_action action = power_sample(&button, uptime_ms, red, copy_busy());
-    if (action == POWER_OFF)
-        shutdown_pending = 1;
-    if (red_pressed && !red && action == IDLE) {
-        if (active_input || (fb_owner && !paused_owner(fb_owner)))
-            proc_interrupt_group(active_input ? active_input : fb_owner);
-        else stop_live();
+    if (vt->input_overflow) {
+        output("E2BIG: input not sent");
+        clear_line();
+        return;
     }
-    red_pressed = red;
-    char background[MSG];
-    tty_drain(TTY_LOCAL, background, 0);
-    if (*background) output(background);
-    int event = sys_event(&k);
-    if (event == EVENT_KEYDOWN && ctrl_code(k) == 0x11a && (active_input || *live_ticket)) {
-        ctrl = 0;
-        if (active_input) proc_suspend_group(active_input);
+    if (accepting) {
+        tty_keypad_input(vt->tty, vt->input, '\n');
+        clear_line();
+        return;
+    }
+    char reply[MSG];
+    if (!vt->used)
+        return;
+    remember();
+    char echo[PATH_CAP + LINE + 5], dir[PATH_CAP];
+    prompt_directory(dir);
+    snprintf(echo, sizeof echo, "%s $ %s", dir, vt->input);
+    output(echo);
+    if (!strcmp(vt->input, "top")) {
+        start_top();
+        vt->cursor = vt->used = 0;
+        vt->input[0] = 0;
+        return;
+    }
+    vt->view_offset = vt->view_rows = 0;
+    shell_submit(vt->tty, vt->input, reply);
+    if ((!strcmp(vt->input, "top") && !strncmp(reply, "top ", 4)) ||
+        ((!strcmp(vt->input, "df") || !strcmp(vt->input,"df -h")) && !strncmp(reply,"SD scan ",8))) {
+        strcpy(vt->live, vt->input);
+        vt->last_refresh = uptime_ms;
+        vt->overlay = 1;
+        show_overlay(reply);
+    } else if (!strncmp(reply, TTY_JOB_PREFIX, sizeof TTY_JOB_PREFIX - 1)) {
+        vt->repeat_ping = !strcmp(vt->input, "ping") || !strncmp(vt->input, "ping ", 5);
+        strcpy(vt->live_ticket, reply + sizeof TTY_JOB_PREFIX - 1);
+        strcpy(vt->live, vt->input);
+        vt->last_refresh = uptime_ms;
+    } else if (!strcmp(reply, CLEAR_SCREEN))
+        clear_screen();
+    else if (*reply)
+        output(reply);
+    vt->cursor = vt->used = 0;
+    vt->input[0] = 0;
+}
+
+enum { HOLD_MS = 550, REPEAT_MS = 100, TAP_MS = 700, CANDIDATE_SOS = VITA_UNKNOWN };
+/* Gestures belong to the physical seat, not to the process on the active VT. */
+static struct { int key, fired; unsigned since, repeat; } gesture;
+static int fn_down, green_down, green_used, fn_once;
+static unsigned green_since;
+static unsigned char intercepted[128], raw_down[128];
+static int red_last, red_armed, red_used, modal_job;
+static unsigned red_since;
+
+static void cancel_compose(void) { vt->last_key = 0; }
+
+/* Give up graphics/input ownership using the same job control as Ctrl+Z;
+ * the job retains its descriptors and can be resumed with fg. */
+static void release_game_keys(void)
+{
+    for (unsigned i = 0; i < sizeof raw_down; i++) {
+        if (raw_down[i]) {
+            if (input_owner && !paused_owner(input_owner)) input_key((int)i, 0);
+            raw_down[i] = 0;
+        }
+    }
+}
+
+static int stop_graphics(void)
+{
+    int pid = fb_owner && !paused_owner(fb_owner) ? fb_owner :
+              input_owner && !paused_owner(input_owner) ? input_owner : 0;
+    if (pid) { release_game_keys(); proc_suspend_group(pid); }
+    return pid;
+}
+
+static void end_modal(void)
+{
+    power_menu = pc_media = 0;
+    if (modal_job) proc_resume_group(modal_job);
+    modal_job = 0;
+    dirty = 1;
+}
+
+static void select_vt(unsigned slot)
+{
+    if (slot >= LOCAL_VTS) return;
+    if (pc_media || power_menu) end_modal();
+    struct console_view *next = views[slot];
+    if (!next) {
+        next = calloc(1, sizeof *next);
+        if (!next) { output("ENOMEM"); return; }
+        int tty = tty_vt_prepare(slot);
+        if (tty < 0) { free(next); output(errno_text(tty)); return; }
+        next->tty = tty;
+        views[slot] = next;
+    }
+    stop_graphics();
+    struct console_view *old = vt;
+    int fresh = !next->initialized && next != &tty1;
+    vt = next;
+    int login = tty_vt_login(vt->tty);
+    if (login < 0) output(errno_text(login));
+    if (fresh) { vt->initialized = 1; console_motd(); }
+    old->ctrl = old->last_key = 0;
+    gesture.key = 0;
+    vt->edited_at = uptime_ms;
+    dirty = 1;
+}
+
+static void suspend_local(void)
+{
+    if (stop_graphics()) return;
+    if (*vt->live_ticket) {
+        char result[MSG];
+        tty_foreground(vt->tty, vt->live_ticket, 2, result);
+        if (!strncmp(result, TTY_JOB_DONE, sizeof TTY_JOB_DONE - 1))
+            output(result + sizeof TTY_JOB_DONE - 1);
+    }
+}
+
+static void interrupt_local(void)
+{
+    int pid = input_owner && !paused_owner(input_owner) ? input_owner :
+              fb_owner && !paused_owner(fb_owner) ? fb_owner : 0;
+    if (pid) proc_interrupt_group(pid);
+    else stop_live();
+}
+
+static void raw_bytes(const char *s)
+{
+    while (*s) tty_keypad_input(vt->tty, "", (unsigned char)*s++);
+}
+
+static void finish_raw(void)
+{
+    if (vt->raw_pending) {
+        tty_keypad_input(vt->tty, "", vt->raw_pending);
+        vt->raw_pending = 0;
+        cancel_compose();
+    }
+}
+
+static void chord(int key)
+{
+    if (key == '#') {
+        locked = !locked;
+        if (locked) {
+            /* Do not strand pressed keys in a game when the lock takes over. */
+            release_game_keys();
+        }
+        dirty = 1;
+        return;
+    }
+    if (locked || power_menu) return;
+    switch (key) {
+    case VITA_UP:   light = light > 90 ? 100 : light + 10; brightness(light); break;
+    case VITA_DOWN: light = light <= 10 ? 1 : light - 10; brightness(light); break;
+    case VITA_OK: select_vt(0); break;
+    case '1': case '2': case '3': case '4': select_vt((unsigned)(key - '1')); break;
+    case '0': console_action_emit(CONSOLE_SHOT); break;
+    case '5':
+        if (pc_media) end_modal();
+        else { modal_job = stop_graphics(); pc_media = 1; dirty = 1; }
+        break;
+    }
+}
+
+static void scroll_by(int up, unsigned lines)
+{
+    cancel_compose();
+    if (vt->overlay) {
+        while (lines--) scroll_overlay(up);
+    } else {
+        if (up) {
+            unsigned room = vt->saved_rows - vt->offset;
+            vt->offset += lines > room ? room : lines;
+        } else vt->offset -= lines > vt->offset ? vt->offset : lines;
+        vt->reading = vt->offset != 0;
+        dirty = 1;
+    }
+}
+
+/* The raw-input editor (nano, for example) keeps its existing multitap table.
+ * Terminal digits have a long-press gesture instead of occupying a tap slot. */
+static char terminal_letter(int key)
+{
+    if (key == '1') {
+        vt->tap_pos %= sizeof symbols - 1;
+        return symbols[vt->tap_pos];
+    }
+    char c = tap_char(vt->tap_mode, key, &vt->tap_pos);
+    if (c == key) { vt->tap_pos = 0; c = tap_char(vt->tap_mode, key, &vt->tap_pos); }
+    return c;
+}
+
+static void type_digit(int k, int raw)
+{
+    if (vt->last_key == (unsigned)k && uptime_ms - vt->when < TAP_MS &&
+        (raw ? vt->raw_pending != 0 : vt->cursor != 0)) {
+        ++vt->tap_pos;
+        char c = terminal_letter(k);
+        if (raw) vt->raw_pending = c;
+        else vt->input[vt->cursor - 1] = c;
+    } else {
+        if (raw) finish_raw();
+        vt->tap_pos = 0;
+        char c = terminal_letter(k);
+        if (raw) vt->raw_pending = c;
         else {
-            char result[MSG];
-            tty_foreground(TTY_LOCAL, live_ticket, 2, result);
-            if (!strncmp(result, TTY_JOB_DONE, sizeof TTY_JOB_DONE - 1))
-                output(result + sizeof TTY_JOB_DONE - 1);
+            if (vt->used == LINE - 1) { vt->input_overflow = 1; cancel_compose(); return; }
+            insert(c);
+        }
+    }
+    vt->when = uptime_ms;
+    vt->last_key = (unsigned)k;
+}
+
+static void press(int k, int held_down)
+{
+    int accepting = *vt->live ? tty_keypad_reading(vt->tty) : 0;
+    int raw = accepting == 2;
+    vt->edited_at = uptime_ms;
+    dirty = 1;
+    if (!raw) vt->raw_pending = 0;
+    if (vt->selecting) {
+        const unsigned n = sizeof symbols - 1;
+        if (k == VITA_UP || k == VITA_LEFT || k == '4') vt->symbol = (vt->symbol + n - 1) % n;
+        else if (k == VITA_DOWN || k == VITA_RIGHT || k == '6') vt->symbol = (vt->symbol + 1) % n;
+        else if (k == VITA_OK || k == '5') {
+            if (raw) tty_keypad_input(vt->tty, "", symbols[vt->symbol]);
+            else insert(symbols[vt->symbol]);
+            vt->selecting = 0;
+        } else if (k == VITA_SOFT_RIGHT || k == '*') vt->selecting = 0;
+        return;
+    }
+    if (held_down) {
+        finish_raw();
+        cancel_compose();
+        if (k == VITA_UP || k == VITA_DOWN) { scroll_by(k == VITA_UP, 1); return; }
+        if (k == VITA_SOFT_RIGHT) {
+            if (raw) tty_keypad_input(vt->tty, "", 23);  /* ^W */
+            else if (!*vt->live || accepting) erase_to_cursor(word_left(vt->cursor));
+        } else if (k >= '0' && k <= '9' && !vt->nav && !vt->reading) {
+            if (raw) tty_keypad_input(vt->tty, "", (unsigned char)k);
+            else if (!*vt->live || accepting) insert((char)k);
+        } else if (k == '*') {
+            if (!*vt->live || accepting) { vt->symbol = 0; vt->selecting = 1; }
+        }
+        return;
+    }
+
+    if (raw && (vt->nav || vt->ctrl || k < '0' || k > '9')) finish_raw();
+    if (k == VITA_SOFT_LEFT) {
+        vt->ctrl = !vt->ctrl;
+        cancel_compose();
+        return;
+    }
+    int code = ctrl_code(k);
+    if (code || vt->ctrl) {
+        vt->ctrl = 0;
+        if (code == 0x11a) suspend_local();
+        else if (code == 0x103) interrupt_local();
+        else if (code == 0x104 && accepting) { tty_keypad_input(vt->tty, vt->input, 4); clear_line(); }
+        else if (raw && code > 0 && code <= 0x11f) tty_keypad_input(vt->tty, "", (unsigned char)code);
+        else apply_ctrl(code);
+        return;
+    }
+    if (k == '#') { vt->nav = !vt->nav; cancel_compose(); return; }
+    if (vt->nav) {
+        switch (k) {
+        case '2': k = VITA_UP; break;
+        case '4': k = VITA_LEFT; break;
+        case '6': k = VITA_RIGHT; break;
+        case '8': k = VITA_DOWN; break;
+        case '5': k = VITA_OK; break;
+        case '1': case '7':
+            if (raw) raw_bytes(k == '1' ? "\033[H" : "\033[F");
+            else if (vt->overlay || vt->reading) scroll_by(k == '1', vt->overlay ? vt->view_rows : SCROLLBACK);
+            else vt->cursor = k == '1' ? 0 : vt->used;
+            cancel_compose();
+            return;
+        case '3': case '9':
+            if (raw) raw_bytes(k == '3' ? "\033[5~" : "\033[6~");
+            else scroll_by(k == '3', ROWS);
+            return;
+        case '0': return;
+        }
+    }
+    if (vt->reading) {
+        if (k == VITA_UP || k == VITA_DOWN) scroll_by(k == VITA_UP, 1);
+        else if (k == VITA_OK || k == VITA_SOFT_RIGHT) vt->reading = vt->offset = 0;
+        return;
+    }
+    if (*vt->live && !accepting) {
+        if (vt->overlay && (k == VITA_UP || k == VITA_DOWN)) scroll_by(k == VITA_UP, 1);
+        else if (k == 0x171) stop_live(); /* q from the emulator keyboard */
+        return;
+    }
+    if (k == '0') {
+        finish_raw(); cancel_compose();
+        if (raw) tty_keypad_input(vt->tty, "", ' ');
+        else insert(' ');
+        return;
+    }
+    if (k >= '1' && k <= '9') { type_digit(k, raw); return; }
+    cancel_compose();
+    if (k == '*') { vt->tap_mode = vt->tap_mode == TAP_UPPER ? TAP_LOWER : TAP_UPPER; return; }
+    if (raw) {
+        const char *seq = k == VITA_OK ? "\n" : k == VITA_SOFT_RIGHT ? "\177" : k == VITA_DIAL ? "\t" :
+            k == VITA_UP ? "\033[A" : k == VITA_DOWN ? "\033[B" :
+            k == VITA_RIGHT ? "\033[C" : k == VITA_LEFT ? "\033[D" : NULL;
+        if (seq) raw_bytes(seq);
+        else if (k >= 0x120 && k <= 0x17e) tty_keypad_input(vt->tty, "", k - 0x100);
+        return;
+    }
+    if (k >= 0x120 && k <= 0x17e) insert((char)(k - 0x100));
+    else if (k == VITA_UP || k == VITA_DOWN || k == VITA_LEFT || k == VITA_RIGHT) navigate(k);
+    else if (k == VITA_DIAL) complete();
+    else if (k == VITA_SOFT_RIGHT && vt->cursor) erase_to_cursor(vt->cursor - 1);
+    else if (k == VITA_OK) enter_line(accepting);
+}
+
+static int defer_key(int k)
+{
+    return !vt->ctrl && (k == VITA_SOFT_RIGHT || k == VITA_UP || k == VITA_DOWN ||
+                         k == '*' || (!vt->nav && k >= '0' && k <= '9'));
+}
+
+static void finish_press(void)
+{
+    if (gesture.key && !gesture.fired) press(gesture.key, uptime_ms - gesture.since >= HOLD_MS);
+    gesture.key = 0;
+}
+
+static void handle_event(int k, int down)
+{
+    int active_input = input_owner && !paused_owner(input_owner);
+    if (k == 0) { gesture.key = fn_down = fn_once = green_down = 0; return; }
+    if (k == CANDIDATE_SOS) {
+        if (down) { finish_press(); fn_down = 1; }
+        else fn_down = 0;
+        if (active_input && !locked && !pc_media && !power_menu) {
+            input_key(k, down);
+            raw_down[k] = (unsigned char)down;
+        }
+        return;
+    }
+    if (k >= 0 && k < 128 && intercepted[k]) {
+        if (!down) intercepted[k] = 0;
+        return;
+    }
+    if (down && (fn_down || fn_once || (green_down && uptime_ms - green_since >= HOLD_MS))) {
+        fn_once = 0;
+        if (green_down) green_used = 1;
+        if (k > 0 && k < 128) intercepted[k] = 1;
+        chord(k);
+        return;
+    }
+    if (k == VITA_DIAL) {
+        if (down && !green_down) {
+            finish_press(); green_down = 1; green_used = 0; green_since = uptime_ms;
+        } else if (!down && green_down) {
+            green_down = 0;
+            if (!green_used && uptime_ms - green_since >= HOLD_MS) fn_once = 1;
+            else if (!green_used && !locked && !pc_media && !power_menu && !active_input)
+                press(k, 0);
+        }
+        if (!active_input || locked || power_menu || pc_media) return;
+    }
+    if (power_menu || locked || pc_media) {
+        if (down && power_menu) {
+            if (k == VITA_OK && !red_last && !copy_busy()) shutdown_pending = 1;
+            else if (k == VITA_SOFT_RIGHT) end_modal();
+        } else if (down && pc_media && !locked) {
+            switch (k) {
+            case VITA_OK: case '5': console_action_emit(CONSOLE_PLAY_PAUSE); break;
+            case VITA_LEFT: case '4': console_action_emit(CONSOLE_PREVIOUS); break;
+            case VITA_RIGHT: case '6': console_action_emit(CONSOLE_NEXT); break;
+            case VITA_UP: console_action_emit(CONSOLE_VOLUME_UP); break;
+            case VITA_DOWN: console_action_emit(CONSOLE_VOLUME_DOWN); break;
+            case VITA_SOFT_RIGHT: end_modal(); break;
+            }
         }
         return;
     }
     if (active_input) {
-        if (event == EVENT_KEYDOWN && k == VITA_DIAL) {
-            held = k;
-            pressed_at = uptime_ms;
-        }
-        if (event == EVENT_KEYUP && k == VITA_DIAL && held == k) {
-            ctrl = uptime_ms - pressed_at >= 600;
-            held = 0;
-        }
-        if (event == EVENT_KEYDOWN && (k == 0x103 || (ctrl && ctrl_code(k) == 0x103))) {
-            ctrl = 0;
-            proc_interrupt_group(input_owner);
-        } else if (event == EVENT_KEYDOWN || event == EVENT_KEYUP) {
-            if (event == EVENT_KEYDOWN) ctrl = 0;
-            input_key(k, event == EVENT_KEYDOWN);
-        }
-        if (*live) live_tick();
-        return;
-    }
-    int accepting = *live ? tty_local_reading() : 0;
-    if (accepting == 2 && event == EVENT_KEYDOWN && k != VITA_DIAL) {
-        int c = k == VITA_OK || k == '#' ? '\n' : k == '*' ? 127 :
-                k >= 0x100 && k < 0x180 ? k - 0x100 : k;
-        if (c > 0 && c < 128) tty_local_input("", c);
-        live_tick();
-        return;
-    }
-    if (*live) {
-        if (accepting && event == EVENT_KEYDOWN && (k == 0x104 || (ctrl && k == '3'))) {
-            tty_local_input(input, 4);
-            clear_line();
-            return;
-        }
-        if (event == EVENT_KEYDOWN && (k == 0x103 || (ctrl && ctrl_code(k) == 0x103))) {
-            stop_live();
-            return;
-        }
-        if (overlay && !ctrl && (k == VITA_UP || k == VITA_DOWN)) {
-            if (event == EVENT_KEYDOWN) {
-                held = k;
-                pressed_at = repeated_at = uptime_ms;
-                scroll_overlay(k == VITA_UP);
-                return;
-            }
-            if (event == EVENT_KEYUP && held == k) held = 0;
-        }
-        if (overlay && (held == VITA_UP || held == VITA_DOWN) &&
-            uptime_ms - pressed_at >= 400 && uptime_ms - repeated_at >= 90) {
-            repeated_at = uptime_ms;
-            scroll_overlay(held == VITA_UP);
-        }
-        if (!accepting && k != VITA_DIAL) event = EVENT_END;
-        live_tick();
-        if (held == VITA_UP || held == VITA_DOWN) return;
-    }
-    if ((held == VITA_OK || held == VITA_DIAL) && uptime_ms - pressed_at >= 600) {
-        if (held == VITA_OK)
-            editing = !editing;
-        else
-            ctrl = !ctrl;
-        held = 0;
-        edited_at = uptime_ms;
-        dirty = 1;
-    }
-    if (event == EVENT_KEYUP) {
-        if (k != held)
-            return;
-        held = 0;
-        if (k != VITA_OK && k != VITA_DIAL)
-            return;
-    } else if (event == EVENT_KEYDOWN) {
-        held = 0;
-        if ((k == VITA_OK || k == VITA_DIAL) && !reading) {
-            last_key = 0;
-            held = k;
-            pressed_at = uptime_ms;
-            return;
-        }
-        if ((k == VITA_UP || k == VITA_DOWN) && !ctrl) {
-            held = k;
-            pressed_at = repeated_at = uptime_ms;
-        }
-    } else {
-        if (held && held != VITA_OK && held != VITA_DIAL && uptime_ms - pressed_at >= 400 &&
-            uptime_ms - repeated_at >= 90) {
-            repeated_at = uptime_ms;
-            navigate(held);
+        if (down && k == 0x103) interrupt_local();
+        else if (down && k == 0x11a) suspend_local();
+        else {
+            input_key(k, down);
+            if (k >= 0 && k < 128) raw_down[k] = (unsigned char)down;
         }
         return;
     }
-    edited_at = uptime_ms;
-    if (*live && !accepting)
-        return;
-    if (ctrl) {
-        if (k == '1') tap_mode = (tap_mode + 1) % TAP_MODES;
-        apply_ctrl(ctrl_code(k));
-        return;
-    }
-    if (k == VITA_SOFT_LEFT || (reading && (k == VITA_SOFT_RIGHT || k == VITA_OK))) {
-        reading = !reading;
-        offset = last_key = 0;
-        dirty = 1;
-        return;
-    }
-    if (k == VITA_UP || k == VITA_DOWN || k == VITA_LEFT || k == VITA_RIGHT) {
-        navigate(k);
-        return;
-    }
-    if (reading)
-        return;
-    if (k >= 0x101 && k <= 0x11f) {
-        apply_ctrl(ctrl_code(k));
-        return;
-    }
-    // The emulator's full keyboard supplies literal ASCII above the matrix range.
-    if (k >= 0x120 && k <= 0x17e) {
-        last_key = 0;
-        insert(k - 0x100);
-    } else if (k >= '0' && k <= '9') {
-        if (tap_mode != TAP_DIGITS && cursor && last_key == (unsigned)k && uptime_ms - when < 700) {
-            ++pos;
-            input[cursor - 1] = tap_char(tap_mode, k, &pos);
-        } else {
-            pos = 0;
-            insert(tap_char(tap_mode, k, &pos));
+    if (!down) { if (gesture.key == k) finish_press(); return; }
+    if (gesture.key && gesture.key != k) finish_press();
+    if (defer_key(k)) {
+        if (gesture.key != k) {
+            gesture.key = k; gesture.since = gesture.repeat = uptime_ms; gesture.fired = 0;
         }
-        when = uptime_ms;
-        last_key = k;
-    } else {
-        last_key = 0;
-        if (k == VITA_DIAL) {
-            complete();
-        } else if (k == '*' || k == VITA_SOFT_RIGHT) {
-            if (cursor)
-                erase_to_cursor(cursor - 1);
-        } else if (k == '#' || k == VITA_OK) {
-            if (input_overflow) {
-                output("E2BIG: input not sent");
-                clear_line();
-                return;
-            }
-            if (accepting) {
-                tty_local_input(input, '\n');
-                clear_line();
-                return;
-            }
-            char reply[MSG];
-            if (!used)
-                return;
-            remember();
-            output(input);
-            if (!strcmp(input, "top")) {
-                start_top();
-                editing = 0;
-                cursor = used = 0;
-                input[0] = 0;
-                return;
-            }
-            view_offset = view_rows = 0;
-            shell_submit(TTY_LOCAL, input, reply);
-            if ((!strcmp(input, "top") && !strncmp(reply, "top ", 4)) ||
-                ((!strcmp(input, "df") || !strcmp(input,"df -h")) && !strncmp(reply,"SD scan ",8))) {
-                strcpy(live, input);
-                last_refresh = uptime_ms;
-                overlay = 1;
-                show_overlay(reply);
-            } else if (!strncmp(reply, TTY_JOB_PREFIX, sizeof TTY_JOB_PREFIX - 1)) {
-                repeat_ping = !strcmp(input, "ping") || !strncmp(input, "ping ", 5);
-                strcpy(live_ticket, reply + sizeof TTY_JOB_PREFIX - 1);
-                strcpy(live, input);
-                last_refresh = uptime_ms;
-            } else if (!strcmp(reply, CLEAR_SCREEN))
-                clear_screen();
-            else
-                output(reply);
-            editing = 0;
-            cursor = used = 0;
-        }
+    } else press(k, 0);
+}
+
+void keyboard(void)
+{
+    int k = 0;
+    static int raw_owner;
+    if (raw_owner != input_owner) { memset(raw_down, 0, sizeof raw_down); raw_owner = input_owner; }
+    if (input_owner && !paused_owner(input_owner)) input_tick();
+    int red = !!red_down();
+    if (!red && !red_last) red_armed = 1;
+    if (copy_busy()) red_armed = 0;
+    if (red && !red_last) { red_since = uptime_ms; red_used = 0; }
+    if (red && red_armed && !red_used && uptime_ms - red_since >= HOLD_MS) {
+        red_used = 1;
+        gesture.key = 0;
+        if (pc_media || power_menu) end_modal();
+        modal_job = stop_graphics();
+        power_menu = 1; dirty = 1;
     }
-    input[used] = 0;
-    dirty = 1;
+    if (!red && red_last && red_armed && !red_used) {
+        if (power_menu || pc_media) end_modal();
+        else if (vt->selecting && !locked) { vt->selecting = 0; dirty = 1; }
+        else if (!locked) interrupt_local();
+    }
+    red_last = red;
+    int event = sys_event(&k);
+    if (event == EVENT_KEYDOWN || event == EVENT_KEYUP) handle_event(k, event == EVENT_KEYDOWN);
+    if (gesture.key && uptime_ms - gesture.since >= HOLD_MS &&
+        (!gesture.fired || ((gesture.key == VITA_UP || gesture.key == VITA_DOWN) &&
+                             uptime_ms - gesture.repeat >= REPEAT_MS))) {
+        press(gesture.key, 1);
+        gesture.fired = 1; gesture.repeat = uptime_ms;
+    }
+    /* Hidden VTs retain their jobs and drain their output; rendering stays
+     * attached only to the selected terminal. No work is allocated at boot. */
+    struct console_view *active = vt;
+    for (unsigned i = 0; i < LOCAL_VTS; i++) {
+        if (!views[i]) continue;
+        int saved_dirty = dirty;
+        vt = views[i];
+        if (vt->raw_pending && uptime_ms - vt->when >= TAP_MS) finish_raw();
+        char background[MSG];
+        tty_drain(vt->tty, background, 0);
+        if (*background) output(background);
+        if (*vt->live) live_tick();
+        if (vt != active) dirty = saved_dirty;
+    }
+    vt = active;
 }
 void board_off(void) { power_off(); }

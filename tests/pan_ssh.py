@@ -30,6 +30,7 @@ def run(folder):
     with PyFatFS(str(card)) as fs:
         fs.makedirs("/root/.ssh")
         fs.makedirs("/etc/ssh")
+        fs.writebytes("/etc/motd", b"Welcome from the test card.\n")
         fs.writebytes("/root/.ssh/authorized_keys", public)
         fs.writebytes("/etc/ssh/sshd_config", b"Port 22\nPubkeyAuthentication yes\nPasswordAuthentication yes\nPermitRootLogin yes\nAuthorizedKeysFile .ssh/authorized_keys\n")
         fs.writebytes("speed.elf", Path("build/speedtest.elf").read_bytes())
@@ -174,6 +175,7 @@ fi
                     break
                 if not sent and b"$" in result:
                     assert b"~ $ " in result, result
+                    assert result.count(b"Welcome from the test card.") == 1, result
                     proc.stdin.write(b"top\r")
                     proc.stdin.flush()
                     sent = 11
@@ -183,11 +185,13 @@ fi
                     proc.stdin.flush()
                     sent = 12
                 if sent == 12 and b"\x1b[?1049l\x1b[?25h" in result:
-                    proc.stdin.write(b"cd /etc\rpwd\rcd /root\rpwd\rping 10.0.2.2\r")
+                    proc.stdin.write(b"cd /etc\rpwd\rcd\rpwd\rping 10.0.2.2\r")
                     proc.stdin.flush()
                     sent = 1
                 if sent==1 and b"time=" in result:
                     assert b"/etc $ " in result, result
+                    assert b"cd /etc\r\n/etc $ " in result, result
+                    assert b"cd\r\n~ $ " in result, result
                     proc.stdin.write(f"\x03get http://10.0.2.2:{http.server_port}/\r".encode())
                     proc.stdin.flush()
                     sent = 2
@@ -236,6 +240,7 @@ fi
                     os.set_blocking(proc.stdout.fileno(), False)
                     sent, result = 9, b""
                 if sent == 9 and b"$" in result:
+                    assert result.count(b"Welcome from the test card.") == 1, result
                     proc.stdin.write(b"service sshd status\rservice sshd stop\rbt stats\rbt scan\rping 10.0.2.2\r")
                     proc.stdin.flush()
                     sent = 10

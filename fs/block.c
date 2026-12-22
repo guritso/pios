@@ -28,10 +28,14 @@ static BYTE *ram_blocks[RAM_BLOCKS];
 static BYTE *nv_overlay[(NV_SECTORS+PAGE_SECTORS-1)/PAGE_SECTORS];
 static BYTE nv_dirty[(NV_SECTORS+7)/8];
 static int sd_failed, counted_sd;
-static int tmp_sd_guard, fstab_guard;
+static int tmp_sd_guard;
+static const char *policy_guard;
 static DIR tmp_container, tmp_session;
 static unsigned tmp_next;
 static int tmp_scanning;
+#ifdef __arm__
+static int boot_sd_state, boot_tmp_pending;
+#endif
 static char tmp_native[24];
 static unsigned scan_entry, scan_free;
 static BYTE scan_buf[512];
@@ -42,8 +46,8 @@ static LBA_t verified_fat[2];
 enum { FAT_MATCH, FAT_MISMATCH, FAT_READ_ERROR };
 
 static int sd_volume_busy(unsigned drive);
-static int guards_sd(void) { return tmp_sd_guard || fstab_guard || swap_sd_pinned(); }
-static const char *guard_owner(void) { return fstab_guard ? "fstab" : tmp_sd_guard ? "/tmp" : "swap"; }
+static int guards_sd(void) { return tmp_sd_guard || policy_guard || swap_sd_pinned(); }
+static const char *guard_owner(void) { return policy_guard ? policy_guard : tmp_sd_guard ? "/tmp" : "swap"; }
 
 static void sd_error(const char *operation, unsigned lba);
 
@@ -168,13 +172,24 @@ int sd_health(const char *origin)
 
 int sd_swap_health(void) { return sd_health("swap"); }
 
+int sd_create_root_home(void)
+{
+    if (copy_busy()) return -EBUSY_;
+    int err = sd_health("login");
+    if (err) return err;
+    policy_guard = "login";
+    FRESULT fr = f_mkdir("1:/root");
+    policy_guard = NULL;
+    return fs_errno(fr);
+}
+
 /* Read the boot policy under the same mirror checks as /tmp and swap.
  * The caller reserves one extra byte for the terminating NUL. */
 int sd_read_fstab(char *buf, unsigned capacity)
 {
     int err = sd_health("fstab");
     if (err) return err;
-    fstab_guard = 1;
+    policy_guard = "fstab";
     FIL file;
     FRESULT fr = f_open(&file, "1:/etc/fstab", FA_READ);
     if (!fr) {
@@ -189,7 +204,7 @@ int sd_read_fstab(char *buf, unsigned capacity)
         }
         fr = f_close(&file);
     }
-    fstab_guard = 0;
+    policy_guard = NULL;
     return err ? err : fs_errno(fr);
 }
 
@@ -334,6 +349,16 @@ DSTATUS disk_initialize(BYTE d)
             klog("sd", "open", "ready");
         else
             sd_error("mount", 0);
+#ifdef __arm__
+        if (console_boot_active()) {
+            int state = capacity[SD] ? 1 : -1;
+            if (state != boot_sd_state) {
+                boot_sd_state = state;
+                console_boot_status(state > 0 ? 0 : -1,
+                                    state > 0 ? "Opened" : "Open", "SD card");
+            }
+        }
+#endif
     }
     if ((d == INTERNAL || d == STOCK) && !capacity[d] && nv_open() == NV_SECTORS)
         capacity[INTERNAL] = capacity[STOCK] = NV_SECTORS;
@@ -531,6 +556,12 @@ static int tmp_scan_end(int err)
     (void)f_closedir(&tmp_container);
     tmp_scanning = tmp_sd_guard = 0;
     if (err) klog("/tmp", "SD mount", errno_text(err));
+#ifdef __arm__
+    if (boot_tmp_pending) {
+        boot_tmp_pending = 0;
+        console_boot_result(-1, err ? "Mount" : "Cancelled", "/tmp");
+    }
+#endif
     return err;
 }
 
@@ -566,6 +597,12 @@ static int tmp_scan_step(void)
         for (unsigned i = 0; i < RAM_BLOCKS; ++i) ram_release(i);
         f_mount(&volumes[RAM], "0:", 0);
         klog("/tmp", "SD", path + 2);
+#ifdef __arm__
+        if (boot_tmp_pending) {
+            boot_tmp_pending = 0;
+            console_boot_result(0, "Mounted", "/tmp");
+        }
+#endif
         if (repo_enabled()) { repo_restore(); bin_restore(); }
         return 0;
     }
@@ -608,6 +645,9 @@ __attribute__((noinline,used)) int tmp_mount_sd(void)
     tmp_scanning = 1;
     err = tmp_scan_step();
     if (err > 0) klog("/tmp", "SD scan", "pending");
+#ifdef __arm__
+    if (err > 0 && console_boot_active()) boot_tmp_pending = 1;
+#endif
     return err;
 
 fail:

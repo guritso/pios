@@ -65,7 +65,7 @@ int main(void)
 
 
 def arm_listings():
-    v = Vita(build=os.getenv("PIOS_LISTING_BUILD", "build"))
+    v = Vita(build=os.getenv("PIOS_LISTING_BUILD") or os.getenv("PIOS_ARM_BUILD", "build-legacy"))
     try:
         sid = v.command("@open").split()[1]
         cmd_prefix = "@s" + sid + ":"

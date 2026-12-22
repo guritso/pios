@@ -65,6 +65,10 @@ int pty_slave_write(struct pty *p, const void *src, unsigned len)
         if (p->used + 1 + cr > output_limit(p)) break;
         if (cr) emit(p, '\r');
         emit(p, s[i]);
+        if (!p->alt_owner) {
+            if (s[i] == '\n' || s[i] == '\r') p->line_open = 0;
+            else if (s[i] >= ' ') p->line_open = 1;
+        }
     }
     return i;
 }

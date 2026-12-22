@@ -20,33 +20,16 @@ make emulator
 Press F2 to switch between the window's antialiased font and the ARM RGB565
 framebuffer.
 
-The emulator runs the ARM binary from the build. Press 2 through 9 repeatedly
-to cycle through letters. Wait 700 ms to enter another letter using the same
-key. Use 0 for space, 1 for period, slash, or hyphen, * to delete, and # to
-submit. Click a pane or press Tab to direct PC keyboard input. The green border
-marks the active session. Enter submits the line. Phone keys always go to the
-local session. Restart discards RAM contents.
+The emulator runs the ARM handset binary. On the keypad, tap 2–9 to cycle
+letters, hold a number to type the digit, tap `#` for navigation, and
+press OK to submit. Green completes a word; the right softkey erases.
+Click the phone or the SSH terminal to focus it (F6 also switches focus).
+With the phone focused, Enter sends OK and F8 acts as SOS/Fn.
 
-- ↑ and ↓ walk through the last 16 commands in the current session. Scroll
-  down to the bottom to recover your draft. Hold ↑ or ↓ to repeat.
-- Hold OK for 600 ms on tty1 to enter or leave edit mode, where ↑ moves the
-  cursor left and ↓ moves it right. The prompt reads `Edit   ^ left   v right`.
-  On the PC keyboard, ← and → move the cursor directly in either terminal.
-- In the local terminal, press Scroll (upper-left key or F1), then use ↑ or ↓
-  to read up to 64 previous lines. Hold either arrow to scroll continuously.
-  OK returns to the prompt.
-- The green key acts as Tab at the cursor in tty1. Type `tou` and press green
-  for `touch `. In `cat /proc/ve`, it completes `/proc/version`. If several
-  entries match, it shows suggestions and completes the common prefix.
-  Completion scans directories with up to 256 entries.
-- Hold the green key (Tab) for 600 ms in tty1 to enable a `Ctrl` prefix for the
-  next key (`Ctrl ^home vend *word 0clr`): ↑/↓ move to the start/end; `4`/`6` skip a word; `*` or Delete
-  erase the previous word; `0` or Scroll clear the screen; and `#` deletes up
-  to the cursor. On the PC keyboard, `Home`, `End`, and `Ctrl` with `A`, `E`,
-  `C`, `K`, `L`, `U`, `W`, `Backspace`, `←`, or `→` work in both terminals.
-- A short press of OK or # submits the line. The upper-right key deletes the
-  character before the cursor. A short press of the red key cancels the line.
-  Hold it for three seconds and release to request shutdown.
+See the [physical terminal keymap](Documentation/keypad-console.md) for
+navigation, four local VTs, power, locking, and optional PC actions. Boot
+shows [init status and the MOTD](Documentation/terminal-boot.md).
+Configure your terminal using [shell startup files](Documentation/shell-profiles.md).
 
 ## SSH over a shared Bluetooth internet connection
 

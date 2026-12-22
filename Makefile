@@ -42,16 +42,24 @@ check: all legacy-arm build/pios verify build/hello.elf build/bench.elf build/pk
 	$(LEGACY_PY) tests/job_control.py
 	$(LEGACY_PY) tests/pty_stream.py
 	$(LEGACY_PY) tests/listing_stream.py
+	$(LEGACY_PY) tests/console_actions.py
 	$(CC) -Wall -Wextra -I. -Iinclude tests/rotate.c -o build/test-rotate
 	build/test-rotate
 	$(CC) -Wall -Wextra -I. tests/scanout.c -o build/test-scanout
 	build/test-scanout
 	$(PY) tests/lcdc.py
 	PIOS_ARM_BUILD=build-legacy uv run --no-project --with unicorn --with pynacl --with pyfatfs --with "setuptools<81" python -B tests/display.py
+	PIOS_ARM_BUILD=build-legacy uv run --no-project --with unicorn --with pynacl --with pyfatfs --with "setuptools<81" python -B tests/console_boot.py
+	PIOS_ARM_BUILD=build-legacy uv run --no-project --with unicorn --with pynacl --with pyfatfs --with "setuptools<81" python -B tests/console_home.py
+	PIOS_ARM_BUILD=build-legacy uv run --no-project --with unicorn --with pynacl --with pyfatfs --with "setuptools<81" python -B tests/console_status.py
+	PIOS_ARM_BUILD=build-legacy uv run --no-project --with unicorn --with pynacl --with pyfatfs --with "setuptools<81" python -B tests/console_chords.py
+	python3 -B tests/console_companion.py
 	$(LEGACY_PY) tests/sessions_abi.py
 	$(LEGACY_PY) tests/remote_top.py
 	$(LEGACY_PY) tests/console_reconnect.py
 	$(LEGACY_PY) tests/terminal_sessions.py
+	$(LEGACY_PY) tests/local_vts.py
+	PIOS_ARM_BUILD=build-legacy uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/shell_profiles.py
 	$(LEGACY_PY) tests/preemption.py
 	$(LEGACY_PY) tests/proc.py
 	$(PY) tests/usb_watch.py
@@ -173,6 +181,8 @@ check-pan: pan-test-build build/hello.elf emu-arm-clock
 	$(MAKE) -C apps/speedtest all
 	uv run --no-project --with unicorn --with pynacl python -B tests/pan_control.py
 	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_ssh.py
+	PIOS_ARM_BUILD=build-pan-test uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/console_home.py
+	PIOS_ARM_BUILD=build-pan-test uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/console_status.py
 	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_bonds.py
 	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_keys.py
 	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_sftp.py

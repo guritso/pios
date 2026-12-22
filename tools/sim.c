@@ -48,7 +48,7 @@ int main(int argc, char **argv)
         timespec_get(&now, TIME_UTC);
         schedule((now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000);
         shell(TTY_LOCAL, line, reply);
-        puts(reply);
+        if (*reply) puts(reply);
         if (copy_busy()) {
             while (copy_busy())
                 schedule(uptime_ms + 1);

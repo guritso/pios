@@ -80,7 +80,11 @@ static int apply(int first, int end, int boot)
     static char buf[513];
     struct entry table[TIERS] = {0};
     int err = sd_read_fstab(buf, sizeof buf - 1);
-    if (boot && err == -ENOENT_) return tmp_mount_sd();
+    if (boot && err == -ENOENT_) {
+        int rc = tmp_mount_sd();
+        console_boot_status(rc, rc < 0 ? "Mount" : rc > 0 ? "Mounting" : "Mounted", "/tmp");
+        return rc;
+    }
     char *p = buf;
     while (!err && p && *p) {
         char *next = strchr(p, '\n');
@@ -90,6 +94,7 @@ static int apply(int first, int end, int boot)
     }
     if (err) {
         klog("fstab","/etc/fstab",errno_text(err));
+        if (boot) console_boot_status(err, "Apply", "/etc/fstab");
         return err;
     }
 
@@ -100,6 +105,11 @@ static int apply(int first, int end, int boot)
         int rc = i == TMP ? tmp_mount_sd() :
                  i == RAM_SWAP ? swap_enable_ram(e->kib) : swap_enable_sd(e->source,e->kib);
         klog("fstab", i == TMP ? "/tmp" : e->source, rc > 0 ? "pending" : errno_text(rc));
+        if (boot)
+            console_boot_status(rc, i == TMP ?
+                (rc < 0 ? "Mount" : rc > 0 ? "Mounting" : "Mounted") :
+                (rc < 0 ? "Enable" : rc > 0 ? "Enabling" : "Enabled"),
+                i == TMP ? "/tmp" : e->source);
         if (rc < 0 && !e->nofail && !err) err = rc;
     }
     return err;

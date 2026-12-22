@@ -3,10 +3,24 @@
 #include "env.h"
 #include "pios/service.h"
 #include "pios/display.h"
+#include "pios/tty.h"
 
 static char cbuf[OUT_CAP], pbuf[PROC_PATH], abuf[PROC_PATH];
 static char top_out[OUT_CAP], top_tmp[OUT_CAP];
 static int success = 1;
+
+/* A legacy framed request has historically returned a textual ACK.
+ * Normal shells and redirected output report success solely by status. */
+static void mutation_ok(void)
+{
+#ifndef PIOS_PAN
+    int tty = sys_tty();
+    if (tty >= TTY_REMOTE && !tty_vt_number(tty) &&
+        svc3(SYS_FDTYPE, 1, 0, 0) == FD_CONSOLE &&
+        sys_ioctl(1, TIOCGPTY, 0) != 1)
+        put("OK");
+#endif
+}
 
 static void fail(int rc)
 {
@@ -110,7 +124,7 @@ static void cmd_light(const char *arg)
     if (rc < 0)
         fail(rc);
     else
-        put("OK");
+        mutation_ok();
 }
 
 static int write_bytes(const char *s, unsigned n);
@@ -152,11 +166,11 @@ static void cmd_ls(int argc, char **argv)
         return;
     }
     if (!stream && str_eq(abuf, "/")) {
-        put("/tmp /sd /internal /stock /proc /bin /etc /dev");
+        put("/tmp /sd /internal /stock /proc /bin /etc /dev /root");
         return;
     }
     if (!stream && str_eq(abuf, "/proc")) {
-        put("version uptime meminfo tasks net kmsg");
+        put("version uptime meminfo tasks net kmsg console-actions");
         return;
     }
     unsigned offset = 0;
@@ -212,19 +226,26 @@ static void cmd_ls(int argc, char **argv)
         append_char(cbuf, &used, OUT_CAP, '\n');
         ++seen;
     }
-    sys_close(fd);
+    int closed = sys_close(fd);
+    if (!rc && closed < 0) rc = closed;
     if (rc < 0) {
         sys_fslog(FSLOG_LS, rc);
         fail(rc);
         return;
     }
-    if (stream) return;
+    if (stream) {
+        if (!seen && !raw && output == FD_CONSOLE && !all && !has_offset)
+            put("..\n");
+        return;
+    }
     if (used && cbuf[used - 1] == '\n') {
         --used;
         cbuf[used] = 0;
     }
-    if (!used)
-        put("(empty)");
+    if (!used) {
+        if (!has_offset && !seen && !all && output == FD_CONSOLE) put("..");
+        else if (has_offset || all) put("(empty)");
+    }
     else
         put(cbuf);
 }
@@ -333,7 +354,7 @@ static void cmd_write(int argc, char **argv)
     if (code < 0)
         fail(code);
     else
-        put("OK");
+        mutation_ok();
 }
 
 static void cmd_simple(unsigned op, int which, int argc, const char *first)
@@ -356,7 +377,7 @@ static void cmd_simple(unsigned op, int which, int argc, const char *first)
     if (rc < 0)
         fail(rc);
     else
-        put("OK");
+        mutation_ok();
 }
 
 static void cmd_mount(int argc, const char *first, const char *second)
@@ -372,14 +393,15 @@ static void cmd_mount(int argc, const char *first, const char *second)
     if (argc == 2 && (str_eq(first, "-a") || str_eq(first, "--all"))) {
         int rc = (int)svc3(SYS_FSTAB, 0, 0, 0);
         sys_fslog(FSLOG_MOUNT, rc);
-        if (rc < 0) fail(rc); else put("OK");
+        if (rc < 0) fail(rc); else mutation_ok();
         return;
     }
     if (argc == 3 && str_eq(first,"/tmp") && str_eq(second,"sd")) {
         int rc=(int)svc3(SYS_TMP_SD,0,0,0);
         sys_fslog(FSLOG_MOUNT,rc > 0 ? 0 : rc);
         if (rc < 0) fail(rc);
-        else put(rc > 0 ? "pending: SD scan" : "OK");
+        else if (rc > 0) put("pending: SD scan");
+        else mutation_ok();
         return;
     }
     if (argc != 2 || !*first) {
@@ -392,7 +414,7 @@ static void cmd_mount(int argc, const char *first, const char *second)
     if (rc < 0)
         fail(rc);
     else
-        put("OK");
+        mutation_ok();
 }
 
 static void cmd_umount(const char *arg)
@@ -402,7 +424,7 @@ static void cmd_umount(const char *arg)
     if (rc < 0)
         fail(rc);
     else
-        put("OK");
+        mutation_ok();
 }
 
 static void cmd_copy(int argc, char **argv, int move)
@@ -416,7 +438,7 @@ static void cmd_copy(int argc, char **argv, int move)
     int rc = sys_move(first, second, move);
     sys_fslog(move ? FSLOG_MV : FSLOG_CP, rc);
     if (rc == 0)
-        put("OK");
+        mutation_ok();
     else if (rc == 1)
         put("queued: jobs");
     else if (rc == 2)
@@ -792,7 +814,7 @@ static void cmd_swap(enum applet app, int argc, char **argv)
     }
     if (argc == 2 && (str_eq(arg, "-a") || str_eq(arg, "--all"))) {
         rc = (int)svc3(SYS_FSTAB, 1, 0, 0);
-        if (rc < 0) fail(rc); else put("OK");
+        if (rc < 0) fail(rc); else mutation_ok();
         return;
     }
     unsigned kib;
@@ -1001,7 +1023,7 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
     }
     case APP_start: case APP_stop: {
         int rc = argc == 2 ? sys_task(app == APP_start ? TASK_OP_START : TASK_OP_STOP, arg) : -EINVAL_;
-        if (rc < 0) fail(rc); else put("OK");
+        if (rc < 0) fail(rc); else mutation_ok();
         break;
     }
     case APP_top:
@@ -1012,8 +1034,10 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
     case APP_touch: cmd_simple(FSLOG_TOUCH, 0, argc, arg); break;
     case APP_tty: {
         int tty = sys_tty();
-        if (tty >= 2) { put("pts"); put_uint((unsigned)tty - 1); }
-        else put(tty == 0 ? "tty1" : "remote");
+        unsigned vt = tty_vt_number(tty);
+        if (vt) { put("tty"); put_uint(vt); }
+        else if (tty >= TTY_FIRST_TAB) { put("pts"); put_uint((unsigned)tty - 1); }
+        else put(tty == TTY_REMOTE ? "remote" : "-");
         break;
     }
     case APP_umount:

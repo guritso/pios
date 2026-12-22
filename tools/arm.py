@@ -127,6 +127,8 @@ class Vita:
             raise RuntimeError("RAM layout rejected")
         self.call("_malloc_init", begin, size)
         self.buffer = self.call("malloc", 1600 if "loop_start" in self.addr else 512)
+        if "console_boot_begin" in self.addr:
+            self.call("console_boot_begin")
         self.call("proc_init")
         if auto_tmp:
             self.call("fstab_boot")
@@ -138,14 +140,6 @@ class Vita:
             else:
                 self.call("remote_init", self.buffer)
                 self.command(clock_request())
-        for msg in (
-            "PiOS 0.1  ARM926",
-            "VITA IV  160x128",
-            "help   # enter",
-            "* erase  2-9 abc",
-        ):
-            cpu.mem_write(self.buffer, msg.encode() + b"\0")
-            self.call("output", self.buffer)
         self.call("refresh")
 
     def on_user(self, cpu, addr, size, user):

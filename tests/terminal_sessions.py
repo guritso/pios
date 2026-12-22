@@ -88,8 +88,17 @@ class TerminalCases(unittest.TestCase):
         self.assertEqual(self.rpc(again, "@close"), "ENOTCONN: terminal closed")
 
     def test_low_memory_closes_and_reopens(self):
+        # Derive the cost of this image's shell instead of assuming a fixed
+        # ELF size. Preserve the eight-page command reserve, then verify
+        # saturation, reuse, and full reclamation at the same pressure.
+        probe = self.tty()
+        cost = self.baseline - self.v.call("page_free_count")
+        self.assertGreater(cost, 0)
+        self.assertEqual(self.rpc(probe, "@close"), "OK")
+        self.assertEqual(self.v.call("page_free_count"), self.baseline)
         reserved = []
-        while self.v.call("page_free_count") > 24:
+        allowance = 2 * cost + 8
+        while self.v.call("page_free_count") > allowance:
             reserved.append(self.v.call("page_alloc"))
         baseline = self.v.call("page_free_count")
         sids = []

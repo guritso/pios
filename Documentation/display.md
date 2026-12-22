@@ -23,8 +23,9 @@ The kernel permits the local shell and authenticated remote sessions
 and their descendants to open these devices. A detached process gets
 EACCES. Direct access does not require an environment variable.
 
-Ctrl+C sends SIGINT to the foreground group. On the handset hold green for
-600 ms, release it, then press 2. See [sessions](sessions.md).
+Ctrl+C sends SIGINT to the foreground group. A short press of the red key
+interrupts a graphics job. Fn+OK suspends it and opens tty1; use `fg` in
+the owning shell to resume. See [sessions](sessions.md).
 
 ## Frame submission
 
