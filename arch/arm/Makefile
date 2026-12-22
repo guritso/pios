@@ -50,6 +50,9 @@ arm/pan/%.o: ../build-pan-src/%.c ../net/pan/user_settings.h ../net/pan/lwipopts
 .PHONY: pan-objects
 pan-objects: $(PAN_OBJS)
 endif
+vpath rtc.c ../drivers/rtc
+APP_OBJS1 += arm/app/rtc.o
+arm/app/rtc.o arm/app/time.o arm/app/proc.o: ../drivers/rtc/rtc.h ../include/pios/clock.h
 include $(SDK)/build_sc6531.make
 PACK_RELOC = ./pack_reloc
 LDSCRIPT = ../arch/arm/vita.ld
@@ -65,7 +68,7 @@ USER_DEPS = ../include/pios/termios.h ../include/pios/tty.h ../usr/env.h ../arch
 $(SH_ELF): ../usr/shell_user.c ../usr/line_edit.h ../usr/cli.h ../usr/env.h $(USER_DEPS) | objdir
 	$(CC) $(USER_FLAGS) $< ../usr/user_rt.c -o $@
 
-$(APP_ELF): ../usr/applets.c ../include/pios/display.h ../usr/filters.h ../usr/monitor.h ../usr/pkg_cli.h ../usr/file_cli.h ../usr/applet_help.h ../usr/cli.h ../include/pios/applets.def $(USER_DEPS) | objdir
+$(APP_ELF): ../usr/applets.c ../usr/date_cli.h ../include/pios/clock.h ../include/pios/display.h ../usr/filters.h ../usr/monitor.h ../usr/pkg_cli.h ../usr/file_cli.h ../usr/applet_help.h ../usr/cli.h ../include/pios/applets.def $(USER_DEPS) | objdir
 	$(CC) $(USER_FLAGS) $< ../usr/user_rt.c -o $@
 
 arm/app/sh_elf.o: $(SH_ELF) ../tools/embed.py | objdir

@@ -37,6 +37,7 @@ check: all legacy-arm build/pios verify build/hello.elf build/bench.elf build/pk
 	build/test-channel
 	$(LEGACY_PY) tests/check.py
 	$(LEGACY_PY) tests/pkg_cli.py
+	$(LEGACY_PY) tests/rtc_arm.py
 	$(LEGACY_PY) tests/repository.py
 	$(LEGACY_PY) tests/file_cli.py
 	$(LEGACY_PY) tests/job_control.py
@@ -63,6 +64,10 @@ check: all legacy-arm build/pios verify build/hello.elf build/bench.elf build/pk
 	$(LEGACY_PY) tests/preemption.py
 	$(LEGACY_PY) tests/proc.py
 	$(PY) tests/usb_watch.py
+.PHONY: check-rtc
+check-rtc: legacy-arm
+	$(LEGACY_PY) tests/rtc_arm.py
+
 check-proc: legacy-arm
 	$(LEGACY_PY) tests/proc.py -v
 boot: arm verify

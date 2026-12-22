@@ -21,6 +21,7 @@
 #include "pios/proc.h"
 #include "pios/storage.h"
 #include "pios/swap.h"
+#include "drivers/rtc/rtc.h"
 #ifndef PIOS_PAN
 #include "net/bluetooth/channel.h"
 #endif
@@ -2331,6 +2332,21 @@ static void handle_syscall(struct trapframe *tf)
         break;
     }
 #endif
+    case SYS_CLOCK: {
+        unsigned op=tf->r[0], arg=tf->r[1], size=tf->r[2];
+        struct pios_calendar c;
+        int rc=-EINVAL_;
+        if (op==PIOS_CLOCK_POLL && !size) rc=rtc_poll_set(arg);
+        if (op==PIOS_CLOCK_READ && size==sizeof c) {
+            rc=user_range_ok(current,arg,sizeof c,1) ? rtc_read_calendar(&c) : -EFAULT_;
+            if (!rc) rc=copy_to_user(current,arg,&c,sizeof c);
+        } else if (op==PIOS_CLOCK_SET && size==sizeof c) {
+            rc=copy_from_user(current,arg,&c,sizeof c);
+            if (!rc) rc=rtc_begin_set(&c);
+        }
+        tf->r[0]=(uint32_t)rc;
+        break;
+    }
     case SYS_BT:
         tf->r[0] = (uint32_t)bt_service(current, tf->r[0], tf->r[1], tf->r[2], tf->r[3]);
         break;

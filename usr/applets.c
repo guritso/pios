@@ -4,6 +4,7 @@
 #include "pios/service.h"
 #include "pios/display.h"
 #include "pios/tty.h"
+#include "pios/clock.h"
 
 static char cbuf[OUT_CAP], pbuf[PROC_PATH], abuf[PROC_PATH];
 static char top_out[OUT_CAP], top_tmp[OUT_CAP];
@@ -868,6 +869,8 @@ static int nohup_redirect(int fd, const char *path, int flags)
     return rc < 0 ? rc : 0;
 }
 
+#include "date_cli.h"
+
 static void dispatch(enum applet app, int argc, char **argv, char **envp)
 {
     const char *arg = argc > 1 ? argv[1] : "";
@@ -931,6 +934,7 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
         put(sys_ioctl(1, TIOCGPTY, 0) == 1 ? "\033[2J\033[3J\033[H" : "\033[2J\033[H");
         break;
     case APP_cp: case APP_mv: cmd_copy(argc, argv, app == APP_mv); break;
+    case APP_date: date_main(argc, argv); break;
     case APP_cpu:
         if (argc == 1) display(sys_cpu());
         else {

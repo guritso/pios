@@ -1,13 +1,16 @@
 #include <stdint.h>
 #include "pios.h"
 #include "pios/storage.h"
+#ifdef __arm__
+#include "drivers/rtc/rtc.h"
+#endif
 #ifndef __arm__
 #include <time.h>
 #endif
 
 /* FAT stores local civil time without a timezone. The bridge supplies
  * local wall seconds (Unix time plus its UTC offset) over the AEAD channel.
- * No RTC register is touched. Zero means the clock is not synchronized. */
+ * This is a legacy fallback; the retained RTC is authoritative on the Vita. */
 #ifdef __arm__
 static uint32_t wall, sample_ms;
 
@@ -34,6 +37,10 @@ int sync_wall(const char *input) { (void)input; return 0; }
 DWORD get_fattime(void)
 {
 #ifdef __arm__
+    struct pios_calendar c;
+    if (!rtc_read_calendar(&c))
+        return ((DWORD)(c.year-1980)<<25) | ((DWORD)c.month<<21) | ((DWORD)c.day<<16) |
+               ((DWORD)c.hour<<11) | ((DWORD)c.minute<<5) | (c.second/2);
     unsigned age = (uptime_ms - sample_ms) / 1000;
     if (!wall || age > 86400 || UINT32_MAX - wall < age)
         return 0;
