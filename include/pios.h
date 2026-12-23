@@ -25,6 +25,8 @@ int sync_wall(const char *);
 void klog(const char *, const char *, const char *);
 void console_boot_begin(void);
 int console_boot_active(void);
+int console_boot_initializing(void);
+void console_boot_handoff(void);
 void console_boot_end(void);
 /* Actual lifecycle result: zero completed, positive pending, negative failed. */
 void console_boot_status(int result, const char *action, const char *name);

@@ -2669,6 +2669,10 @@ static void get_fileinfo (
 
 	fno->fname[0] = 0;
 	if (dp->sect == 0) return;	/* Exit if read pointer has reached end of directory */
+	/* FAT directory entry address identifies the object within this volume. */
+	fno->entry_id = ((QWORD)dp->sect * (SS(dp->obj.fs) / SZDIRE)) +
+		((dp->dptr % SS(dp->obj.fs)) / SZDIRE) + 2;
+	fno->volume = dp->obj.fs->pdrv;
 
 #if FF_USE_LFN		/* LFN configuration */
 #if FF_FS_EXFAT

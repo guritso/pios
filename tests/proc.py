@@ -167,7 +167,7 @@ class ProcTests(unittest.TestCase):
         self.last_user_cpsr = 0
         self.intrs = []
         cpu.hook_add(UC_HOOK_INTR, self.on_intr)
-        cpu.hook_add(UC_HOOK_CODE, self.on_code, None, USER_BASE, USER_BASE + 0x100000)
+        cpu.hook_add(UC_HOOK_CODE, self.on_code, None, USER_BASE, USER_BASE + 0x400000 - 1)
 
         begin = self.addr["__bss_end"]
         size = self.call("app_mem_reserve", begin, 0x143FC000 - begin)
@@ -216,10 +216,12 @@ class ProcTests(unittest.TestCase):
     def call(self, name, *args):
         cpu = self.cpu
         cpu.reg_write(UC_ARM_REG_SP, BASE + 0x3BFFF0)
+        for i, val in enumerate(args[4:]):
+            cpu.mem_write(BASE + 0x3BFFF0 + i*4, val.to_bytes(4,"little"))
         cpu.reg_write(UC_ARM_REG_LR, EXIT | 1)
         for reg, val in zip((UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3), args):
             cpu.reg_write(reg, val)
-        cpu.emu_start(self.addr[name] | 1, EXIT, count=2_000_000)
+        cpu.emu_start(self.addr[name] | 1, EXIT, count=20_000_000)
         if cpu.reg_read(UC_ARM_REG_PC) != EXIT:
             raise RuntimeError("ARM timeout: " + name)
         return cpu.reg_read(UC_ARM_REG_R0)
@@ -238,6 +240,79 @@ class ProcTests(unittest.TestCase):
     def stdout(self):
         n = int.from_bytes(self.cpu.mem_read(self.addr["proc_stdout_len"], 4), "little")
         return bytes(self.cpu.mem_read(self.addr["proc_stdout"], n)).decode("ascii")
+
+    def test_dynamic_anonymous_pages_and_reclamation(self):
+        code, entry = compile_user(r"""
+            void _start(void) {
+                volatile uint32_t *first = 0, *last = 0;
+                for (unsigned i=0;i<280;i++) {
+                    int va=svc3(61,0,0,0);
+                    if (va<0) sys_exit(1);
+                    volatile uint32_t *p=(void *)(uintptr_t)va;
+                    if (*p) sys_exit(2);
+                    *p=0x1970+i;
+                    if (!i) first=p;
+                    last=p;
+                }
+                if (*first!=0x1970 || *last!=0x1970+279 ||
+                    (uintptr_t)last<0x00500000u) sys_exit(3);
+                sys_exit(0);
+            }
+        """)
+        p=self.spawn(code,entry)
+        for _ in range(6):
+            self.call("proc_run")
+        self.assertEqual(self.wait(p),0)
+        self.assertEqual(self.call("page_free_count"),self.initial_free_pages)
+
+    def test_large_file_image_and_failed_load_rollback(self):
+        elf=compile_user_elf(r"""
+            static const unsigned char payload[320*1024] = {[320*1024-1]=90};
+            void _start(void) {
+                const volatile unsigned char *p=payload;
+                sys_exit(p[0]==0 && p[320*1024-1]==90 ? 0 : 9);
+            }
+        """)
+        self.assertGreater(len(elf),256*1024)
+        address=self.call("malloc",len(elf))
+        self.assertNotEqual(address,0)
+        self.cpu.mem_write(address,elf)
+        self.cpu.mem_write(self.buf,b"large\0")
+        try:
+            held=[]
+            while self.call("page_free_count")>30:
+                held.append(self.call("page_alloc"))
+            before=self.call("page_free_count")
+            fail=self.call("proc_create_elf_mem",address,len(elf),1,0xffffffff,self.buf)
+            self.assertEqual(fail,0xfffffff4)
+            self.assertEqual(self.call("page_free_count"),before)
+            for pa in held: self.call("page_free",pa)
+            pid=self.call("proc_create_elf_mem",address,len(elf),1,0xffffffff,self.buf)
+            self.assertGreater(pid,0)
+            self.call("proc_run")
+            self.assertEqual(self.wait(pid),0)
+            self.assertEqual(self.call("page_free_count"),self.initial_free_pages)
+        finally:
+            self.call("free",address)
+
+    def test_large_elf_multiple_sections_and_reclamation(self):
+        elf=compile_user_elf(r"""
+            static volatile unsigned char data[1100*1024];
+            void _start(void) {
+                data[0]=17; data[sizeof(data)-1]=39;
+                if (data[0]!=17 || data[sizeof(data)-1]!=39 ||
+                    (uintptr_t)&data[sizeof(data)-1]<0x00500000u)
+                    sys_exit(1);
+                sys_exit(0);
+            }
+        """)
+        self.cpu.mem_write(self.buf,elf)
+        self.cpu.mem_write(self.buf+8192,b"large\0")
+        p=self.call("proc_create_elf_mem",self.buf,len(elf),1,0xffffffff,self.buf+8192)
+        self.assertGreater(p,0)
+        for _ in range(4): self.call("proc_run")
+        self.assertEqual(self.wait(p),0)
+        self.assertEqual(self.call("page_free_count"),self.initial_free_pages)
 
     def test_two_user_procs_same_va_and_yield(self):
         code_a, ent_a = compile_user(
@@ -626,22 +701,23 @@ class ProcTests(unittest.TestCase):
                 const char *unterminated[] = {"echo", "non-null"};
                 const char *badptr[] = {"echo", (const char *)(uintptr_t)0x14000000, 0};
                 const char *nullarg[] = {0, 0};
-                char longarg[160];
-                for (unsigned i = 0; i < sizeof longarg; i++) longarg[i] = 'a';
-                const char *too_long[] = {"echo", longarg, 0};
-                const char *too_many_bytes[] = {"echo", longarg, longarg, longarg, longarg, 0};
+                /* No terminating NUL before the next unmapped anonymous page.
+                 * Keep the test data separate from the caller's real stack. */
+                int page=svc3(61,0,0,0);
+                if (page<0) sys_exit(22);
+                volatile char *last = (volatile char *)(uintptr_t)(page+4095);
+                *last = 'x';
+                const char *badstr[] = {"echo", (const char *)last, 0};
                 for (unsigned op = 12; op <= 14; op += 2) {
-                    if (launch(op, path, 13, ok) != -7 ||
-                        launch(op, path, 1, unterminated) != -22 ||
-                        launch(op, path, 2, badptr) != -14 ||
-                        launch(op, path, 1, nullarg) != -14 ||
-                        launch(op, path, 1, (const char **)(uintptr_t)0x400001u) != -22 ||
-                        launch(op, path, 2, (const char **)(uintptr_t)0x4ffffcu) != -14 ||
-                        launch(op, path, 1, (const char **)(uintptr_t)0x14000000u) != -14 ||
-                        launch(op, path, 2, too_long) != -36) sys_exit(21);
+                    if (launch(op, path, 0x100000u, ok) != -7) sys_exit(31);
+                    if (launch(op, path, 1, unterminated) != -22) sys_exit(32);
+                    if (launch(op, path, 2, badptr) != -14) sys_exit(33);
+                    if (launch(op, path, 1, nullarg) != -14) sys_exit(34);
+                    if (launch(op, path, 1, (const char **)(uintptr_t)0x400001u) != -22) sys_exit(35);
+                    if (launch(op, path, 2, (const char **)(uintptr_t)0x4ffffcu) != -14) sys_exit(36);
+                    if (launch(op, path, 1, (const char **)(uintptr_t)0x14000000u) != -14) sys_exit(37);
+                    if (launch(op, path, 2, badstr) != -14) sys_exit(38);
                 }
-                longarg[159] = 0;
-                if (launch(12, path, 5, too_many_bytes) != -7) sys_exit(22);
                 int pid = launch(12, path, 3, ok);
                 int status = -1;
                 if (pid <= sys_getpid() || sys_wait(pid, &status) != pid || status) sys_exit(23);
@@ -654,8 +730,8 @@ class ProcTests(unittest.TestCase):
         )
         pid = self.spawn(code, ent)
         self.call("proc_run")
-        self.assertEqual(self.stdout(), "one two wordsexec same PID")
         self.assertEqual(self.wait(pid), 0)
+        self.assertEqual(self.stdout(), "one two wordsexec same PID")
         self.assertEqual(self.call("page_free_count"), self.initial_free_pages)
 
     def test_blocked_syscall_signal_and_eintr(self):

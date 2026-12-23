@@ -1,0 +1,326 @@
+/* One display session per physical seat. Only RGB565 storage, input transport and
+ * process capabilities live here; window placement, decorations and key policy do not. */
+#include <stdlib.h>
+#include <string.h>
+#include "pios.h"
+#include "pios/layout.h"
+#define PIOS_DISPLAY_DRIVER
+#include "pios/display.h"
+#define PIOS_INPUT_DRIVER
+#include "pios/input.h"
+#include "drivers/video/windows.h"
+
+enum { NPAGES = (FB_BYTES+PAGE_SIZE-1)/PAGE_SIZE, NKEYS=32, ROW=FB_WIDTH*2 };
+struct window {
+    struct window *next;
+    int pid;
+    unsigned revision, first, end; /* dirty half-open row interval */
+    unsigned char video, input, tick, reset, head, count, routes;
+    struct input_event keys[NKEYS];
+    uintptr_t pages[NPAGES];
+};
+static struct window *windows;
+int wm_owner;
+static int focused;
+static unsigned pending, text_generation;
+
+static struct window *findwin(int pid)
+{
+    for(struct window *w=windows;w;w=w->next) if(w->pid==pid) return w;
+    return NULL;
+}
+
+static void notify(unsigned bits)
+{
+    pending |= bits;
+    proc_wm_wake(wm_owner);
+}
+
+int wm_acquire(struct proc *p)
+{
+    if(wm_owner) return -EBUSY_;
+    if(!tty_vt_number(p->tty) || fb_owner!=p->pid || input_owner!=p->pid) return -EACCES_;
+    wm_owner=p->pid; focused=0; pending=WM_CHANGE; ++text_generation;
+    return 0;
+}
+
+/* A caller cannot join by setting DISPLAY, changing its cwd, or opening a tty.
+ * An actual spawn/PTY ancestry is required (pids increase on creation). */
+int wm_descendant(const struct proc *p)
+{
+    if(!wm_owner || p->pid==wm_owner) return 0;
+    while(p->ppid>0 && p->ppid<p->pid) {
+        if(p->ppid==wm_owner) return 1;
+        p=proc_by_pid(p->ppid);
+        if(!p) break;
+    }
+    return 0;
+}
+
+static void free_pages(struct window *w)
+{
+    for(unsigned i=0;i<NPAGES;i++) if(w->pages[i]) {
+        page_free(w->pages[i]); w->pages[i]=0;
+    }
+}
+
+static void drop(struct window *w)
+{
+    struct window **next=&windows;
+    while(*next && *next!=w) next=&(*next)->next;
+    if(*next) *next=w->next;
+    free_pages(w); free(w);
+}
+
+int wm_open_client(struct proc *p,unsigned type)
+{
+    struct proc *server=proc_by_pid(wm_owner);
+    if(!server || !wm_descendant(p) || server->pgid==p->pgid) return -EACCES_;
+    struct window *w=findwin(p->pid);
+    if(!w) {
+        w=calloc(1,sizeof *w);
+        if(!w) return -ENOMEM_;
+        w->pid=p->pid; w->next=windows; windows=w;
+    }
+    if(type==FD_WFB) {
+        if(w->video) return -EBUSY_;
+        for(unsigned i=0;i<NPAGES;i++){
+            w->pages[i]=page_alloc();
+            if(!w->pages[i]) {
+                free_pages(w);
+                if(!w->input) drop(w);
+                return -ENOMEM_;
+            }
+        }
+        w->video=1; w->first=0; w->end=FB_HEIGHT; w->revision++;
+        notify(WM_CHANGE|WM_DAMAGE);
+    } else if(type==FD_WINPUT) {
+        if(w->input) return -EBUSY_;
+        w->input=1; w->head=w->count=w->tick=w->reset=w->routes=0;
+    } else return -EINVAL_;
+    return 0;
+}
+
+void wm_close_client(int pid,unsigned type)
+{
+    struct window *w=findwin(pid);
+    if(!w) return;
+    if(type==FD_WFB && w->video) {
+        free_pages(w); w->video=0;
+        if(focused==pid) {focused=0; ++text_generation;}
+        notify(WM_CHANGE);
+    } else if(type==FD_WINPUT) {
+        if(focused==pid) ++text_generation;
+        w->input=0; w->head=w->count=w->tick=w->reset=w->routes=0;
+    }
+    if(!w->video && !w->input) drop(w);
+}
+
+void wm_release(int pid)
+{
+    if(!wm_owner || wm_owner!=pid) return;
+    wm_owner=focused=pending=0; ++text_generation;
+    /* Tombstone every outstanding session FD before freeing pages. Neither an
+     * old descriptor nor an inherited one may affect a replacement session. */
+    proc_wm_revoke();
+    while(windows) {
+        struct window *w=windows;
+        struct proc *p=proc_by_pid(w->pid);
+        if(p) { p->disowned=1; proc_signal_group_member(p->pid,SIGHUP); }
+        drop(w);
+    }
+    proc_wake_blocked();
+}
+
+int wm_write(int pid,const void *buf,unsigned len)
+{
+    struct window *w=findwin(pid);
+    if(!w || !w->video) return -EPIPE_;
+    if(!len) return 0;
+    if(len!=FB_BYTES) return -EINVAL_;
+    const unsigned char *s=buf;
+    unsigned first=FB_HEIGHT,end=0;
+    /* Compare by row, splitting at page boundaries. No linear 40 KiB allocation,
+     * scratch copy, rotation, or physical DMA for a client paint. */
+    for(unsigned row=0;row<FB_HEIGHT;row++) {
+        unsigned off=row*ROW, left=ROW;
+        while(left) {
+            unsigned pg=off/PAGE_SIZE, po=off%PAGE_SIZE, n=PAGE_SIZE-po;
+            if(n>left)n=left;
+            unsigned char *d=(unsigned char *)w->pages[pg]+po;
+            if(memcmp(d,s+off,n)) {
+                memcpy(d,s+off,n); if(first>row)first=row; end=row+1;
+            }
+            off+=n; left-=n;
+        }
+    }
+    if(end) {
+        int was_clean=w->first>=w->end;
+        if(was_clean || first<w->first)w->first=first;
+        if(was_clean || end>w->end)w->end=end;
+        w->revision++;
+        if(was_clean) notify(WM_DAMAGE);
+    }
+    return (int)len;
+}
+
+int wm_next(struct wm_client *r)
+{
+    struct window *best=NULL;
+    for(struct window *w=windows;w;w=w->next)
+        if(w->video && (unsigned)w->pid>r->after && (!best || w->pid<best->pid)) best=w;
+    if(!best) return 0;
+    struct proc *p=proc_by_pid(best->pid);
+    if(!p) return -ENOENT_;
+    unsigned after=r->after;
+    memset(r,0,sizeof *r); r->after=after; r->pid=p->pid; r->pgid=p->pgid;
+    r->revision=best->revision;
+    memcpy(r->name,p->name,sizeof p->name); r->name[sizeof p->name]=0;
+    if(best->end>best->first) { r->dy=best->first; r->dw=FB_WIDTH; r->dh=best->end-best->first; }
+    return 1;
+}
+
+int wm_copy(const struct wm_copy *r)
+{
+    struct window *w=findwin((int)r->pid);
+    if(!w || !w->video) return -ENOENT_;
+    if(!wm_copy_bytes(r)) return -EINVAL_;
+    unsigned char *out=(void *)r->pixels;
+    for(unsigned row=0;row<r->h;row++) {
+        unsigned off=((r->y+row)*FB_WIDTH+r->x)*2, left=r->w*2;
+        unsigned char *d=out+row*r->stride*2;
+        while(left) {
+            unsigned po=off%PAGE_SIZE,n=PAGE_SIZE-po;
+            if(n>left)n=left;
+            memcpy(d,(const unsigned char *)w->pages[off/PAGE_SIZE]+po,n);
+            off+=n; d+=n; left-=n;
+        }
+    }
+    if(w->first<w->end) {
+        if(!r->x && r->w==FB_WIDTH && r->y<=w->first && r->y+r->h>=w->end) {
+            w->first=w->end=0; proc_fb_wake(w->pid);
+        } else notify(WM_DAMAGE);
+    }
+    return 0;
+}
+
+int wm_focus(uint32_t id)
+{
+    struct window *w=id?findwin((int)id):NULL;
+    if(id && (!w || !w->video)) return -ENOENT_;
+    if((uint32_t)focused==id)return 0;
+    struct window *old=findwin(focused);
+    if(old) {
+        old->head=old->count=0;
+        if(old->input) { old->reset=1; proc_input_wake(old->pid); }
+        proc_fb_wake(old->pid);
+    }
+    focused=(int)id; ++text_generation;
+    if(w) { w->first=0; w->end=FB_HEIGHT; notify(WM_DAMAGE); }
+    return 0;
+}
+
+int wm_signal(const struct wm_signal *s)
+{
+    struct window *w=findwin((int)s->pid);
+    struct proc *p=w?proc_by_pid(w->pid):NULL,*server=proc_by_pid(wm_owner);
+    if(!p || !w->video || !server) return -ENOENT_;
+    if(!wm_descendant(p)||p->pgid==server->pgid) return -EACCES_;
+    if(s->signal!=SIGINT && s->signal!=SIGTERM && s->signal!=SIGHUP && s->signal!=SIGKILL) return -EINVAL_;
+    proc_signal_group_member(p->pid,s->signal);
+    return 0;
+}
+
+int wm_send_key(const struct input_event *e)
+{
+    if(e->type!=INPUT_PRESS && e->type!=INPUT_RELEASE && e->type!=INPUT_DROPPED && e->type!=INPUT_TEXT)return -EINVAL_;
+    struct window *w=findwin(focused);
+    if(!w || !w->input)return -ENODEV_;
+    if(e->type==INPUT_TEXT){
+        if(!(w->routes&INPUT_ROUTE_TEXT)||e->key<32||e->key>126)return -EINVAL_;
+        if(w->count==NKEYS||w->reset)return -EAGAIN_;
+    }
+    if(e->type==INPUT_DROPPED){ w->head=w->count=0; w->reset=1; }
+    else {
+        if(w->count==NKEYS){ w->head=(w->head+1)%NKEYS; w->count--; w->reset=1; }
+        /* Preserve the original key timestamp across compositor scheduling.
+         * Its owner already controls input timing for its own clients. */
+        w->keys[(w->head+w->count++)%NKEYS]=*e;
+    }
+    proc_input_wake(w->pid);
+    return 0;
+}
+
+int wm_input_pending(int pid)
+{
+    struct window *w=findwin(pid);
+    return w && w->input && (w->count||w->reset);
+}
+
+int wm_set_routes(int pid,unsigned flags)
+{
+    struct window *w=findwin(pid);
+    if(!w || !w->input)return -EPIPE_;
+    if(flags & ~(INPUT_ROUTE_HASH|INPUT_ROUTE_INTERRUPT|INPUT_ROUTE_FN|INPUT_ROUTE_TEXT))return -EINVAL_;
+    if(pid==focused && ((w->routes^flags)&INPUT_ROUTE_TEXT))++text_generation;
+    w->routes=flags; return 0;
+}
+
+int wm_text_target(struct uinput_target *target)
+{
+    struct window *w=findwin(focused);
+    if(!w||!w->video||!w->input||!(w->routes&INPUT_ROUTE_TEXT))return -ENODEV_;
+    *target=(struct uinput_target){(uint32_t)focused,text_generation};
+    return 0;
+}
+
+int wm_text(const struct uinput_text *text)
+{
+    struct uinput_target t;
+    if(wm_text_target(&t)<0||t.pid!=text->target.pid||t.generation!=text->target.generation)return -EPIPE_;
+    if(text->codepoint<32||text->codepoint>126)return -EINVAL_;
+    struct input_event e={INPUT_TEXT,text->codepoint,uptime_ms};
+    return wm_send_key(&e);
+}
+
+unsigned wm_hash_routing(void)
+{
+    struct window *w=findwin(focused);
+    return w && w->input ? w->routes : input_routing;
+}
+
+int wm_read(int pid,void *buf,unsigned len)
+{
+    struct window *w=findwin(pid);
+    if(!w || !w->input) return -EPIPE_;
+    if(len<sizeof(struct input_event)) return -EINVAL_;
+    struct input_event e;
+    if(w->reset){w->reset=0; e=(struct input_event){INPUT_DROPPED,0,uptime_ms};}
+    else if(w->count){e=w->keys[w->head]; w->count--; w->head=(w->head+1)%NKEYS;}
+    else if(w->tick){w->tick=0; e=(struct input_event){INPUT_TICK,0,uptime_ms};}
+    else return -EAGAIN_;
+    memcpy(buf,&e,sizeof e); return sizeof e;
+}
+
+int wm_writable(int pid)
+{
+    struct window *w=findwin(pid);
+    /* WRITE means a submit will not replace an unconsumed frame. This holds
+     * for background surfaces too: clients opting into this wait can sleep
+     * while hidden. Ordinary writes retain latest-frame semantics. */
+    return w && w->video && w->first>=w->end;
+}
+
+void wm_clock(void)
+{
+    for(struct window *w=windows;w;w=w->next) if(w->input && !w->tick){
+        w->tick=1; proc_input_wake(w->pid);
+    }
+}
+void wm_child_exit(int parent){ if(wm_owner && wm_owner==parent)notify(WM_CHANGE); }
+void wm_physical_key(void){ if(wm_owner)proc_wm_wake(wm_owner); }
+unsigned wm_events(void)
+{
+    unsigned bits=pending; pending=0;
+    return bits | (input_keys_pending()?WM_KEYS:0);
+}

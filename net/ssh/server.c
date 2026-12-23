@@ -9,6 +9,7 @@
 #include "pios/service.h"
 #include "pios/proc.h"
 #include "pios/fd.h"
+#include "net/pan/https.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +40,7 @@ static struct ssh_config cfg;
 static WOLFSSH_CTX *context;
 static struct ssh_client *clients;
 static struct ssh_client *handshake;
+int ssh_handshake_busy(void) { return handshake != NULL; }
 static int handshake_result, stop_pending;
 static struct tcp_pcb *listener;
 static unsigned accepted, rejected, lost_count, blocked;
@@ -418,6 +420,9 @@ static void poll_client(struct ssh_client *c, int up)
         return;
     }
     if (c->tty < 0) {
+        /* TLS and SSH share the preemptible crypto worker. Existing
+           authenticated sessions keep their normal polling and data path. */
+        if (https_worker_busy()) return;
         if (uptime_ms - c->started > 60000 || c->failures >= cfg.max_tries) {
             c->closed = 1;
             return;

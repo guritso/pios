@@ -3,8 +3,8 @@
 /* Only trusted physical-console gestures may emit these events.
  * No arbitrary commands, key streams, or application payloads. */
 enum console_action {
-    CONSOLE_SHOT,
-    CONSOLE_PLAY_PAUSE,
+    /* ID 0 was the retired remote screenshot request. */
+    CONSOLE_PLAY_PAUSE = 1,
     CONSOLE_PREVIOUS,
     CONSOLE_NEXT,
     CONSOLE_VOLUME_UP,

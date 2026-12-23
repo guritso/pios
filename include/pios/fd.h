@@ -1,10 +1,17 @@
 #pragma once
 #include <stdint.h>
 #include "pios/proc.h"
+#include "pios/stat.h"
 
 void fd_stdio(struct proc *p, int tty);
 int fd_dup(struct proc *, int, int);
 int fd_inherit(struct proc *dst, const struct proc *src);
+int fd_fork(struct proc *dst, const struct proc *src);
+int fd_fcntl(struct proc *, int, unsigned, unsigned);
+int fd_fstat(struct proc *, int, struct pios_stat *);
+int fd_stat(struct proc *, const char *, struct pios_stat *);
+int fd_access(struct proc *, const char *, unsigned);
+int fd_readdir(struct proc *,int,struct pios_dirent *);
 int fd_volume_busy(unsigned drive);
 void fd_close_all(struct proc *p);
 int fd_close(struct proc *p, int fd);

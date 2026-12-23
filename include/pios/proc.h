@@ -2,7 +2,6 @@
 #include <stdint.h>
 
 enum {
-    MAX_USER_PAGES = 64,
     MAX_FDS = 16,
     MAX_OPEN_FILES = 16,
     MAX_PIPES = 8,
@@ -79,7 +78,16 @@ enum {
     /* 44 retired with the display flag. */
     SYS_SPAWNVE = 45, SYS_EXECVE = 46, SYS_GETPGRP = 47, SYS_DUP = 48, SYS_JOBCTL = 49, SYS_ISATTY = 50, SYS_READCMD = 51,
     SYS_IOCTL = 52, SYS_SLEEP_MS = 53, SYS_PIPE2 = 54, SYS_FDTYPE = 55, SYS_PROCSTAT = 56, SYS_SERVICE = 57, SYS_GETDENTS_FULL = 58, SYS_DISPLAY_STATS = 59, SYS_DISPLAY_CAPTURE = 60, SYS_ALLOC_PAGE = 61, SYS_DISPLAY_MODE = 62,
-    SYS_CM4_SOCKET = 63, SYS_CLOCK = 64,
+    SYS_CM4_SOCKET = 63, SYS_CLOCK = 64, SYS_SPAWNVE_ATTR = 65, SYS_WAITPID = 66, SYS_FORK = 67, SYS_FCNTL = 68, SYS_STAT = 69, SYS_FSTAT = 70, SYS_ACCESS = 71, SYS_READDIR = 72, SYS_WAITPOSIX = 73, SYS_GETPPID = 74, SYS_SETPGID = 75, SYS_SIGMASK = 76, SYS_SIGACTION_POSIX = 77, SYS_SIGSUSPEND = 78, SYS_KILL_POSIX = 79, SYS_TIMES = 80,
+};
+enum { WAIT_NOHANG = 1u, WAIT_UNTRACED = 2u, WAIT_CONTINUED = 4u };
+enum { SPAWN_NEW_PGROUP = 1u };
+struct spawn_attr {
+    const char *path;
+    unsigned argc;
+    char *const *argv;
+    char *const *envp;
+    unsigned flags;
 };
 
 enum { SWAP_OP_STATUS = 0, SWAP_OP_OFF = 2, SWAP_OP_RAM, SWAP_OP_SD, SWAP_OP_SHOW };
@@ -154,7 +162,8 @@ enum {
     FD_PIPE = 3,
     FD_DIR = 4,
     FD_VIRTUAL = 5,
-    FD_FB, FD_INPUT, FD_NULL, FD_OVERLAY,
+    FD_FB, FD_INPUT, FD_NULL, FD_OVERLAY, FD_PTM,
+    FD_WM, FD_WFB, FD_WINPUT, FD_WLOST, FD_UINPUT,
 };
 
 enum {
@@ -172,6 +181,7 @@ enum {
 /* Negative errno-style returns used by syscalls and the VFS bridge. */
 enum {
     EPERM_ = 1,
+    ESRCH_ = 3,
     ENOENT_ = 2,
     EINTR_ = 4,
     EIO_ = 5,
@@ -230,6 +240,15 @@ struct trapframe {
 
 struct sigframe {
     struct trapframe tf;
+    uint32_t mask;
+};
+
+int heap_can_alloc(unsigned bytes);
+
+struct user_page {
+    uintptr_t pa;
+    uint32_t va;
+    uint8_t prot;
 };
 
 struct proc {
@@ -238,17 +257,21 @@ struct proc {
     int ppid;
     enum proc_state state;
     int exit_status;
+    uint8_t term_sig, wait_stop, wait_cont, execed;
     uintptr_t kstack;
     uintptr_t l2_table;
     struct trapframe *tf;
-    uintptr_t user_pages[MAX_USER_PAGES];
-    uint32_t user_vas[MAX_USER_PAGES];
-    uint8_t user_prot[MAX_USER_PAGES];
-    unsigned n_pages;
-    uint32_t sig_pending;
+    struct user_page *user_pages;
+    unsigned n_pages, page_capacity;
+    uint32_t anon_next;
+    uint32_t sig_pending, sig_mask, suspend_mask;
+    uint8_t sig_suspended;
+    uint32_t sig_action_mask[NSIG];
+    uint8_t sig_action_flags[NSIG];
     uintptr_t sig_handler[NSIG];
     uintptr_t sig_restorer[NSIG];
     uint32_t cpu_ticks, cpu_ms, top_ms;
+    uint32_t cpu_system_ms, children_user_ms, children_system_ms;
     unsigned top_sample;
     int top_pct;
     int tty, waiting_pid;
@@ -321,10 +344,15 @@ int tty_device_access(const struct proc *p);
 int proc_wait(int pid, int *status);
 struct proc *proc_by_pid(int pid);
 void proc_wake_blocked(void);
+void proc_storage_wake(void);
 void proc_input_wake(int pid);
 void proc_fb_wake(int pid);
 void proc_net_wake(int pid);
 int tty_session_open(void);
+int ptm_open(struct proc *owner, int fd);
+void ptm_close(const struct proc *owner, int fd);
+int ptm_read(const struct proc *owner, int fd, void *buf, unsigned len);
+int ptm_write(const struct proc *owner, int fd, const void *buf, unsigned len);
 int tty_session_exec(const char *command, struct pfd *peer);
 int tty_session_result(int tty);
 int tty_session_lookup(unsigned id);
@@ -332,6 +360,9 @@ void tty_session_close(int tty);
 void tty_sessions_reset(void);
 int tty_vt_prepare(unsigned slot);
 int tty_vt_login(int tty);
+void tty_vt_login_output(int tty, char *reply);
+int tty_vt_launch_background(int tty, const char *path);
+const char *tty_vt_shortcut(int tty,unsigned key);
 int tty_keypad_reading(int tty);
 void tty_keypad_input(int tty, const char *text, unsigned char end);
 int tty_local_reading(void);
@@ -352,3 +383,9 @@ void tty_console_input(int tty, const char *line);
 extern volatile unsigned proc_ticks;
 extern char proc_stdout[256];
 extern unsigned proc_stdout_len;
+
+enum { PIOS_SIG_SETMASK=0, PIOS_SIG_BLOCK=1, PIOS_SIG_UNBLOCK=2 };
+enum { PIOS_SA_NOCLDSTOP=1, PIOS_SA_NODEFER=2, PIOS_SA_RESETHAND=4 };
+struct pios_sigaction { uint32_t handler, restorer, mask, flags; };
+
+struct pios_times { uint32_t user_ms, system_ms, children_user_ms, children_system_ms; };

@@ -1,0 +1,56 @@
+# Physical display inactivity policy
+
+The backlight can dim to approximately half its requested brightness and
+then switch off after independently configured elapsed physical inactivity.
+Both times are measured from the last physical input (not from each other).
+Zero means **Never**. Both default to zero to preserve previous behaviour.
+When both stages are enabled, dim must occur strictly before off.
+
+The persistent configuration is the device-wide microSD file
+`/etc/pios/display.conf` (also found under `/sd/etc/pios/display.conf`):
+
+```ini
+dim=30
+off=60
+```
+
+Values are seconds; valid range is zero through 2,147,483 (the
+signed-wrap-safe millisecond interval). The system reads the record at
+physical-console startup. Missing or invalid records use the default
+disabled policy. A saved setting is staged, closed, read back and renamed
+on the healthy SD; the previous file is kept until replacement completes.
+A failed save does not change the running timeout policy.
+
+## Native ABI
+
+Use `SYS_LIGHT` with the operations in `include/pios/light.h`:
+
+- `LIGHT_IDLE_DIM_READ`, `LIGHT_IDLE_OFF_READ`: actual configured seconds.
+- `LIGHT_IDLE_SET`: r1 is dim seconds, r2 is off seconds; persists to SD,
+  updates both values atomically and starts a new idle interval on success.
+  Invalid ordering/range returns EINVAL; write or storage errors are returned
+  without changing the runtime policy.
+- `LIGHT_IDLE_STATE_READ`: awake (0), dim (1), or backlight off (2).
+- The existing `LIGHT_DISPLAY_READ` always reports the requested brightness,
+  never the temporary dimmed or off output. A brightness request updates that
+  requested level, and does not wake a blanked panel.
+- `LIGHT_DISPLAY_PULSE`: r1 is a percentage of the requested brightness
+  (0–100); r2 is a positive, signed-wrap-safe duration in milliseconds.
+  Temporarily scales the awake backlight, then restores the current requested
+  level even if the requesting process has exited. It never changes the
+  requested brightness, idle configuration, input focus, or frame pixels.
+  A dimmed or blank screen stays unchanged, and an idle transition cancels
+  the pulse. The latest pulse replaces an earlier one.
+
+The SC6531E SDK's backlight control is quantised; the dimmed level is rounded
+to half the requested percentage while retaining a nonzero hardware level
+when the original was nonzero. Off calls the same backlight driver with zero.
+The LCD controller, framebuffer, compositor, apps, network and SSH remain
+running normally. There is no new suspend mechanism. Virtual input and network
+activity do not reset the physical inactivity timer.
+
+While a physical key is held, inactivity is reset. When dimmed or off, the
+first physical press restores requested brightness; its entire gesture
+(press, releases, chord, or held red key) is consumed, so that a wake press
+cannot launch an app, insert a character, switch workspace, or initiate power
+off. Subsequent separate presses work normally.

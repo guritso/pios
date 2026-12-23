@@ -8,8 +8,8 @@ from arm import Vita
 from proc import compile_user_elf
 
 
-verbs = ["shot", "play-pause", "previous", "next", "volume-up", "volume-down"]
-fresh = "v1 26\n" + "".join(f"{i} {verbs[(i-1)%6]}\n" for i in range(11, 27))
+verbs = ["play-pause", "previous", "next", "volume-up", "volume-down"]
+fresh = "v1 26\n" + "".join(f"{i} {verbs[(i-1)%5]}\n" for i in range(11, 27))
 
 # Drive the real userspace SVC interface. Do not depend on internal FD
 # functions surviving optimizations/LTO as separate symbols.
@@ -54,7 +54,7 @@ void _start(void) {
     check(svc3(48, fd, 8, 0) == 8, 7); /* SYS_DUP */
     check(sys_close(fd) == 0, 8);
     barrier('B');
-    const char *old = "v1 2\n1 shot\n2 play-pause\n";
+    const char *old = "v1 2\n1 play-pause\n2 previous\n";
     verify(8, old + 2);
     check(svc3(19, 8, 0, 2) == (int)length(old), 9); /* SYS_LSEEK */
     check(svc3(19, 8, 0, 0) == 0, 10);
@@ -115,12 +115,12 @@ try:
         v.put(v.addr["uptime_ms"], now)
 
     barrier(b"A")
-    for i in (0, 1, 6):
+    for i in (0, 1, 2, 6):
         v.call("console_action_emit", i)
     wake()
     barrier(b"AB")
     for i in range(2, 26):
-        v.call("console_action_emit", i % 6)
+        v.call("console_action_emit", 1 + i % 5)
     wake()
     barrier(b"ABC")
 

@@ -14,7 +14,7 @@ with PyFatFS(str(card)) as fs:
     fs.writebytes("/sky", Path("build/sky.elf").read_bytes())
 v = Vita(card)
 cmd = v.command
-assert cmd("ls /dev").split() == ["fb0", "input0", "null", "overlay0"]
+assert cmd("ls /dev").split() == ["fb0", "input0", "null", "overlay0", "ptmx", "wm0", "tty", "uinput"]
 assert cmd("export PATH=/sd:/bin") == ""
 sid = cmd("@open").split()[1]
 assert cmd("echo $DISPLAY") == ""
@@ -80,7 +80,8 @@ assert foreground_id(local("sky"))
 step()
 step(0x103)
 assert not any(v.cpu.mem_read(v.addr["fb_owner"], 4))
-assert local("pwd") == "/tmp"
+# The disposable card is mounted; a restored local login keeps its real HOME.
+assert local("pwd") == "/root"
 v.close()
 tmp.cleanup()
 print("ARM framebuffer, keyboard, exclusive access and console restoration OK")

@@ -163,6 +163,11 @@ static inline int sys_wait(int pid, int *status)
 {
     return (int)svc3(SYS_WAIT, (uint32_t)pid, (uint32_t)(uintptr_t)status, 0);
 }
+/* pid > 0 selects one child, -1 selects any child. WAIT_NOHANG never blocks. */
+static inline int sys_waitpid(int pid, int *status, unsigned options)
+{
+    return (int)svc3(SYS_WAITPID, (uint32_t)pid, (uintptr_t)status, options);
+}
 
 static inline int sys_tty(void) { return (int)svc3(SYS_TTY, 0, 0, 0); }
 

@@ -127,7 +127,9 @@ closed = send(b"q", prompt)
 assert closed.count(leave) == 1 and closed.index(leave) < closed.index(prompt), closed
 assert b"q" not in closed and b"top" not in closed, closed
 assert b"/tmp\r\n" in send(b"pwd\r", prompt)
-assert enter in send(b"top\r")
+# An interactive shell may echo the line one transport poll before top has
+# been scheduled. Wait for the actual mode transition, not only its echo.
+assert enter in send(b"top\r", enter)
 assert leave in send(b"\3", prompt)
 batch = send(b"top | head -1\r", prompt)
 assert b"top " in batch and b"\x1b[?25" not in batch, batch

@@ -135,7 +135,7 @@ def complete(ms, routed=True, via_trap=False):
                     injected.append(addr)
                     v.put(0x8100000c, 0)  # The timer is not the IRQ source.
                     v.on_intr(cpu, 5, None)
-            hook = c.hook_add(UC_HOOK_CODE, enter_irq, None, 0x00400000, 0x004fffff)
+            hook = c.hook_add(UC_HOOK_CODE, enter_irq, None, 0x00400000, 0x007fffff)
             c.mem_write(v.buffer+1024, b"pwd\0")
             v.call("shell_service", 0, v.buffer+1024, v.buffer+1280)
             c.hook_del(hook)

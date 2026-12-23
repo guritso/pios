@@ -26,6 +26,12 @@ with tempfile.TemporaryDirectory() as folder:
         fs.writebytes("/bad.sh", b"touch /tmp/source-unsafe" + b" " * 520 + b"x\n")
         fs.writebytes("/loop.sh", b". /sd/loop.sh\n")
         fs.writebytes("/status.sh", b"missing_command\nSAVED_STATUS=$?\n")
+        fs.writebytes("/teste.sh", b'echo "hello world"\n')
+        fs.writebytes("/child.sh", b'#!/bin/sh\ncd /sd\nCHILD=only\necho "$1 $2 $#"\nexit 7\n')
+        fs.writebytes("/binary.sh", b"echo unsafe\n\x00\xff")
+        fs.writebytes("/badutf8.sh", b"echo unsafe\n\xff")
+        fs.writebytes("/badelf", b"\x7fELF\x01\x01\x01\x00")
+        fs.writebytes("/other.sh", b"#!/bin/other\necho unsupported\n")
     before = card.read_bytes()
     v = Vita(card)
     try:
@@ -78,8 +84,40 @@ with tempfile.TemporaryDirectory() as folder:
         loop = cmd(a, ". /sd/loop.sh")
         assert "E2BIG" in loop, loop
         assert cmd(a, "echo alive") == "alive"
+        assert cmd(a, "./teste.sh").strip() == "hello world"
+        assert cmd(a, "sh /sd/teste.sh").strip() == "hello world"
+        assert cmd(b, "cd /root") == ""
+        assert cmd(b, "/sd/child.sh one two").strip() == "one two 2"
+        assert cmd(b, "echo $?") == "7"
+        assert cmd(b, "pwd") == "/root"
+        assert cmd(b, "echo $CHILD") == ""
+        assert cmd(a, "./teste.sh | wc -c").strip() == "12"
+        assert "unsafe" not in cmd(a, "./binary.sh")
+        assert "unsafe" not in cmd(a, "sh /sd/binary.sh")
+        assert "unsafe" not in cmd(a, "./badutf8.sh")
+        assert cmd(a, "echo $?") != "0"
+        assert "EINVAL" in cmd(a, "./badelf")
+        assert "unsupported" not in cmd(a, "./other.sh")
+        if v.session is not None:
+            sid = v.command("@open").split()[1]
+            def rpc(line):
+                return v.command("@s" + sid + ":" + line)
+            def send(data, until):
+                received = bytearray()
+                for _ in range(150):
+                    reply = rpc("@io" + data[:54].hex())
+                    assert reply[0] in "+-", reply
+                    ack = int(reply[1:3], 16)
+                    data = data[ack:]
+                    received.extend(bytes.fromhex(reply[3:]))
+                    if not data and until in received: return bytes(received)
+                raise AssertionError(received)
+            assert rpc("@pty 00180050") == "OK"
+            send(b"", b"/tmp $ ")
+            assert b"hello world\r\n" in send(b"/sd/teste.sh\r", b"/tmp $ ")
+            assert b"hello world\r\n" in send(b"sh /sd/teste.sh\r", b"/tmp $ ")
     finally:
         v.close()
     assert card.read_bytes() == before, "reading startup files changed the card"
 
-print("ARM shell login profiles, ENV and dot: order, isolation, noninteractive behavior and errors passed")
+print("ARM shell login profiles, ENV, dot, script child mode and format fallback passed")

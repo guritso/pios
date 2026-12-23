@@ -115,12 +115,13 @@ def run(v):
     for key in [OK, "4", "6", UP, DOWN]:
         tap(key)
     tap(BACK)
-    assert journal() == ["v1 6", "1 shot", "2 play-pause", "3 previous",
-                         "4 next", "5 volume-up", "6 volume-down"], journal()
+    assert journal() == ["v1 5", "1 play-pause", "2 previous",
+                         "3 next", "4 volume-up", "5 volume-down"], journal()
     # Green can act as one-shot Fn even on matrices that cannot chord.
     step(event=GREEN); step(600); step(event=-GREEN)
     tap("0")
-    assert journal()[-1] == "7 shot"
+    assert journal()[-1] == "5 volume-down"
+    assert "screenshot: not installed" in display(), display()
     assert "draft-one" in display()
     step(event=0x103)
     type_text("/sd/probe"); tap(OK)
@@ -149,4 +150,4 @@ with tempfile.TemporaryDirectory() as tmp:
         run(v)
     finally:
         v.close()
-print("Physical-seat ARM gestures: VTs, lock, Fn fallback, six companion actions and raw terminal bytes passed")
+print("Physical-seat ARM gestures: VTs, lock, Fn fallback, local screenshot binding, five media actions and raw terminal bytes passed")

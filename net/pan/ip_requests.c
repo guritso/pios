@@ -8,6 +8,8 @@
 #include "lwip/tcp.h"
 #include "pan.h"
 #include "pios/net.h"
+#include "https.h"
+#include "https_http.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -24,7 +26,7 @@ static struct raw_pcb *icmp;
 static char ticket[9];
 static uint32_t begun, last_rx, sequence, tag;
 static ip_addr_t target;
-static int active; /* 0=idle, 1=ping DNS, 2=ping ICMP, 3=http get, 4=http speedtest, 5=echo RPC */
+static int active; /* 0=idle, 1=ping DNS, 2=ping ICMP, 3=http get, 4=http speedtest, 5=echo RPC, 6=https get */
 
 static void finish(const char *body)
 {
@@ -57,15 +59,12 @@ static int starts_with_ci(const char *s, const char *prefix)
 static int parse_url(char *url, char **out_host, unsigned *out_port,
                      char *uri, size_t uri_cap, const char **err)
 {
-    if (!strncmp(url, "https://", 8)) {
-        *err = "no TLS: use http://";
+    int secure = !strncmp(url, "https://", 8);
+    if (!secure && strncmp(url, "http://", 7)) {
+        *err = "Use http(s)://HOST[:PORT]/PATH";
         return -1;
     }
-    if (strncmp(url, "http://", 7)) {
-        *err = "Use http://HOST[:PORT]/PATH";
-        return -1;
-    }
-    char *host = url + 7;
+    char *host = url + (secure ? 8 : 7);
     char *hash = strchr(host, '#');
     if (hash) *hash = 0;
     char *slash = strchr(host, '/');
@@ -93,7 +92,7 @@ static int parse_url(char *url, char **out_host, unsigned *out_port,
         uri[0] = '/';
         uri[1] = 0;
     }
-    unsigned port = 80;
+    unsigned port = secure ? 443 : 80;
     char *sep = strchr(host, ':');
     if (sep) {
         *sep++ = 0;
@@ -243,16 +242,63 @@ static void http_done(void *ctx, httpc_result_t result, u32_t len, u32_t status,
     finish(body);
 }
 
+static struct https_http https_response;
+static char https_request[PROC_PATH + 220];
+static unsigned https_sent, https_len, https_ready;
+
+static void https_done(const char *error)
+{
+    char result[97];
+    if(error)snprintf(result,sizeof result,"%s",error);
+    else if(https_response.status==200&&https_response.filled)snprintf(result,sizeof result,"%s",https_response.preview);
+    else snprintf(result,sizeof result,"HTTPS %u",https_response.status);
+    tls_stream_close();finish(result);
+}
+
+static void https_get(const char *host,unsigned port,const char *uri)
+{
+    int n;
+    if(port==443)n=snprintf(https_request,sizeof https_request,"GET %s HTTP/1.1\r\nHost: %s\r\nUser-Agent: PiOS/1.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",uri,host);
+    else n=snprintf(https_request,sizeof https_request,"GET %s HTTP/1.1\r\nHost: %s:%u\r\nUser-Agent: PiOS/1.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",uri,host,port);
+    if(n<=0||n>=(int)sizeof https_request){finish("HTTPS request too long");return;}
+    int rc=tls_stream_start(host,port);
+    if(rc){finish(rc==-EBUSY_?"HTTPS previous request closing":"HTTPS invalid host");return;}
+    memset(&https_response,0,sizeof https_response);
+    https_sent=https_ready=0;https_len=n;last_rx=begun=uptime_ms;active=6;
+}
+
+static void https_get_poll(void)
+{
+    int rc=tls_stream_status();
+    if(rc<0){https_done(tls_stream_error());return;}
+    if(!rc){net_touch(ticket);return;}
+    if(!https_ready){https_ready=1;last_rx=uptime_ms;}
+    if(https_sent<https_len){
+        rc=tls_stream_write(https_request+https_sent,https_len-https_sent);
+        if(rc>0){https_sent+=rc;last_rx=uptime_ms;net_touch(ticket);}
+        else if(rc!=-EAGAIN_){https_done(tls_stream_error());return;}
+    }else{
+        uint8_t buf[512];rc=tls_stream_read(buf,sizeof buf);
+        if(rc>0){last_rx=uptime_ms;net_touch(ticket);rc=hh_feed(&https_response,buf,rc);
+            if(rc)https_done(rc<0?"HTTPS malformed HTTP response":NULL);
+        }else if(!rc)https_done(hh_eof(&https_response)?NULL:"HTTPS truncated HTTP response");
+        else if(rc!=-EAGAIN_)https_done(tls_stream_error());
+    }
+    if(active==6&&(uptime_ms-last_rx>=GET_IDLE_MS||uptime_ms-begun>=STREAM_MAX_MS))https_done("HTTPS timeout");
+}
+
 static void http_get(char *url)
 {
     static const httpc_connection_t cfg = {.headers_done_fn = headers, .result_fn = http_done};
     char *host, uri[PROC_PATH];
     unsigned port;
     const char *err = "EINVAL";
+    int secure=!strncmp(url,"https://",8);
     if (parse_url(url, &host, &port, uri, sizeof uri, &err)) {
         finish(err);
         return;
     }
+    if(secure){https_get(host,port,uri);return;}
     filled = 0;
     last_rx = begun = uptime_ms;
     active = 3;
@@ -735,6 +781,7 @@ static void spd_resolved(const char *name, const ip_addr_t *ip, void *ctx)
 
 static void http_spd(char *url)
 {
+    if(!strncmp(url,"https://",8)){finish("HTTPS speedtest not supported");return;}
     char *host, uri[PROC_PATH];
     unsigned port;
     const char *err = "EINVAL";
@@ -842,7 +889,9 @@ static void resolved(const char *name, const ip_addr_t *ip, void *ctx)
 
 void ip_requests(int up)
 {
+    tls_stream_poll(up);
     if (!up) {
+        if(active==6)tls_stream_close();
         if (active == 5) echo_cancel();
         if (active == 4)
             spd_abort();
@@ -852,6 +901,7 @@ void ip_requests(int up)
     }
     if (active) {
         if (!net_ticket_pending(ticket)) {
+            if(active==6)tls_stream_close();
             if (active == 5) echo_cancel();
             if (active == 4)
                 spd_abort();
@@ -859,7 +909,9 @@ void ip_requests(int up)
                 active = 0;
             return;
         }
-        if (active == 5) {
+        if (active == 6) {
+            https_get_poll();
+        } else if (active == 5) {
             unsigned header = 0;
             int mode = echo_poll(sys_now(), &header);
             if (mode) send_echo(mode, header);

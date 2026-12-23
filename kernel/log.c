@@ -12,9 +12,20 @@ enum { RECORDS = 64, WIDTH = 88 };
 static char records[RECORDS][WIDTH];
 static unsigned head, used, next_record;
 #ifdef __arm__
+enum { BOOT_NONE, BOOT_INIT, BOOT_LOGIN };
 static int boot_console;
 
-int console_boot_active(void) { return boot_console; }
+int console_boot_active(void) { return boot_console != BOOT_NONE; }
+int console_boot_initializing(void) { return boot_console == BOOT_INIT; }
+
+/* End the presentation on terminal input, explicit VT recovery or the
+ * first submitted graphics frame. The boot rows never enter TTY history. */
+void console_boot_handoff(void)
+{
+    if (boot_console != BOOT_LOGIN) return;
+    boot_console = BOOT_NONE;
+    console_boot_clear();
+}
 
 static unsigned boot_start, boot_clock;
 extern uint32_t sys_timer_ms(void);
@@ -44,7 +55,7 @@ __attribute__((noinline, used)) void console_boot_begin(void)
         boot_start = sys_timer_ms();
         boot_clock = 1;
     }
-    boot_console = 1;
+    boot_console = BOOT_INIT;
     console_boot_row(platform == VITA_BOARD ? "PiOS boot USB" : "PiOS ARM emulator", 0, 0);
     klog("kernel", "boot", platform == VITA_BOARD ? "USB" : "ARM emulator");
 }
@@ -93,14 +104,18 @@ void console_boot_end(void)
     /* Present the final real boot state if the display is available, but
      * never wait for a frame or for a service to change state. */
     refresh();
-    boot_console = 0;
-    console_boot_clear();
+    /* The shell can still be restoring packages and choosing a session.
+     * Keep genuine startup progress visible; MOTD/output belong to TTY. */
+    boot_console = BOOT_LOGIN;
     console_motd();
+    if (rc < 0) console_boot_handoff();
 }
 #else
 /* The native command simulator has no LCD boot console. */
 void console_boot_begin(void) {}
 int console_boot_active(void) { return 0; }
+int console_boot_initializing(void) { return 0; }
+void console_boot_handoff(void) {}
 void console_boot_end(void) {}
 void console_motd(void) {}
 void console_boot_status(int result, const char *action, const char *name)

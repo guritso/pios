@@ -32,7 +32,7 @@
 | 0x14364000–0x143b0000 | 304 KiB for Bluetooth including the 64 KiB [CM4 extension](../lab/cm4-atlas/net-live/README.md) on PAN builds |
 | 0x143b0000–0x143c0000 | 64 KiB ARM stack |
 | 0x143c0000–0x14400000 | Outside the arena, including the MMU table near the top (0x143fc000) |
-| 0x00400000–0x00500000 | Per-process virtual address space (code at 0x00400000, stack at the top) |
+| 0x00400000–0x00800000 | Per-process virtual address space (code at 0x00400000, stack at the top) |
 
 This is the map of the experimental load, not Mocor's reservations.
 The display uses two physical 128×160 RGB565 buffers, each 40,960 bytes.
@@ -98,12 +98,14 @@ syscall 15 returns `ENOSYS`. The process owns its working directory;
 
 ## User-mode processes
 
-- Each process uses the fixed virtual address range `0x00400000–0x00500000`
+- Each process uses the fixed virtual address range `0x00400000–0x00800000`
   with 4 KiB pages and its own L2 table. Code is read-only; data, BSS, and the
   stack are writable. The initial stack is at the top of the range.
-  PiOS supports up to 8 processes and 64 user pages per process, including
-  a stack of 1 to 8 pages. L2 tables and kernel stacks come from the same
-  physical page pool.
+  Page metadata grows dynamically as mappings are created, with no fixed
+  per-process page quota. The available RAM and swap, metadata heap, and the
+  4 MiB user virtual window constrain mappings. The initial stack uses 1 to 8
+  pages. Four coarse L2 tables share one physical page; L2 frames and kernel
+  stacks come from the physical page pool.
 - Custom vectors in `arch/arm/trap.s` handle SWI/SVC, prefetch abort, data
   abort, undefined instructions, and IRQ. Timer 0 generates a preemption IRQ
   with a load value of 328. The scheduler switches the TTB via

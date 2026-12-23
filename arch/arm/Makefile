@@ -3,6 +3,8 @@ OBJDIR = arm
 vpath %.c ../drivers/tty ../drivers/input ../init ../kernel ../mm ../usr ../drivers ../drivers/mmc ../drivers/mtd ../vendor/fatfs ../drivers/bluetooth ../net/bluetooth ../net ../fs ../crypto ../arch/arm
 vpath %.s ../arch/arm
 vpath battery.c ../drivers/power
+vpath windows.c ../drivers/video
+vpath idle.c ../drivers/video
 TWO_STAGE = 0
 ifneq ($(PAN),1)
 LEGACY_CHANNEL = channel.o
@@ -11,7 +13,13 @@ endif
 APP_OBJS1 = $(addprefix arm/app/,main.o heap.o page.o proc.o pty.o swap.o mmu.o trap.o update.o bluetooth.o $(LEGACY_CHANNEL) sched.o log.o shell.o time.o block.o bin.o vfs.o fstab.o fd.o copy.o nv.o media.o sd_ro.o ff.o ffunicode.o $(LEGACY_REMOTE) queue.o repository.o package.o monocypher.o console.o events.o)
 SH_ELF = arm/sh_user.elf
 APP_OBJS1 += arm/app/battery.o
+APP_OBJS1 += arm/app/keylight.o
+APP_OBJS1 += arm/app/windows.o arm/app/idle.o
+arm/app/idle.o arm/app/console.o arm/app/proc.o: ../drivers/video/idle.h ../include/pios/light.h
+arm/app/windows.o arm/app/fd.o arm/app/proc.o arm/app/console.o arm/app/events.o: ../include/pios/wm.h ../drivers/video/windows.h
 APP_ELF = arm/applets.elf
+arm/app/keylight.o arm/app/proc.o $(APP_ELF): ../include/pios/light.h
+arm/app/keylight.o arm/app/proc.o: ../drivers/input/keylight.h
 APP_OBJS1 += arm/app/sh_elf.o arm/app/apps_elf.o
 ifeq ($(PAN),1)
 include ../net/pan/sources.mk
@@ -22,13 +30,18 @@ vpath %.c ../tests
 APP_OBJS1 += arm/app/pan_loop.o
 arm/app/pan_loop.o: APP_CFLAGS += $(PAN_FLAGS)
 endif
-APP_OBJS1 += arm/app/service.o arm/app/pan_abi.o $(PAN_OBJS) arm/app/pan.o arm/app/config.o arm/app/server.o arm/app/sftp_fs.o arm/app/ip_requests.o arm/app/pan_repo.o
+APP_OBJS1 += arm/app/service.o arm/app/pan_abi.o $(PAN_OBJS) arm/app/pan.o arm/app/config.o arm/app/server.o arm/app/sftp_fs.o arm/app/ip_requests.o arm/app/pan_repo.o arm/app/https.o
 arm/app/pan.o: ../net/pan/bonds.h ../net/pan/radio.h ../net/pan/mail_irq.h ../drivers/bluetooth/mailbox.h ../net/pan/rx.h ../net/pan/tx.h
-arm/app/pan.o arm/app/config.o arm/app/server.o arm/app/sftp_fs.o arm/app/ip_requests.o arm/app/pan_repo.o: APP_CFLAGS += $(PAN_FLAGS)
+arm/app/pan.o arm/app/config.o arm/app/server.o arm/app/sftp_fs.o arm/app/ip_requests.o arm/app/pan_repo.o arm/app/https.o: APP_CFLAGS += $(PAN_FLAGS)
+arm/app/https.o arm/app/ip_requests.o arm/app/server.o: ../net/pan/https.h
+arm/app/ip_requests.o: ../net/pan/https_http.h
 PAN_OBJS = $(addprefix arm/pan/,$(addsuffix .o,$(PAN_FILES)))
 # Keep service slice boundaries at actual object-file edges. LTO would
 # merge wolfCrypt into unrelated sections and could inline a shared callback.
 $(filter arm/pan/wolfssl/wolfcrypt/src/%,$(PAN_OBJS)): APP_CFLAGS += -fno-lto
+# Optimize arithmetic and certificate processing on the ARM9 without
+# changing library verification policy or the service slice boundaries.
+$(filter arm/pan/wolfssl/wolfcrypt/src/%,$(PAN_OBJS)): APP_CFLAGS += -O2
 SSH_PORT_OBJS = arm/app/server.o arm/app/sftp_fs.o $(filter arm/pan/wolfssh/%,$(PAN_OBJS))
 $(SSH_PORT_OBJS): APP_CFLAGS += -I../net/ssh -include ../net/ssh/wolfssh_port.h
 $(SSH_PORT_OBJS): ../net/ssh/wolfssh_port.h ../net/ssh/myFilesystem.h
@@ -67,10 +80,10 @@ USER_FLAGS = $(if $(filter 1,$(PAN)),-DPIOS_PAN) -Os -mthumb -march=armv5te -ffr
 arm/app/proc.o arm/app/pty.o: ../drivers/tty/pty.h ../include/pios/termios.h
 USER_DEPS = ../include/pios/termios.h ../include/pios/tty.h ../usr/env.h ../arch/arm/Makefile ../usr/user.h ../usr/user_rt.c ../include/pios/proc.h ../arch/arm/user.ld
 
-$(SH_ELF): ../usr/shell_user.c ../usr/line_edit.h ../usr/cli.h ../usr/env.h $(USER_DEPS) | objdir
+$(SH_ELF): ../usr/shell_user.c ../usr/line_edit.h ../usr/cli.h ../usr/env.h ../include/pios/keymap.h ../include/pios/multitap.h ../include/pios/keys.h $(USER_DEPS) | objdir
 	$(CC) $(USER_FLAGS) $< ../usr/user_rt.c -o $@
 
-$(APP_ELF): ../usr/applets.c ../usr/date_cli.h ../include/pios/clock.h ../include/pios/display.h ../usr/filters.h ../usr/monitor.h ../usr/pkg_cli.h ../usr/file_cli.h ../usr/applet_help.h ../usr/cli.h ../include/pios/applets.def $(USER_DEPS) | objdir
+$(APP_ELF): ../usr/applets.c ../usr/service_user.h ../include/pios/service.h ../usr/date_cli.h ../include/pios/clock.h ../include/pios/display.h ../usr/filters.h ../usr/monitor.h ../usr/pkg_cli.h ../usr/file_cli.h ../usr/applet_help.h ../usr/cli.h ../include/pios/applets.def $(USER_DEPS) | objdir
 	$(CC) $(USER_FLAGS) $< ../usr/user_rt.c -o $@
 
 arm/app/sh_elf.o: $(SH_ELF) ../tools/embed.py | objdir

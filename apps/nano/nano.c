@@ -1,5 +1,5 @@
 /* Standalone PiOS text editor. Both frontends edit the same byte buffer. */
-#define CLI_VERSION "1.1.0"
+#define CLI_VERSION "1.2.0"
 #include "cli.h"
 #include "graphics.h"
 #include "pios/bin.h"
@@ -223,7 +223,8 @@ static int phone_key(void)
     struct input_event e;
     do {
         if (sys_read(input,&e,sizeof e) != sizeof e) finish(1);
-    } while (e.type != INPUT_PRESS);
+    } while (e.type != INPUT_PRESS && e.type != INPUT_TEXT);
+    if(e.type==INPUT_TEXT){last=0;return prompt!=2&&e.key>=32&&e.key<=126?e.key:0;}
     int k = e.key, prev = last;
     last = 0;
     if (prompt == 2) {
@@ -306,7 +307,15 @@ __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
         if (input < 0) { put_err(input); finish(1); }
         width = 26; height = 10;
     } else { err_text("nano: terminal required (ssh -t)"); finish(1); }
+    int text_route=-1;
     while (!done) {
+        if(fb>=0 && text_route!=(prompt!=2)){
+            text_route=prompt!=2;
+            /* Text is not a response to a yes/no dialog. Older kernels
+               ignore the optional routing extension. */
+            int r=svc3(SYS_IOCTL,input,INPUTIO_ROUTING,INPUT_ROUTE_HASH|(text_route?INPUT_ROUTE_TEXT:0));
+            if(r==-EINVAL_)svc3(SYS_IOCTL,input,INPUTIO_ROUTING,INPUT_ROUTE_HASH);
+        }
         render();
         edit(fb < 0 ? terminal_key() : phone_key());
     }

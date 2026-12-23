@@ -15,6 +15,19 @@ screen; screenshot does not open, take over, or pause the game's framebuffer.
 A writable, mounted microSD is required. An old kernel reports the missing
 capture ABI without creating a file.
 
+On a PiOS build with the local shortcut, hold **SOS** and tap **0**. The
+console runs this same package in the background. The active game or terminal
+keeps its input and focus. A held key does not repeat, and an ongoing capture
+is not duplicated. No PC, companion, Bluetooth, or SSH is needed. The PNG
+stays on the card unless you explicitly copy it. If the package is absent,
+the shortcut reports that locally; it never attempts a network install.
+
+Version 1.1 adds a 120 ms backlight pulse after a PNG has been successfully
+saved. It works over any foreground application without changing the frame,
+competing with the HUD, taking input focus, or waking a dimmed/blank screen.
+The driver restores the current configured brightness even after the process
+exits. Kernels without the optional light-pulse API still save the PNG.
+
 ## Copy over SSH
 
 With an SFTP-enabled PiOS kernel, use the path printed by the app. In an

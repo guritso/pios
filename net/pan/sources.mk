@@ -8,3 +8,4 @@ PAN_FLAGS += -I../build-pan-src/btstack/src -I../build-pan-src/btstack/platform/
 PAN_FILES += lwip/src/core/ipv4/acd btstack/src/ad_parser btstack/src/btstack_ring_buffer wolfssl/wolfcrypt/src/signature wolfssh/src/ossh
 PAN_FILES += lwip/src/apps/http/http_client
 PAN_FILES += wolfssh/src/wolfsftp
+PAN_FILES += $(addprefix wolfssl/src/,internal wolfio keys ssl tls) wolfssl/wolfcrypt/src/rsa

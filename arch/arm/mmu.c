@@ -61,7 +61,8 @@ void mmu_init(void)
             if ((ttb[i] & 3u) == 2u)
                 ttb[i] = (ttb[i] & ~L1_AP_MASK) | L1_AP_SVC;
         }
-        ttb[USER_BASE >> 20] = 0;
+        for (unsigned i = 0; i < USER_SPAN >> 20; ++i)
+            ttb[(USER_BASE >> 20) + i] = 0;
         /* Allow SVC writes to the high vector page before copying vectors. */
         MEM4(CHIPRAM_ADDR + 0x197c0u) = (CHIPRAM_ADDR + 0x19000u) | L2_AP_SVC | L2_CB | L2_SMALL;
         arch_mmu_flush();
@@ -103,7 +104,9 @@ void mmu_switch_user(uintptr_t l2)
 {
     if (!kernel_ttb)
         return;
-    kernel_ttb[USER_BASE >> 20] = l2 ? ((uint32_t)l2 | L1_COARSE) : 0u;
+    /* A 4 KiB L2 page contains four 1 KiB coarse translation tables. */
+    for (unsigned i = 0; i < USER_SPAN >> 20; ++i)
+        kernel_ttb[(USER_BASE >> 20) + i] = l2 ? ((uint32_t)(l2 + i * 1024u) | L1_COARSE) : 0u;
     arch_mmu_flush();
 }
 

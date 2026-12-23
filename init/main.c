@@ -123,6 +123,9 @@ int main(void)
 #endif
     sys_data.page_reset = 1;
     sys_start();
+    /* sys_start applies the loader's brightness. Use that same value for
+       every subsequent query and keypad adjustment. */
+    light = sys_data.brightness;
     console_boot_begin();
     console_boot_status(0, "Initialized", "display");
     printf("PiOS: LCD started, entering proc_init\n");
@@ -142,6 +145,10 @@ int main(void)
         service_register(&sshd_service);
         services_poll();
     }
+    /* Service policy and restart supervision run in this detached user
+     * process. The kernel never loads service definitions itself. */
+    int supervisor_pid=proc_spawn_path("/bin/serviced",2,-2,0);
+    console_boot_status(supervisor_pid>0?0:-1,"Spawned","service supervisor");
 #endif
     klog("bt", "provision", ready ? "ready" : "unavailable");
     printf("PiOS USB done, BT=%d\n", ready);

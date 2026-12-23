@@ -15,8 +15,7 @@
 #define EISDIR EISDIR_
 #define ENAMETOOLONG ENAMETOOLONG_
 #define EFBIG 27
-/* The tiny ARM libc supplies time_t but no broken-down calendar. */
-struct tm { int tm_sec,tm_min,tm_hour,tm_mday,tm_mon,tm_year,tm_wday,tm_yday,tm_isdst; };
+/* wolfSSL's TIME_OVERRIDES port defines the shared broken-down calendar. */
 struct tm *pios_sftp_gmtime(const time_t *,struct tm *);
 #define localtime_r pios_sftp_gmtime
 /* The cooperative filesystem callback and wolfSSH consume this value in

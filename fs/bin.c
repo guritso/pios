@@ -73,6 +73,15 @@ const char *bin_name(unsigned pos)
     }
     return NULL;
 }
+unsigned bin_inode(const char *path)
+{
+    if (strncmp(path,"/bin/",5)) return 0;
+    int system=system_index(path+5);
+    if (system>=0)return (unsigned)system+1;
+    for(unsigned i=0;i<capacity;i++)
+        if(installed[i].image&&!strcmp(path+5,installed[i].name))return SYSTEM_COUNT+i+1;
+    return 0;
+}
 struct bin_image *bin_lookup(const char *path)
 {
     if (strncmp(path, "/bin/", 5))

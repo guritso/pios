@@ -6,6 +6,7 @@
 #include "pios.h"
 #define PIOS_INPUT_DRIVER
 #include "pios/input.h"
+#include "drivers/video/windows.h"
 #define PIOS_OVERLAY_DRIVER
 #include "pios/overlay.h"
 #include "pios/bin.h"
@@ -21,6 +22,7 @@ struct kfile {
     uint8_t used;
     uint8_t flags;
     unsigned refs;
+    struct pios_stat stat;
     FIL fil;
 };
 
@@ -31,6 +33,7 @@ struct kdir {
     unsigned refs;
     uint8_t kind;
     uint16_t pos;
+    struct pios_stat stat;
     DIR dir;
 };
 
@@ -42,6 +45,7 @@ struct kvirt {
     struct bin_image *app;
     char *snapshot;
     unsigned snapshot_len;
+    struct pios_stat stat;
 };
 
 /* Cooperative console producer and FD_OPEN consumer. The retained verbs
@@ -50,7 +54,7 @@ struct kvirt {
  * one immutable snapshot and position as for any file description. */
 enum { CONSOLE_EVENTS = 16, CONSOLE_SNAPSHOT_CAP = 512 };
 static const char *const console_verbs[] = {
-    "shot", "play-pause", "previous", "next", "volume-up", "volume-down"
+    NULL, "play-pause", "previous", "next", "volume-up", "volume-down"
 };
 static uint8_t console_events[CONSOLE_EVENTS];
 static uint32_t console_head;
@@ -58,7 +62,7 @@ static unsigned console_count;
 
 __attribute__((used, noinline)) void console_action_emit(enum console_action action)
 {
-    if ((unsigned)action >= sizeof console_verbs / sizeof *console_verbs)
+    if ((unsigned)action >= sizeof console_verbs / sizeof *console_verbs || !console_verbs[action])
         return;
     console_events[console_head % CONSOLE_EVENTS] = (uint8_t)action;
     ++console_head;
@@ -118,7 +122,8 @@ static void log_device(const struct proc *p, unsigned type, const char *event)
 
 static int fd_exclusive(unsigned type)
 {
-    return type == FD_FB || type == FD_INPUT || type == FD_OVERLAY;
+    return type == FD_FB || type == FD_INPUT || type == FD_OVERLAY || type == FD_PTM ||
+           type == FD_WM || type == FD_WFB || type == FD_WINPUT || type == FD_WLOST || type == FD_UINPUT;
 }
 
 static int alloc_fd(struct proc *p)
@@ -194,10 +199,43 @@ int fd_dup(struct proc *p, int src, int dst)
     return dst;
 }
 
-int fd_inherit(struct proc *dst, const struct proc *src)
+int fd_fcntl(struct proc *p, int fd, unsigned op, unsigned arg)
+{
+    if ((unsigned)fd >= MAX_FDS || !p->fds[fd].type) return -EBADF_;
+    struct pfd *e = &p->fds[fd];
+    switch (op) {
+    case PIOS_F_DUPFD: case PIOS_F_DUPFD_CLOEXEC:
+        if (arg >= MAX_FDS || fd_exclusive(e->type)) return -EINVAL_;
+        for (unsigned i=arg;i<MAX_FDS;i++) if (!p->fds[i].type) {
+            p->fds[i]=*e; p->fds[i].flags &= ~FD_CLOEXEC;
+            if (op==PIOS_F_DUPFD_CLOEXEC) p->fds[i].flags |= FD_CLOEXEC;
+            fd_ref(e); return (int)i;
+        }
+        return -EMFILE_;
+    case PIOS_F_GETFD: return (e->flags & FD_CLOEXEC) ? PIOS_FD_CLOEXEC : 0;
+    case PIOS_F_SETFD:
+        if (arg & ~PIOS_FD_CLOEXEC) return -EINVAL_;
+        e->flags=(e->flags & ~FD_CLOEXEC) | (arg ? FD_CLOEXEC : 0);
+        return 0;
+    case PIOS_F_GETFL:
+        return (e->flags & O_ACCMODE) |
+            (e->type==FD_FAT ? kfiles[e->index].flags & O_APPEND : 0);
+    case PIOS_F_SETFL:
+        /* Only O_APPEND is currently mutable. Do not pretend to support
+         * O_NONBLOCK or other shared flags not represented in the ABI. */
+        if (arg & ~(O_ACCMODE|O_APPEND)) return -EINVAL_;
+        if (e->type!=FD_FAT) return (arg & O_APPEND) ? -EINVAL_ : 0;
+        kfiles[e->index].flags=(kfiles[e->index].flags & ~O_APPEND) | (arg & O_APPEND);
+        return 0;
+    default: return -EINVAL_;
+    }
+}
+
+static int fd_inherit_check(const struct proc *src, int fork)
 {
     for (int i = 0; i < MAX_FDS; ++i) {
         const struct pfd *e = &src->fds[i];
+        if (fork && fd_exclusive(e->type)) return -EBUSY_;
         if (e->type == FD_FAT && (e->index >= MAX_OPEN_FILES || !kfiles[e->index].used))
             return -EBADF_;
         if (e->type == FD_DIR && (e->index >= MAX_OPEN_FILES || !kdirs[e->index].used))
@@ -207,6 +245,13 @@ int fd_inherit(struct proc *dst, const struct proc *src)
         if (e->type == FD_PIPE && (e->index >= MAX_PIPES || !pipes[e->index].used))
             return -EBADF_;
     }
+    return 0;
+}
+
+int fd_inherit(struct proc *dst, const struct proc *src)
+{
+    int rc = fd_inherit_check(src, 0);
+    if (rc < 0) return rc;
     memcpy(dst->fds, src->fds, sizeof dst->fds);
     for (int i = 0; i < MAX_FDS; ++i) {
         struct pfd *e = &dst->fds[i];
@@ -214,6 +259,19 @@ int fd_inherit(struct proc *dst, const struct proc *src)
             free_fd_slot(dst, i);
         else fd_ref(e);
     }
+    return 0;
+}
+
+/* Unlike spawn/exec, fork keeps FD_CLOEXEC until a later exec. Ordinary
+ * open-file descriptions are shared, including file offsets and pipe ends.
+ * Exclusive devices have process-specific owners: fail transactionally
+ * instead of silently losing such a descriptor or duplicating ownership. */
+int fd_fork(struct proc *dst, const struct proc *src)
+{
+    int rc = fd_inherit_check(src, 1);
+    if (rc < 0) return rc;
+    memcpy(dst->fds, src->fds, sizeof dst->fds);
+    for (int i = 0; i < MAX_FDS; ++i) fd_ref(&dst->fds[i]);
     return 0;
 }
 
@@ -296,9 +354,20 @@ int fd_close(struct proc *p, int fd)
         return -EBADF_;
     int rc = 0;
     struct pfd *e = &p->fds[fd];
-    if (fd_exclusive(e->type)) {
+    if (e->type == FD_PTM) {
+        ptm_close(p, fd);
+    } else if (e->type == FD_WM) {
+        wm_release(p->pid);
+    } else if (e->type == FD_WFB || e->type == FD_WINPUT) {
+        wm_close_client(p->pid,e->type);
+    } else if (e->type == FD_UINPUT) {
+        /* Stateless capability: a tap cannot leave a key held. */
+    } else if (e->type == FD_WLOST) {
+        /* The display server already revoked and released this session. */
+    } else if (fd_exclusive(e->type)) {
         if (e->type != FD_OVERLAY || fd_writable(e)) {
             log_device(p, e->type, "close");
+            if (e->type == FD_FB || e->type == FD_INPUT) wm_release(p->pid);
             if (e->type == FD_FB) fb_close();
             else if (e->type == FD_INPUT) input_close();
             else overlay_close();
@@ -379,6 +448,128 @@ static int stock_rooted(const char *rooted)
     return !strcmp(rooted, "/stock") || !strncmp(rooted, "/stock/", 7);
 }
 
+/* FAT's long-filename stat object belongs only to writable FAT paths.
+   Inlining it into fd_open also charges its frame to every /dev and /proc
+   open, where that storage has no purpose. */
+static __attribute__((noinline)) int fat_is_directory(const char *native)
+{
+    FILINFO st;
+    return !f_stat(native, &st) && (st.fattrib & AM_DIR);
+}
+
+/* FAT lacks Unix ownership, mode and inode metadata. These capability
+ * bits represent actual PiOS policy: ordinary readable files may be
+ * passed to the ELF/script loader, permissions are not stored on disk. */
+static unsigned fat_mode(const char *rooted, unsigned attr)
+{
+    unsigned mode=(attr & AM_DIR)?PIOS_S_IFDIR:PIOS_S_IFREG;
+    mode |= 0555;
+    if (!(attr & AM_RDO) && !stock_rooted(rooted) && !vfs_tmp_protected(rooted))
+        mode |= 0222;
+    return mode;
+}
+static void fat_stat_info(const char *rooted,const FILINFO *info,struct pios_stat *out)
+{
+    out->mode=fat_mode(rooted,info->fattrib);
+    out->size=info->fsize;
+    out->date=info->fdate;
+    out->time=info->ftime;
+    out->dev=info->volume+1;
+    out->ino=info->entry_id;
+}
+
+int fd_stat(struct proc *p,const char *path,struct pios_stat *out)
+{
+    if (!p || !path || !*path) return -EINVAL_;
+    memset(out,0,sizeof *out);
+    const char *base = p->cwd[0]?p->cwd:"/tmp";
+    char rooted[PATH_CAP],native[PATH_CAP];
+    if (!vfs_canon(base,path,rooted)) return -EINVAL_;
+    if (!strcmp(rooted,"/") || !strcmp(rooted,"/proc") ||
+        !strcmp(rooted,"/bin") || !strcmp(rooted,"/dev")) {
+        out->mode=PIOS_S_IFDIR|0555;
+        out->dev=101;out->ino=!strcmp(rooted,"/")?1:!strcmp(rooted,"/proc")?2:!strcmp(rooted,"/bin")?3:4;
+        return 0;
+    }
+    if (!strcmp(rooted,"/dev/tty")) {
+        if (!tty_device_access(p)) return -ENODEV_;
+        out->mode=PIOS_S_IFCHR|0666;out->dev=106;out->ino=(uint32_t)p->tty;return 0;
+    }
+    if (!strcmp(rooted,"/dev/null")) {out->mode=PIOS_S_IFCHR|0666;out->dev=102;out->ino=1;return 0;}
+    if (!strcmp(rooted,UINPUT_DEVICE)) {
+        out->mode=PIOS_S_IFCHR|(tty_device_access(p)?0200:0);
+        out->dev=102;out->ino=9;return 0;
+    }
+    if (!strcmp(rooted,WM_DEVICE)||!strcmp(rooted,"/dev/ptmx")||
+        !strcmp(rooted,"/dev/fb0")||!strcmp(rooted,"/dev/input0")||
+        !strcmp(rooted,"/dev/overlay0")) {
+        out->mode=PIOS_S_IFCHR;out->dev=102;
+        out->ino=!strcmp(rooted,WM_DEVICE)?2:!strcmp(rooted,"/dev/ptmx")?3:
+            !strcmp(rooted,"/dev/fb0")?4:!strcmp(rooted,"/dev/input0")?5:
+            8;
+        if (tty_device_access(p)||!strcmp(rooted,"/dev/ptmx"))
+            out->mode |= !strcmp(rooted,WM_DEVICE)||!strcmp(rooted,"/dev/ptmx")||
+                !strcmp(rooted,"/dev/overlay0") ? 0666 :
+                !strcmp(rooted,"/dev/input0")?0444:0222;
+        return 0;
+    }
+    struct bin_image *app=bin_lookup(rooted);
+    if (app) {out->mode=PIOS_S_IFREG|0555;out->size=app->size;out->dev=103;out->ino=bin_inode(rooted);return 0;}
+    int kind=virtual_kind(rooted);
+    if (kind) {out->mode=PIOS_S_IFREG|0444;out->dev=104;out->ino=kind;return 0;}
+    if (bin_path(rooted)||proc_namespace(rooted)) return -ENOENT_;
+    int rc=vfs_lookup(base,path,rooted,native);
+    if (rc) return rc;
+    fs_init();
+    if (mount_root_path(rooted)) {
+        DIR d; FRESULT fr=f_opendir(&d,native);
+        if (fr) return map_fr(fr);
+        out->dev=d.obj.fs->pdrv+1;f_closedir(&d);
+        FILINFO info;
+        if (!f_stat(native,&info))fat_stat_info(rooted,&info,out);
+        else {out->mode=fat_mode(rooted,AM_DIR);out->ino=1;}
+        return 0;
+    }
+    FILINFO info;
+    FRESULT fr=f_stat(native,&info);
+    if (fr) return map_fr(fr);
+    fat_stat_info(rooted,&info,out);
+    return 0;
+}
+
+int fd_access(struct proc *p, const char *path, unsigned mode)
+{
+    if (mode & ~(PIOS_R_OK|PIOS_W_OK|PIOS_X_OK)) return -EINVAL_;
+    struct pios_stat st;
+    int rc=fd_stat(p,path,&st);
+    if (rc < 0) return rc;
+    return (mode & ~(st.mode & 7)) ? -EACCES_ : 0;
+}
+
+int fd_fstat(struct proc *p,int fd,struct pios_stat *out)
+{
+    if ((unsigned)fd>=MAX_FDS || !p->fds[fd].type) return -EBADF_;
+    struct pfd *e=&p->fds[fd];
+    memset(out,0,sizeof *out);
+    switch(e->type){
+    case FD_FAT:
+        if (e->index>=MAX_OPEN_FILES||!kfiles[e->index].used) return -EBADF_;
+        *out=kfiles[e->index].stat;out->size=f_size(&kfiles[e->index].fil);return 0;
+    case FD_DIR:
+        if (e->index>=MAX_OPEN_FILES||!kdirs[e->index].used)return -EBADF_;
+        *out=kdirs[e->index].stat;return 0;
+    case FD_VIRTUAL:
+        if (e->index>=MAX_OPEN_FILES||!kvirts[e->index].used)return -EBADF_;
+        *out=kvirts[e->index].stat;
+        out->size=kvirts[e->index].app?kvirts[e->index].app->size:kvirts[e->index].snapshot_len;
+        return 0;
+    case FD_PIPE:out->mode=PIOS_S_IFIFO|0666;out->dev=105;out->ino=e->index+1;return 0;
+    case FD_NULL:out->mode=PIOS_S_IFCHR|0666;out->dev=102;out->ino=1;return 0;
+    case FD_CONSOLE:out->mode=PIOS_S_IFCHR|0666;out->dev=106;out->ino=(uint32_t)p->tty;return 0;
+    default:out->mode=PIOS_S_IFCHR|(fd_readable(e)?0444:0)|(fd_writable(e)?0222:0);return 0;
+    }
+}
+
 int fd_open(struct proc *p, const char *path, int flags)
 {
     if (!p || !path || !*path)
@@ -388,17 +579,55 @@ int fd_open(struct proc *p, const char *path, int flags)
         return -EINVAL_;
     int want_read = acc == O_RDONLY || acc == O_RDWR;
     int want_write = acc == O_WRONLY || acc == O_RDWR;
-    char base[PATH_CAP], rooted[PATH_CAP], native[PATH_CAP];
-    strcpy(base, p->cwd[0] ? p->cwd : "/tmp");
+    const char *base = p->cwd[0] ? p->cwd : "/tmp";
+    char rooted[PATH_CAP], native[PATH_CAP];
     if (!vfs_canon(base, path, rooted))
         return -EINVAL_;
 
+    if (!strcmp(rooted, UINPUT_DEVICE)) {
+        if (flags & O_DIRECTORY) return -ENOTDIR_;
+        if ((flags & ~FD_CLOEXEC) != O_WRONLY) return -EINVAL_;
+        if (!tty_device_access(p)) return -EACCES_;
+        int fd=alloc_fd(p);
+        if(fd<0)return fd;
+        p->fds[fd]=(struct pfd){FD_UINPUT,O_WRONLY|FD_CLOEXEC,0};
+        return fd;
+    }
+    if (!strcmp(rooted, WM_DEVICE)) {
+        if (flags & O_DIRECTORY) return -ENOTDIR_;
+        if (flags != O_RDWR) return -EINVAL_;
+        int fd=alloc_fd(p);
+        if (fd<0) return fd;
+        int rc=wm_acquire(p);
+        if(rc<0)return rc;
+        p->fds[fd]=(struct pfd){FD_WM,O_RDWR|FD_CLOEXEC,0};
+        return fd;
+    }
+    if (!strcmp(rooted, "/dev/ptmx")) {
+        if (flags & O_DIRECTORY) return -ENOTDIR_;
+        if (flags != O_RDWR) return -EINVAL_;
+        int fd = alloc_fd(p);
+        if (fd < 0) return fd;
+        int rc = ptm_open(p, fd);
+        if (rc < 0) return rc;
+        p->fds[fd] = (struct pfd){FD_PTM, O_RDWR | FD_CLOEXEC, 0};
+        return fd;
+    }
+    if (!strcmp(rooted, "/dev/tty")) {
+        if (flags & O_DIRECTORY) return -ENOTDIR_;
+        if (!tty_device_access(p)) return -ENODEV_;
+        if (flags & (O_CREAT|O_TRUNC|O_EXCL|O_APPEND)) return -EINVAL_;
+        int fd=alloc_fd(p);
+        if(fd<0)return fd;
+        p->fds[fd]=(struct pfd){FD_CONSOLE,acc|(flags&FD_CLOEXEC),0};
+        return fd;
+    }
     if (!strcmp(rooted, "/dev/null")) {
         if (flags & O_DIRECTORY) return -ENOTDIR_;
         int fd = alloc_fd(p);
         if (fd < 0) return fd;
         p->fds[fd].type = FD_NULL;
-        p->fds[fd].flags = acc;
+        p->fds[fd].flags = acc | (flags & FD_CLOEXEC);
         return fd;
     }
     unsigned type = !strcmp(rooted, "/dev/fb0") ? FD_FB :
@@ -411,9 +640,17 @@ int fd_open(struct proc *p, const char *path, int flags)
         int fd = alloc_fd(p);
         if (fd < 0) return fd;
         if (!tty_device_access(p)) return -EACCES_;
+        if ((type==FD_FB || type==FD_INPUT) && wm_descendant(p)) {
+            type=type==FD_FB?FD_WFB:FD_WINPUT;
+            int rc=wm_open_client(p,type);
+            if(rc<0)return rc;
+            p->fds[fd]=(struct pfd){type,flags|FD_CLOEXEC,0};
+            return fd;
+        }
         if (!query) {
             int rc = type == FD_FB ? fb_open(p->pid) :
-                     type == FD_INPUT ? input_open(p->pid) : overlay_open(p->pid);
+                     type == FD_INPUT ? input_open(p->pid) :
+                     overlay_open(p->pid);
             if (rc) return rc;
             log_device(p, type, "open");
         }
@@ -462,6 +699,14 @@ int fd_open(struct proc *p, const char *path, int flags)
         d->used = 1;
         d->refs = 1;
         d->kind = (uint8_t)kind;
+        d->stat.mode=kind==KDIR_FAT?fat_mode(rooted,AM_DIR):PIOS_S_IFDIR|0555;
+        if (kind==KDIR_FAT) {
+            d->stat.dev=d->dir.obj.fs->pdrv+1;d->stat.ino=1;
+            FILINFO info;
+            if (!f_stat(native,&info)) fat_stat_info(rooted,&info,&d->stat);
+        } else {
+            d->stat.dev=101;d->stat.ino=kind==KDIR_ROOT?1:kind==KDIR_PROC?2:kind==KDIR_BIN?3:4;
+        }
         p->fds[fd].type = FD_DIR;
         p->fds[fd].flags = (uint8_t)flags;
         p->fds[fd].index = (uint16_t)(d - kdirs);
@@ -492,18 +737,25 @@ int fd_open(struct proc *p, const char *path, int flags)
             return fd;
         memset(v, 0, sizeof *v);
         if (kind == INFO_CONSOLE_ACTIONS || kind == INFO_BATTERY) {
-            char tmp[CONSOLE_SNAPSHOT_CAP];
-            unsigned n = kind == INFO_BATTERY ? battery_snapshot(tmp) : console_snapshot(tmp);
-            v->snapshot = malloc(n + 1);
+            /* Render directly into this open file description. A local
+               max-sized array would burden every open(), including device
+               opens on a 4 KiB SVC stack. Duplicated FDs share this immutable
+               result; separate opens never share mutable scratch storage. */
+            unsigned cap = kind == INFO_BATTERY ? BATTERY_TEXT_CAP :
+                           CONSOLE_SNAPSHOT_CAP;
+            v->snapshot = malloc(cap);
             if (!v->snapshot)
                 return -ENOMEM_;
-            memcpy(v->snapshot, tmp, n + 1);
-            v->snapshot_len = n;
+            v->snapshot_len = kind == INFO_BATTERY ? battery_snapshot(v->snapshot) :
+                                                   console_snapshot(v->snapshot);
         }
         v->used = 1;
         v->refs = 1;
         v->kind = (uint8_t)kind;
         v->app = app;
+        v->stat.mode=PIOS_S_IFREG|(app?0555:0444);
+        v->stat.dev=app?103:104;
+        v->stat.ino=app?bin_inode(rooted):kind;
         bin_hold(app);
         p->fds[fd].type = FD_VIRTUAL;
         p->fds[fd].flags = (uint8_t)flags;
@@ -526,8 +778,7 @@ int fd_open(struct proc *p, const char *path, int flags)
         if (copy_busy())
             return -EBUSY_;
         fs_init();
-        FILINFO st;
-        if (!f_stat(native, &st) && (st.fattrib & AM_DIR))
+        if (fat_is_directory(native))
             return -EISDIR_;
     }
     fs_init();
@@ -580,6 +831,9 @@ int fd_open(struct proc *p, const char *path, int flags)
     slot->used = 1;
     slot->flags = (uint8_t)flags;
     slot->refs = 1;
+    slot->stat.mode=fat_mode(rooted,0);
+    FILINFO info;
+    if (!f_stat(native,&info)) fat_stat_info(rooted,&info,&slot->stat);
     p->fds[fd].type = FD_FAT;
     p->fds[fd].flags = (uint8_t)flags;
     p->fds[fd].index = (uint16_t)(slot - kfiles);
@@ -596,9 +850,12 @@ long fd_read(struct proc *p, int fd, void *buf, uint32_t len)
     if (!len)
         return 0;
     if (e->type == FD_NULL) return 0;
+    if (e->type == FD_PTM) return ptm_read(p, fd, buf, len);
     if (e->type == FD_CONSOLE)
         return tty_console_read(p->tty, buf, len);
     if (e->type == FD_INPUT) return input_read(buf, len);
+    if (e->type == FD_WINPUT) return wm_read(p->pid,buf,len);
+    if (e->type == FD_WLOST) return -EPIPE_;
     if (e->type == FD_VIRTUAL) {
         if (e->index >= MAX_OPEN_FILES || !kvirts[e->index].used)
             return -EBADF_;
@@ -643,10 +900,21 @@ long fd_write(struct proc *p, int fd, const void *buf, uint32_t len)
     struct pfd *e = &p->fds[fd];
     if (!fd_writable(e))
         return -EBADF_;
+    if (e->type == FD_PTM) return ptm_write(p, fd, buf, len);
+    if (e->type == FD_UINPUT) {
+        if (!tty_device_access(p)) return -EACCES_;
+        if (len != sizeof(uint16_t)) return -EINVAL_;
+        uint16_t key;
+        memcpy(&key,buf,sizeof key);
+        int rc=console_virtual_tap(key);
+        return rc<0?rc:(long)sizeof key;
+    }
     if (e->type == FD_NULL) return (long)len;
     if (e->type == FD_CONSOLE)
         return tty_console_write(p->tty, buf, len);
     if (e->type == FD_FB) return fb_write(buf, len);
+    if (e->type == FD_WFB) return wm_write(p->pid,buf,len);
+    if (e->type == FD_WLOST) return -EPIPE_;
     if (e->type == FD_OVERLAY) return overlay_write(buf, len);
     if (e->type == FD_FAT) {
         if (e->index >= MAX_OPEN_FILES || !kfiles[e->index].used)
@@ -732,7 +1000,7 @@ long fd_lseek(struct proc *p, int fd, int32_t offset, int whence)
     return -EINVAL_;
 }
 
-int fd_getdents(struct proc *p, int fd, char *name, uint32_t cap, int exact)
+static int fd_getdents_meta(struct proc *p, int fd, char *name, uint32_t cap, int exact, struct pios_dirent *entry)
 {
     if (!p || fd < 0 || fd >= MAX_FDS || p->fds[fd].type != FD_DIR)
         return -EBADF_;
@@ -752,7 +1020,7 @@ int fd_getdents(struct proc *p, int fd, char *name, uint32_t cap, int exact)
                 return 0;
             s = root_names[d->pos++];
         } else if (d->kind == KDIR_DEV) {
-            static const char *const names[] = {"fb0", "input0", "null", "overlay0"};
+            static const char *const names[] = {"fb0", "input0", "null", "overlay0", "ptmx", "wm0", "tty", "uinput"};
             if (d->pos >= sizeof names / sizeof *names) return 0;
             s = names[d->pos++];
         } else if (d->kind == KDIR_BIN) {
@@ -767,6 +1035,15 @@ int fd_getdents(struct proc *p, int fd, char *name, uint32_t cap, int exact)
         if (n + 1 > cap)
             return -ENAMETOOLONG_;
         memcpy(name, s, n + 1);
+        if(entry){
+            char path[32]="/";
+            if(d->kind==KDIR_BIN)strcpy(path,"/bin/");
+            else if(d->kind==KDIR_PROC)strcpy(path,"/proc/");
+            else if(d->kind==KDIR_DEV)strcpy(path,"/dev/");
+            strcat(path,s);
+            struct pios_stat st;
+            if(!fd_stat(p,path,&st)){entry->ino=st.ino;entry->dev=st.dev;}
+        }
         return d->kind == KDIR_ROOT ? 2 : 1;
     }
     FILINFO info;
@@ -775,6 +1052,7 @@ int fd_getdents(struct proc *p, int fd, char *name, uint32_t cap, int exact)
         return map_fr(rc);
     if (!info.fname[0])
         return 0;
+    if(entry){entry->ino=info.entry_id;entry->dev=info.volume+1;}
     const char *s = info.fname;
     unsigned slen = (unsigned)strlen(s);
     if (exact) {
@@ -805,6 +1083,18 @@ int fd_getdents(struct proc *p, int fd, char *name, uint32_t cap, int exact)
         return -ENAMETOOLONG_;
     memcpy(name, tmp, outlen + 1);
     return (info.fattrib & AM_DIR) ? 2 : 1;
+}
+
+int fd_getdents(struct proc *p,int fd,char *name,uint32_t cap,int exact)
+{
+    return fd_getdents_meta(p,fd,name,cap,exact,NULL);
+}
+int fd_readdir(struct proc *p,int fd,struct pios_dirent *entry)
+{
+    memset(entry,0,sizeof *entry);
+    int rc=fd_getdents_meta(p,fd,entry->name,sizeof entry->name,1,entry);
+    if(rc>0)entry->kind=(unsigned)rc;
+    return rc;
 }
 
 int fd_pipe(struct proc *p, int out[2])

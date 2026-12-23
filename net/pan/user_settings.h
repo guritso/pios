@@ -1,7 +1,26 @@
 #pragma once
-#define WOLFCRYPT_ONLY
+#define WOLFSSL_NO_SERVER
+#define NO_OLD_TLS
+#define NO_SESSION_CACHE
+#define HAVE_SNI
+#define HAVE_TLS_EXTENSIONS
+#define HAVE_SUPPORTED_CURVES
+#define HAVE_EXTENDED_MASTER
+#define WOLFSSL_IP_ALT_NAME
+/* Permit alternate chains to configured trust anchors (e.g. cross-signed
+ * roots whose signing CA was retired). Unvalidated CA entries are never
+ * added to the trust store, and the peer path must still verify. */
+#define WOLFSSL_ALT_CERT_CHAINS
+/* The configured CA file is the explicit trust-anchor set. Rechecking
+ * a locally trusted root's own signature cannot authenticate that root.
+ * wolfSSL still validates peer paths, dates, usages and hostname. */
+#define WOLFSSL_CA_NO_SELF_SIG_VERIFY
+#define WOLFSSL_SHA384
+#define WOLFSSL_MIN_RSA_BITS 2048
+#define WC_RSA_BLINDING
 #define SINGLE_THREADED
 #define WOLFSSL_USER_IO
+#define WOLFSSL_NO_SOCK
 #define WOLFSSH_USER_IO
 #define WOLFSSH_SERVER
 #define WOLFSSH_TERM
@@ -21,11 +40,16 @@
 #define NO_WRITEV
 #define NO_WOLFSSL_DIR
 #define NO_WOLFSSL_MEMORY
-#define NO_WOLFSSL_TIME
-#define NO_ASN_TIME
+#define TIME_OVERRIDES
+/* The SDK's time.h has a legacy 32-bit typedef, unlike newlib sys/types.
+ * Use the latter and wolfSSL's own struct tm, avoiding the SDK declaration. */
+#include <sys/types.h>
+#define __TIME 1
+#define HAVE_TIME_T_TYPE
+#define XTIME pios_tls_time
+#define XGMTIME pios_tls_gmtime
 #define NO_ERROR_STRINGS
 #define NO_PSK
-#define NO_RSA
 #define NO_DH
 #define NO_DSA
 #define NO_SHA
@@ -38,11 +62,11 @@
 #define WOLFSSL_SP_MATH
 #define WOLFSSL_SP_SMALL
 #define WOLFSSL_HAVE_SP_ECC
-#define WOLFSSL_SP_NO_3072
-#define WOLFSSL_SP_NO_2048
-#define WOLFSSL_SP_NO_4096
-#define WOLFSSL_SP_NO_521
-#define WOLFSSL_SP_NO_384
+#define WOLFSSL_HAVE_SP_RSA
+#define WOLFSSL_SP_4096
+/* Server chains can use P-384/P-521 even when TLS ECDHE selects P-256. */
+#define WOLFSSL_SP_384
+#define WOLFSSL_SP_521
 #define HAVE_ECC
 #define ECC_TIMING_RESISTANT
 #define HAVE_AESGCM

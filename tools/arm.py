@@ -68,7 +68,7 @@ class Vita:
         cpu.hook_add(UC_HOOK_INTR, self.on_intr)
         # Keep exact slices for tests; in the GUI a native callback provides
         # the same clock, with the cheaper Python block estimate as fallback.
-        limit = USER_BASE + 0x100000 - 1
+        limit = USER_BASE + 0x400000 - 1
         self.native_clock = None
         if block_clock and native_clock:
             from arm_clock import attach
@@ -227,7 +227,7 @@ class Vita:
         """
         if BASE <= ptr <= BASE + (4 << 20) - SECTOR:
             return [(ptr, SECTOR)]
-        if not USER_BASE <= ptr <= USER_BASE + (1 << 20) - SECTOR:
+        if not USER_BASE <= ptr <= USER_BASE + (4 << 20) - SECTOR:
             raise ValueError("sector pointer out of range")
 
         def word(addr):
@@ -236,12 +236,12 @@ class Vita:
             return int.from_bytes(self.cpu.mem_read(addr, 4), "little")
 
         table = word(self.addr["kernel_ttb"])
-        entry = word(table + (ptr >> 20) * 4)
-        if entry & 3 != 1:
-            raise ValueError("unmapped user section")
         spans = []
         left = SECTOR
         while left:
+            entry = word(table + (ptr >> 20) * 4)
+            if entry & 3 != 1:
+                raise ValueError("unmapped user section")
             pte = word((entry & ~1023) + ((ptr >> 12) & 255) * 4)
             if pte & 3 != 2 or (pte & 0xff0) not in ((0xff0,) if writable else (0xaa0, 0xff0)):
                 raise ValueError("inaccessible user page")

@@ -91,7 +91,7 @@ def run(folder, reference):
         ttb = word(v.addr["kernel_ttb"])
         out = bytearray()
         while size:
-            assert 0x00400000 <= addr < 0x00500000
+            assert 0x00400000 <= addr < 0x00800000
             l2 = word(ttb + (addr >> 20) * 4)
             assert (l2 & 3) == 1
             pte = word((l2 & ~1023) + ((addr >> 12) & 255) * 4)

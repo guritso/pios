@@ -2,9 +2,136 @@
 #include "pios/proc.h"
 #include "pios/service.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static struct service *services;
+struct managed_unit {
+    struct service_unit_info info;
+    unsigned request;
+    struct managed_unit *next;
+};
+static struct managed_unit *managed;
+static int supervisor, reload_requested;
+
+int service_name_valid(const char *s)
+{
+    unsigned n=0;
+    for (; *s; ++s, ++n) {
+        unsigned c=(unsigned char)*s;
+        if (n>=PROC_NAME-1 || (!(c>='a'&&c<='z') && !(c>='0'&&c<='9') &&
+            !(n&&(c=='-'||c=='_'||c=='.')))) return 0;
+    }
+    return n!=0;
+}
+int service_is_builtin(const char *name)
+{
+    for (struct service *s=services;s;s=s->next)
+        if (!strcmp(s->name,name)) return 1;
+    return 0;
+}
+static struct managed_unit *find_unit(const char *name)
+{
+    for (struct managed_unit *u=managed;u;u=u->next)
+        if (!strcmp(u->info.name,name)) return u;
+    return NULL;
+}
+static struct managed_unit *add_unit(const char *name)
+{
+    struct managed_unit *u=malloc(sizeof *u);
+    if (!u) return NULL;
+    memset(u,0,sizeof *u);
+    strcpy(u->info.name,name);
+    struct managed_unit **tail=&managed;
+    while(*tail)tail=&(*tail)->next;
+    *tail=u;
+    return u;
+}
+static const char *user_state(const struct managed_unit *u)
+{
+    static const char *const names[]={"inactive","starting","active","stopping","failed","backoff"};
+    if(u->request==SERVICE_RESTART)return "restarting";
+    if(u->request==SERVICE_START)return "starting";
+    if(u->request==SERVICE_STOP)return "stopping";
+    return names[u->info.state];
+}
+static int user_describe(struct managed_unit *u,char *out)
+{
+    int n=u->info.pid>0 ? snprintf(out,MSG,"%s %s pid=%d",u->info.name,user_state(u),u->info.pid)
+                         : u->info.state==SERVICE_USER_FAILED ? snprintf(out,MSG,"%s %s status=%d",u->info.name,user_state(u),u->info.status)
+                         : snprintf(out,MSG,"%s %s",u->info.name,user_state(u));
+    return n<0||n>=MSG?-E2BIG_:0;
+}
+int service_user_owner(void) { return supervisor; }
+int service_user_claim(int pid)
+{
+    if(pid<=0)return -EINVAL_;
+    if(supervisor && supervisor!=pid)return -EBUSY_;
+    supervisor=pid;return 0;
+}
+void service_user_release(int pid)
+{
+    if(pid!=supervisor)return;
+    supervisor=reload_requested=0;
+    for(struct managed_unit *u=managed;u;u=u->next) {
+        if(u->request||u->info.state!=SERVICE_OFF){u->info.status=128+SIGKILL;u->info.state=SERVICE_USER_FAILED;}
+        u->request=0;u->info.pid=0;
+    }
+}
+void service_user_reset(void)
+{
+    while(managed){struct managed_unit *next=managed->next;free(managed);managed=next;}
+    supervisor=reload_requested=0;
+}
+int service_user_publish(int pid,const struct service_unit_info *info)
+{
+    if(pid!=supervisor)return -EPERM_;
+    if(!memchr(info->name,0,sizeof info->name)||!service_name_valid(info->name)||
+       service_is_builtin(info->name)||info->state>SERVICE_USER_BACKOFF||info->pid<0)return -EINVAL_;
+    struct managed_unit *u=find_unit(info->name);
+    if(!u)u=add_unit(info->name);
+    if(!u)return -ENOMEM_;
+    int changed=u->info.state!=info->state||u->info.pid!=info->pid||u->info.status!=info->status;
+    u->info=*info;
+    if(changed)klog("service",u->info.name,user_state(u));
+    return 0;
+}
+int service_user_pending(void)
+{
+    if(reload_requested)return 1;
+    for(struct managed_unit *u=managed;u;u=u->next)if(u->request)return 1;
+    return 0;
+}
+int service_user_next(int pid,struct service_unit_request *req)
+{
+    if(pid!=supervisor)return -EPERM_;
+    memset(req,0,sizeof *req);
+    if(reload_requested){reload_requested=0;req->action=SERVICE_USER_RELOAD;return 1;}
+    for(struct managed_unit *u=managed;u;u=u->next)if(u->request) {
+        strcpy(req->name,u->info.name);req->action=u->request;u->request=0;return 1;
+    }
+    return 0;
+}
+int service_user_reload(void)
+{
+    if(!supervisor)return -ENODEV_;
+    reload_requested=1;proc_wake_blocked();return 0;
+}
+int service_user_queue(const struct service_unit_request *req,int create,char *out)
+{
+    if(!memchr(req->name,0,sizeof req->name)||!service_name_valid(req->name)||
+       service_is_builtin(req->name))return -EINVAL_;
+    if(req->action!=SERVICE_START&&req->action!=SERVICE_STOP&&req->action!=SERVICE_RESTART)return -EINVAL_;
+    struct managed_unit *u=find_unit(req->name);
+    if(!u&&!create)return -ENOENT_;
+    if(!supervisor)return -ENODEV_;
+    if(!u)u=add_unit(req->name);
+    if(!u)return -ENOMEM_;
+    if(u->request)return -EBUSY_;
+    u->request=req->action;
+    proc_wake_blocked();
+    return user_describe(u,out);
+}
 
 static const char *describe(struct service *s)
 {
@@ -34,15 +161,18 @@ int service_list_at(unsigned ordinal, char *out)
         s = s->next;
         ordinal--;
     }
-    if (!s) return 0;
+    if (!s) {
+        struct managed_unit *u=managed;
+        while(u&&ordinal){u=u->next;ordinal--;}
+        if(!u)return 0;
+        int rc=user_describe(u,out);return rc?rc:1;
+    }
     int len = snprintf(out, MSG, "%s %s", s->name, describe(s));
     return len < 0 || len >= MSG ? -E2BIG_ : 1;
 }
 
 int service_request(const char *name, unsigned op, char *out)
 {
-    if (!services)
-        return -ENODEV_;
     if (op == SERVICE_LIST) {
         unsigned n = 0;
         for (struct service *s = services; s; s = s->next) {
@@ -51,6 +181,13 @@ int service_request(const char *name, unsigned op, char *out)
             if (len < 0 || (unsigned)len >= MSG - n)
                 return -EINVAL_;
             n += len;
+        }
+        for(struct managed_unit *u=managed;u;u=u->next) {
+            char reply[MSG];int rc=user_describe(u,reply);
+            if(rc)return rc;
+            int len=snprintf(out+n,MSG-n,"%s%s",n?"\n":"",reply);
+            if(len<0||(unsigned)len>=MSG-n)return -E2BIG_;
+            n+=(unsigned)len;
         }
         return 0;
     }
@@ -72,7 +209,12 @@ int service_request(const char *name, unsigned op, char *out)
         snprintf(out, MSG, "%s %s", s->name, describe(s));
         return 0;
     }
-    return -ENOENT_;
+    struct managed_unit *u=find_unit(name);
+    if (!u)return -ENOENT_;
+    if(op==SERVICE_STATUS)return user_describe(u,out);
+    struct service_unit_request req={.action=op};
+    strcpy(req.name,name);
+    return service_user_queue(&req,0,out);
 }
 
 static void advance(struct service *s)
@@ -135,6 +277,6 @@ void service_register(struct service *s)
     }
     *tail = s;
     enqueue(s, SERVICE_START);
-    s->boot_start = console_boot_active();
+    s->boot_start = console_boot_initializing();
     if (s->boot_start) console_boot_status(1, "Starting", s->name);
 }

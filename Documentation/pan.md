@@ -192,8 +192,9 @@ ping
 
 Press Ctrl+C and run `get http://example.com/`. HTTP returns a printable
 preview of up to 96 bytes. The PAN implementation supports explicit HTTP
-URLs, DNS and ping. HTTPS, general user sockets and port forwarding
-are unsupported.
+URLs, DNS and ping. For verified native TLS with `get https://...`, provision
+the device clock and trusted CA certificates as described in [HTTPS](https.md).
+General user sockets and port forwarding remain unsupported.
 Login verification and key exchange run on the CPU and can delay other tasks.
 Avoid exposing this development server to the public internet.
 

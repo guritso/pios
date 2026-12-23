@@ -12,11 +12,11 @@ import subprocess
 import sys
 import time
 
-import screenshot_fetch
+from screenshot_fetch import is_shell_prompt
 
 MASK = 0xffffffff
 RING = 16
-ACTIONS = {"shot", "play-pause", "previous", "next", "volume-up", "volume-down"}
+ACTIONS = {"play-pause", "previous", "next", "volume-up", "volume-down"}
 MPRIS = {"play-pause": "PlayPause", "previous": "Previous", "next": "Next"}
 SNAPSHOT = b"cat /proc/console-actions\r"
 
@@ -72,7 +72,7 @@ def prompt(proc, selector, timeout=30):
         response.extend(block)
         if len(response) > 32768:
             raise ValueError("Unexpectedly large SSH console reply")
-        if screenshot_fetch.is_shell_prompt(response):
+        if is_shell_prompt(response):
             return bytes(response)
     raise ConnectionError("Timed out waiting for the PiOS shell")
 
@@ -101,9 +101,7 @@ def session(options, destination):
 
 
 def observe(args, options):
-    # Do not multiplex independent channels through PiOS's one-channel-per-
-    # transport server. One PTY remains open for polling; screenshots alone
-    # use an additional, short-lived authenticated session.
+    # One PTY polls media controls. No handset action requests a file transfer.
     with session(options, args.destination) as (proc, selector):
         previous = None
         while True:
@@ -115,17 +113,8 @@ def observe(args, options):
             previous = head
             for action in pending:
                 try:
-                    if action == "shot":
-                        remote, data = screenshot_fetch.fetch(
-                            args.destination, None, ssh_options=options)
-                        args.output.mkdir(mode=0o700, parents=True, exist_ok=True)
-                        local = args.output / Path(remote).name
-                        screenshot_fetch.save_exclusive(local, data)
-                        print(f"Saved {local}", flush=True)
-                    else:
-                        media(action)
-                except (OSError, ValueError, subprocess.SubprocessError,
-                        screenshot_fetch.RemoteError) as e:
+                    media(action)
+                except (OSError, ValueError, subprocess.SubprocessError) as e:
                     print(f"{action}: {e}", file=sys.stderr)
             time.sleep(args.interval)
 
@@ -163,9 +152,9 @@ def main():
     parser.add_argument("-i", "--identity", type=Path, help="existing SSH identity file")
     parser.add_argument("-F", "--ssh-config", type=Path, help="OpenSSH config for this Vita")
     parser.add_argument("-p", "--port", type=int)
-    parser.add_argument("-o", "--output", type=Path,
-                        default=Path.home() / "Pictures/pios-screen",
-                        help="local PNG directory (default: ~/Pictures/pios-screen)")
+    # Existing media-service invocations may specify the old screenshot path.
+    # Accept but never read or create it, including when connected to older PiOS.
+    parser.add_argument("-o", "--output", help=argparse.SUPPRESS)
     parser.add_argument("--interval", type=float, default=1.0,
                         help="seconds between event snapshots (default: 1)")
     args = parser.parse_args()

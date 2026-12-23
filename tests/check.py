@@ -292,7 +292,7 @@ class Tests(unittest.TestCase):
         before = self.v.pixels()
         # Multi-tap "ps": one 7, pause, four 7s, then OK.
         self.key(ord("7"))
-        self.step(720)
+        self.step(420)
         self.key(*([ord("7")] * 4))
         self.assertEqual(self.prompt(), "ps")
         self.key(13)
@@ -429,29 +429,30 @@ class Tests(unittest.TestCase):
         self.assertTrue(self.has_prompt(), self.v.lines)
 
     def test_cursor(self):
-        def bar(x):
+        def block(x):
             pixels = memoryview(self.v.pixels()).cast("H")
-            return list(pixels[x * 128 + 3 : x * 128 + 13])
+            return [pixel for col in range(x, x+6)
+                    for pixel in pixels[col * 128 + 3 : col * 128 + 13]]
 
-        self.assertEqual(bar(44), [0xffff] * 10)
+        self.assertEqual(block(44), [0xffff] * 60)
         frames = self.v.frames
         self.step(440)
         self.assertEqual(self.v.frames, frames)
         self.step(80)
-        self.assertEqual(bar(44), [0] * 10)
+        self.assertEqual(block(44), [0] * 60)
         self.key("t", "o", "u", 1)
         self.assertEqual(self.prompt(), "touch ")
-        self.assertEqual(bar(80), [0xffff] * 10)
+        self.assertEqual(block(80), [0xffff] * 60)
         self.step(520)
-        self.assertEqual(bar(80), [0] * 10)
+        self.assertEqual(block(80), [0] * 60)
         self.step(500)
-        self.assertEqual(bar(80), [0xffff] * 10)
+        self.assertEqual(block(80), [0xffff] * 60)
         self.key(*("x" * 23))
-        self.assertEqual(bar(152), [0xffff] * 10)
+        self.assertEqual(block(152), [0xffff] * 60)
         self.step(540)
-        self.assertEqual(bar(152), [0] * 10)
+        self.assertEqual(block(152), [0] * 60)
         self.step(500)
-        self.assertEqual(bar(152), [0xffff] * 10)
+        self.assertEqual(block(152), [0xffff] * 60)
 
     def hold(self, code=13):
         self.v.events.append(code)

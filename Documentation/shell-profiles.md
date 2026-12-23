@@ -74,3 +74,27 @@ source line is not silently truncated or partially executed; file read errors
 and excessive nested source depth are reported. Source nesting is bounded to
 four files to stay within the shell's small process stack. Input buffers use
 one private page allocated only when a real source file is opened.
+
+## Execute a script in its own process
+
+```sh
+sh ./settings.sh
+./settings.sh
+./settings.sh first second
+```
+
+Explicit `sh FILE` and the command shell's executable-format fallback
+run a child shell rather than sourcing commands in the parent. The child
+uses the normal inherited descriptors, working directory and exported
+environment, and returns its last command's status (or `exit N`). It does not
+load interactive startup files. The calling shell's local variables and
+working directory remain unchanged. Script arguments support `$0` through
+`$9` and `$#`; other positional expansions are not implemented.
+
+Direct invocation first attempts the ordinary ELF loader; only a format
+failure on a regular ASCII or UTF-8 text file is eligible for interpretation.
+For a direct shebang, the supported interpreter is `/bin/sh` (no shebang
+options). Explicit `sh FILE` uses the selected PiOS shell regardless of a
+shebang comment. FAT has no Unix executable mode bit. This is userspace
+shell fallback, not general kernel `execve` script support. The grammar
+remains the newline-delimited subset described above.

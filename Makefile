@@ -39,6 +39,8 @@ check: all legacy-arm build/pios verify build/hello.elf build/bench.elf build/pk
 	$(LEGACY_PY) tests/check.py
 	$(LEGACY_PY) tests/pkg_cli.py
 	$(LEGACY_PY) tests/rtc_arm.py
+	$(LEGACY_PY) tests/keylight_arm.py
+	$(PY) tests/keypad_matrix.py
 	$(LEGACY_PY) tests/repository.py
 	$(LEGACY_PY) tests/file_cli.py
 	$(LEGACY_PY) tests/job_control.py
@@ -46,6 +48,10 @@ check: all legacy-arm build/pios verify build/hello.elf build/bench.elf build/pk
 	$(LEGACY_PY) tests/listing_stream.py
 	$(LEGACY_PY) tests/console_actions.py
 	$(MAKE) check-battery
+	$(MAKE) check-ptmx
+	$(MAKE) check-wm
+	$(MAKE) check-uinput
+	$(MAKE) check-local-session
 	$(CC) -Wall -Wextra -I. -Iinclude tests/rotate.c -o build/test-rotate
 	build/test-rotate
 	$(CC) -Wall -Wextra -I. tests/scanout.c -o build/test-scanout
@@ -57,6 +63,7 @@ check: all legacy-arm build/pios verify build/hello.elf build/bench.elf build/pk
 	PIOS_ARM_BUILD=build-legacy uv run --no-project --with unicorn --with pynacl --with pyfatfs --with "setuptools<81" python -B tests/console_status.py
 	PIOS_ARM_BUILD=build-legacy uv run --no-project --with unicorn --with pynacl --with pyfatfs --with "setuptools<81" python -B tests/console_chords.py
 	python3 -B tests/console_companion.py
+	$(MAKE) check-screenshot-shortcut
 	$(LEGACY_PY) tests/sessions_abi.py
 	$(LEGACY_PY) tests/remote_top.py
 	$(LEGACY_PY) tests/console_reconnect.py
@@ -67,11 +74,42 @@ check: all legacy-arm build/pios verify build/hello.elf build/bench.elf build/pk
 	$(LEGACY_PY) tests/proc.py
 	$(PY) tests/usb_watch.py
 .PHONY: check-rtc
+.PHONY: check-wm
+build/wmprobe.elf: tests/wm_client.c usr/user_rt.c usr/user.h usr/env.h include/pios/wm.h include/pios/proc.h | build
+	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Iusr -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-n -Wl,--strip-all $< usr/user_rt.c -o $@
+check-wm: arm build/wmprobe.elf
+	PIOS_ARM_BUILD=build uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/wm_arm.py
+.PHONY: check-uinput
+build/uinputprobe.elf: tests/uinput_probe.c usr/user_rt.c usr/user.h include/pios/input.h | build
+	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Iusr -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-n -Wl,--strip-all $< usr/user_rt.c -o $@
+check-uinput: arm build/uinputprobe.elf
+	$(MAKE) -C apps/keytap
+	$(MAKE) -C apps/desktop
+	$(MAKE) -C apps/terminal
+	PIOS_ARM_BUILD=build uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/uinput_arm.py
+.PHONY: check-local-session
+check-local-session: arm legacy-arm
+	$(MAKE) -C apps/desktop
+	$(MAKE) -C apps/terminal
+	PIOS_ARM_BUILD=build uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/local_session.py
+	PIOS_ARM_BUILD=build-legacy uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/local_session.py --remote-only
+.PHONY: check-screenshot-shortcut
+check-screenshot-shortcut: arm build/wmprobe.elf
+	$(MAKE) -C apps/screenshot
+	$(MAKE) -C apps/breakout
+	PIOS_ARM_BUILD=build uv run --no-project --with unicorn --with pynacl --with pyfatfs --with pillow --with 'setuptools<81' python -B tests/screenshot_shortcut.py
+
 check-rtc: legacy-arm
 	$(LEGACY_PY) tests/rtc_arm.py
 
 check-proc: legacy-arm
 	$(LEGACY_PY) tests/proc.py -v
+.PHONY: check-ptmx
+build/ptyprobe.elf: tests/ptmx_client.c usr/user_rt.c usr/user.h usr/env.h include/pios/proc.h include/pios/termios.h arch/arm/user.ld | build
+	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -Wall -Wextra -Werror -Iinclude -Iusr -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-n -Wl,--strip-all $< usr/user_rt.c -o $@
+check-ptmx: arm build/ptyprobe.elf
+	PYTHONPATH=tools uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/ptmx_arm.py
+
 boot: arm verify
 	uv run --no-project --python /usr/bin/python3 --with unicorn --with pynacl python -B tools/boot.py "$(FPHELPER)" --backup backup --bin "$(BIN)" --direct --image build/pios.bin
 clean:

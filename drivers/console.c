@@ -4,12 +4,15 @@
 #include "pios.h"
 #define PIOS_INPUT_DRIVER
 #include "pios/input.h"
+#define PIOS_DISPLAY_DRIVER
+#include "drivers/video/windows.h"
 #include "pios/net.h"
 #include "pios/storage.h"
 #include "pios/keys.h"
-#include "pios/multitap.h"
+#include "pios/keymap.h"
 #include "pios/console_actions.h"
 #include "drivers/video/lcd.h"
+#include "drivers/video/idle.h"
 #include "drivers/input/keypad.h"
 #include "drivers/power/power.h"
 
@@ -29,7 +32,6 @@ struct console_view {
 static struct console_view tty1, *views[LOCAL_VTS] = {&tty1}, *vt = &tty1;
 static int cursor_x __attribute__((used));
 static int dirty = 1, power_menu, pc_media, locked;
-static const char symbols[] = "./-_|~:=@+#*,!?$%&()[]{}<>^;'\"\\";
 int console_set_prompt(int tty, const struct local_prompt *prompt)
 {
     unsigned id = tty_vt_number(tty);
@@ -181,7 +183,7 @@ static void draw_boot_rows(int left)
 
 void output(const char *s)
 {
-    if (console_boot_active()) console_boot_row(s, 0, 0);
+    if (console_boot_initializing()) console_boot_row(s, 0, 0);
     else append_output(vt, s);
 }
 
@@ -269,9 +271,17 @@ void refresh(void)
     int plane_changed = overlay_tick(app_overlay.pixels && paused_owner(overlay_owner));
     display_stats_tick(paused ? 0 : fb_owner);
     if (fb_owner && !paused) {
+        /* Opening fb0 normally queues a clear frame. During the initial
+         * login retain the real boot scene until the client writes pixels.
+         * A client waiting for writability must still be able to proceed. */
+        if (console_boot_active() && !fb_has_frame) {
+            fb_consume_pending();
+            return;
+        }
         if (pending_frame || plane_changed) {
             frame = !pending_frame && base_on_front ? previous_frame : back;
             present(pending_frame);
+            if (pending_frame) console_boot_handoff();
             fb_consume_pending();
         }
         return;
@@ -322,7 +332,7 @@ void refresh(void)
     if (vt->selecting) {
         char choice[COLS + 1];
         snprintf(choice, sizeof choice, "Symbol %u/%u: %c   OK/Back", vt->symbol + 1,
-                 (unsigned)sizeof symbols - 1, symbols[vt->symbol]);
+                 (unsigned)sizeof terminal_symbols - 1, terminal_symbols[vt->symbol]);
         line_at(left, prompt, choice, 0xffff);
         present(1);
         return;
@@ -348,8 +358,10 @@ void refresh(void)
     line_at(left + xcells * CELL_W, prompt, vt->input + (skip > plen ? skip - plen : 0), 0xffff);
     if (visible) {
         cursor_x = left + (caret - skip) * CELL_W;
-        for (int y = prompt + 1; y < prompt + CELL_H - 1; ++y)
-            frame[position(cursor_x, y)] = 0xffff;
+        /* A normal reverse-video block cursor preserves the glyph under it. */
+        for (int y = prompt; y < prompt + CELL_H; ++y)
+            for (int x = cursor_x; x < cursor_x + CELL_W; ++x)
+                frame[position(x, y)] ^= 0xffff;
     }
     present(1);
 }
@@ -410,20 +422,12 @@ static void complete(void)
 
 static unsigned word_left(unsigned pos)
 {
-    while (pos && vt->input[pos - 1] == ' ')
-        --pos;
-    while (pos && vt->input[pos - 1] != ' ')
-        --pos;
-    return pos;
+    return terminal_word_left(vt->input,pos);
 }
 
 static unsigned word_right(unsigned pos)
 {
-    while (pos < vt->used && vt->input[pos] != ' ')
-        ++pos;
-    while (pos < vt->used && vt->input[pos] == ' ')
-        ++pos;
-    return pos;
+    return terminal_word_right(vt->input,pos,vt->used);
 }
 
 static void erase_to_cursor(unsigned from)
@@ -597,45 +601,22 @@ static void live_tick(void)
     }
 }
 
+static void login_tick(void)
+{
+    char reply[MSG];
+    tty_vt_login_output(vt->tty, reply);
+    if (!strncmp(reply, TTY_JOB_PREFIX, sizeof TTY_JOB_PREFIX - 1)) {
+        strcpy(vt->live, "login");
+        strcpy(vt->live_ticket, reply + sizeof TTY_JOB_PREFIX - 1);
+        vt->last_refresh = uptime_ms;
+        dirty = 1;
+    } else if (*reply) output(reply);
+}
+
 static int ctrl_code(int k)
 {
-    if (k >= 0x101 && k <= 0x11f)
-        return k;
-    if (!vt->ctrl)
-        return 0;
-    if (k >= 0x161 && k <= 0x17a) return 0x100 + (k - 0x160);
-    if (k == '3') return 0x104;
-    switch (k) {
-    case VITA_UP:
-    case 0x161:
-        return 0x101;
-    case VITA_DOWN:
-    case 0x165:
-        return 0x105;
-    case '4':
-        return 0x11c;
-    case '6':
-        return 0x11d;
-    case '*':
-    case VITA_SOFT_RIGHT:
-    case 0x177:
-        return 0x117;
-    case '#':
-    case 0x175:
-        return 0x115;
-    case '0':
-    case VITA_SOFT_LEFT:
-    case 0x16c:
-        return 0x10c;
-    case '9': return 0x11a;
-    case '2':
-    case 0x163:
-        return 0x103;
-    case 0x16b:
-        return 0x10b;
-    default:
-        return -1;
-    }
+    int code=terminal_ctrl((unsigned)k,vt->ctrl);
+    return code>0?0x100+code:code;
 }
 
 static void apply_ctrl(int code)
@@ -724,7 +705,7 @@ static void enter_line(int accepting)
     vt->input[0] = 0;
 }
 
-enum { HOLD_MS = 550, REPEAT_MS = 100, TAP_MS = 700, CANDIDATE_SOS = VITA_UNKNOWN };
+enum { HOLD_MS = KEY_HOLD_MS, REPEAT_MS = KEY_REPEAT_MS, TAP_MS = KEY_TAP_MS, CANDIDATE_SOS = VITA_UNKNOWN };
 /* Gestures belong to the physical seat, not to the process on the active VT. */
 static struct { int key, fired; unsigned since, repeat; } gesture;
 static int fn_down, green_down, green_used, fn_once;
@@ -732,6 +713,10 @@ static unsigned green_since;
 static unsigned char intercepted[128], raw_down[128];
 static int red_last, red_armed, red_used, modal_job;
 static unsigned red_since;
+/* Global virtual actions must run in the outer seat loop, not inside
+ * an FD write syscall (launching a shortcut can load a new ELF). */
+static unsigned virtual_action;
+static int virtual_owner, virtual_tty;
 
 static void cancel_compose(void) { vt->last_key = 0; }
 
@@ -766,6 +751,7 @@ static void end_modal(void)
 static void select_vt(unsigned slot)
 {
     if (slot >= LOCAL_VTS) return;
+    console_boot_handoff();
     if (pc_media || power_menu) end_modal();
     struct console_view *next = views[slot];
     if (!next) {
@@ -791,6 +777,7 @@ static void select_vt(unsigned slot)
 
 static void suspend_local(void)
 {
+    console_boot_handoff();
     if (stop_graphics()) return;
     if (*vt->live_ticket) {
         char result[MSG];
@@ -835,14 +822,37 @@ static void chord(int key)
     }
     if (locked || power_menu) return;
     switch (key) {
-    case VITA_UP:   light = light > 90 ? 100 : light + 10; brightness(light); break;
-    case VITA_DOWN: light = light <= 10 ? 1 : light - 10; brightness(light); break;
+    case VITA_UP:   display_backlight_set(light > 90 ? 100 : light + 10); break;
+    case VITA_DOWN: display_backlight_set(light <= 10 ? 1 : light - 10); break;
     case VITA_OK: select_vt(0); break;
     case '1': case '2': case '3': case '4': select_vt((unsigned)(key - '1')); break;
-    case '0': console_action_emit(CONSOLE_SHOT); break;
+    case '0': {
+        static int action_pid;
+        const char *path=tty_vt_shortcut(vt->tty,(unsigned)key);
+        if (!path) { klog("console", "local shortcut", "unbound"); break; }
+        if (action_pid > 0 && proc_by_pid(action_pid)) { klog("console", "local shortcut", "already running"); break; }
+        action_pid = tty_vt_launch_background(vt->tty,path);
+        if (action_pid < 0) {
+            char detail[96];
+            snprintf(detail,sizeof detail,"%s: %s",path+5,action_pid==-ENOENT_?"not installed":errno_text(action_pid));
+            klog("console", "local shortcut", detail);
+            output(detail);
+        } else {
+            char detail[96];
+            snprintf(detail,sizeof detail,"%s pid=%d",path,action_pid);
+            klog("console", "local shortcut", detail);
+        }
+        break;
+    }
     case '5':
         if (pc_media) end_modal();
         else { modal_job = stop_graphics(); pc_media = 1; dirty = 1; }
+        break;
+    default:
+        if(key>0&&key<INPUT_FN&&(input_routing&INPUT_ROUTE_FN)&&input_owner&&!paused_owner(input_owner)){
+            input_key(INPUT_FN|(unsigned)key,1);
+            input_key(INPUT_FN|(unsigned)key,0);
+        }
         break;
     }
 }
@@ -866,13 +876,7 @@ static void scroll_by(int up, unsigned lines)
  * Terminal digits have a long-press gesture instead of occupying a tap slot. */
 static char terminal_letter(int key)
 {
-    if (key == '1') {
-        vt->tap_pos %= sizeof symbols - 1;
-        return symbols[vt->tap_pos];
-    }
-    char c = tap_char(vt->tap_mode, key, &vt->tap_pos);
-    if (c == key) { vt->tap_pos = 0; c = tap_char(vt->tap_mode, key, &vt->tap_pos); }
-    return c;
+    return terminal_tap(vt->tap_mode,key,&vt->tap_pos);
 }
 
 static void type_digit(int k, int raw)
@@ -905,12 +909,12 @@ static void press(int k, int held_down)
     dirty = 1;
     if (!raw) vt->raw_pending = 0;
     if (vt->selecting) {
-        const unsigned n = sizeof symbols - 1;
+        const unsigned n = sizeof terminal_symbols - 1;
         if (k == VITA_UP || k == VITA_LEFT || k == '4') vt->symbol = (vt->symbol + n - 1) % n;
         else if (k == VITA_DOWN || k == VITA_RIGHT || k == '6') vt->symbol = (vt->symbol + 1) % n;
         else if (k == VITA_OK || k == '5') {
-            if (raw) tty_keypad_input(vt->tty, "", symbols[vt->symbol]);
-            else insert(symbols[vt->symbol]);
+            if (raw) tty_keypad_input(vt->tty, "", terminal_symbols[vt->symbol]);
+            else insert(terminal_symbols[vt->symbol]);
             vt->selecting = 0;
         } else if (k == VITA_SOFT_RIGHT || k == '*') vt->selecting = 0;
         return;
@@ -943,6 +947,8 @@ static void press(int k, int held_down)
         if (code == 0x11a) suspend_local();
         else if (code == 0x103) interrupt_local();
         else if (code == 0x104 && accepting) { tty_keypad_input(vt->tty, vt->input, 4); clear_line(); }
+        else if (raw && code == 0x11c) raw_bytes("\033[1;5D");
+        else if (raw && code == 0x11d) raw_bytes("\033[1;5C");
         else if (raw && code > 0 && code <= 0x11f) tty_keypad_input(vt->tty, "", (unsigned char)code);
         else apply_ctrl(code);
         return;
@@ -950,11 +956,6 @@ static void press(int k, int held_down)
     if (k == '#') { vt->nav = !vt->nav; cancel_compose(); return; }
     if (vt->nav) {
         switch (k) {
-        case '2': k = VITA_UP; break;
-        case '4': k = VITA_LEFT; break;
-        case '6': k = VITA_RIGHT; break;
-        case '8': k = VITA_DOWN; break;
-        case '5': k = VITA_OK; break;
         case '1': case '7':
             if (raw) raw_bytes(k == '1' ? "\033[H" : "\033[F");
             else if (vt->overlay || vt->reading) scroll_by(k == '1', vt->overlay ? vt->view_rows : SCROLLBACK);
@@ -967,6 +968,7 @@ static void press(int k, int held_down)
             return;
         case '0': return;
         }
+        k = terminal_nav((unsigned)k);
     }
     if (vt->reading) {
         if (k == VITA_UP || k == VITA_DOWN) scroll_by(k == VITA_UP, 1);
@@ -1004,8 +1006,7 @@ static void press(int k, int held_down)
 
 static int defer_key(int k)
 {
-    return !vt->ctrl && (k == VITA_SOFT_RIGHT || k == VITA_UP || k == VITA_DOWN ||
-                         k == '*' || (!vt->nav && k >= '0' && k <= '9'));
+    return terminal_defer((unsigned)k,vt->ctrl,vt->nav,0);
 }
 
 static void finish_press(void)
@@ -1019,7 +1020,7 @@ static void handle_event(int k, int down)
     int active_input = input_owner && !paused_owner(input_owner);
     if (k == 0) { gesture.key = fn_down = fn_once = green_down = 0; return; }
     if (k == CANDIDATE_SOS) {
-        if (down) { finish_press(); fn_down = 1; }
+        if (down) { finish_press(); fn_down = 1; klog("console", "Fn", "pressed"); }
         else fn_down = 0;
         if (active_input && !locked && !pc_media && !power_menu) {
             input_key(k, down);
@@ -1066,8 +1067,8 @@ static void handle_event(int k, int down)
         return;
     }
     if (active_input) {
-        if (down && k == 0x103) interrupt_local();
-        else if (down && k == 0x11a) suspend_local();
+        if (!(input_routing & INPUT_ROUTE_INTERRUPT) && down && k == 0x103) interrupt_local();
+        else if (!(input_routing & INPUT_ROUTE_INTERRUPT) && down && k == 0x11a) suspend_local();
         else {
             input_key(k, down);
             if (k >= 0 && k < 128) raw_down[k] = (unsigned char)down;
@@ -1083,37 +1084,149 @@ static void handle_event(int k, int down)
     } else press(k, 0);
 }
 
+static void red_short(void)
+{
+    if (power_menu || pc_media) end_modal();
+    else if (vt->selecting && !locked) { vt->selecting = 0; dirty = 1; }
+    else if (!locked && (input_routing & INPUT_ROUTE_INTERRUPT) && input_owner && !paused_owner(input_owner)) {
+        input_key(INPUT_RED, 1);
+        input_key(INPUT_RED, 0);
+    } else if (!locked) interrupt_local();
+}
+
+static int virtual_key_valid(unsigned key)
+{
+    switch (key) {
+    case VITA_UP: case VITA_DOWN: case VITA_LEFT: case VITA_RIGHT:
+    case VITA_OK: case VITA_SOFT_LEFT: case VITA_SOFT_RIGHT: case VITA_DIAL:
+    case '*': case '#': return 1;
+    default: return key >= '0' && key <= '9';
+    }
+}
+
+static int virtual_input_ready(void)
+{
+    /* Only the currently visible graphical input owner receives taps.
+       Physical lock, modal power and Fn gestures cannot be bypassed. */
+    if (locked || power_menu || pc_media || fn_down || fn_once || green_down || red_last)
+        return -EBUSY_;
+    if (virtual_action) return -EAGAIN_;
+    if (!input_owner || input_owner != fb_owner || paused_owner(input_owner))
+        return -ENODEV_;
+    for (unsigned i = 0; i < sizeof raw_down; ++i)
+        if (raw_down[i]) return -EBUSY_;
+    return 0;
+}
+
+int console_virtual_tap(unsigned key)
+{
+    int rc=virtual_input_ready();if(rc<0)return rc;
+    if (key==INPUT_RED || ((key&INPUT_FN) && virtual_key_valid(key&~INPUT_FN))) {
+        if (input_keys_pending()) return -EAGAIN_;
+        virtual_action=key; virtual_owner=input_owner; virtual_tty=vt->tty;
+        return 0;
+    }
+    if (!virtual_key_valid(key)) return -EINVAL_;
+    return input_tap(key);
+}
+
+int console_virtual_text_target(struct uinput_target *target)
+{
+    int rc=virtual_input_ready();if(rc<0)return rc;
+    if(wm_owner && input_keys_pending())return -EAGAIN_;
+    return wm_owner?wm_text_target(target):input_text_target(target);
+}
+
+int console_virtual_text(const struct uinput_text *text)
+{
+    int rc=virtual_input_ready();if(rc<0)return rc;
+    if(wm_owner && input_keys_pending())return -EAGAIN_;
+    return wm_owner?wm_text(text):input_text(text);
+}
+
 void keyboard(void)
 {
     int k = 0;
+    login_tick(); /* Claim asynchronous login output before accepting a key. */
     static int raw_owner;
     if (raw_owner != input_owner) { memset(raw_down, 0, sizeof raw_down); raw_owner = input_owner; }
     if (input_owner && !paused_owner(input_owner)) input_tick();
     int red = !!red_down();
+    static uint64_t previous;
+    static uint32_t emulated_held[4];
+    static int wake_blocked;
+    uint64_t matrix = 0;
+    int event = -1, physical_active = red;
+    /* Sample before interpreting any red key, Fn chord or matrix key.
+       A held key keeps the display awake; a wake gesture consumes its
+       complete physical press/release sequence, including simultaneous
+       keys. The graphics input queue and remote input remain untouched. */
+    if (platform == VITA_BOARD) {
+        uint32_t pending = KEYPAD_BASE->int_raw & 0xfff;
+        matrix = keypad_pressed(KEYPAD_BASE->key_status);
+        if (pending) KEYPAD_BASE->int_clr = pending;
+        physical_active |= matrix != 0;
+    } else {
+        event = sys_event(&k);
+        if ((event == EVENT_KEYDOWN || event == EVENT_KEYUP) && k > 0 && k < 128) {
+            unsigned word = (unsigned)k >> 5, bit = 1u << ((unsigned)k & 31);
+            if (event == EVENT_KEYDOWN) emulated_held[word] |= bit;
+            else emulated_held[word] &= ~bit;
+        }
+        physical_active |= event == EVENT_KEYDOWN;
+        for (unsigned i = 0; i < sizeof emulated_held / sizeof *emulated_held; ++i)
+            physical_active |= emulated_held[i] != 0;
+    }
+    if (physical_active) {
+        if (display_idle_activity()) {
+            wake_blocked = 1;
+            gesture.key = fn_down = fn_once = green_down = 0;
+            vt->ctrl = 0;
+            release_game_keys();
+            memset(intercepted, 0, sizeof intercepted);
+        }
+    } else display_idle_tick();
+    if (wake_blocked) {
+        previous = matrix;
+        red_last = red;
+        red_armed = 0;
+        red_used = 1;
+        if (!physical_active) wake_blocked = 0;
+        virtual_action=0;
+        goto drain_console;
+    }
     if (!red && !red_last) red_armed = 1;
     if (copy_busy()) red_armed = 0;
     if (red && !red_last) { red_since = uptime_ms; red_used = 0; }
     if (red && red_armed && !red_used && uptime_ms - red_since >= HOLD_MS) {
         red_used = 1;
         gesture.key = 0;
+        console_boot_handoff();
         if (pc_media || power_menu) end_modal();
         modal_job = stop_graphics();
         power_menu = 1; dirty = 1;
     }
-    if (!red && red_last && red_armed && !red_used) {
-        if (power_menu || pc_media) end_modal();
-        else if (vt->selecting && !locked) { vt->selecting = 0; dirty = 1; }
-        else if (!locked) interrupt_local();
-    }
+    if (!red && red_last && red_armed && !red_used) red_short();
     red_last = red;
-    int event = sys_event(&k);
-    if (event == EVENT_KEYDOWN || event == EVENT_KEYUP) handle_event(k, event == EVENT_KEYDOWN);
+    if (platform == VITA_BOARD)
+        keypad_changes(&previous, matrix, sys_data.keytrn[0], CANDIDATE_SOS, handle_event);
+    else if (event == EVENT_KEYDOWN || event == EVENT_KEYUP)
+        handle_event(k, event == EVENT_KEYDOWN);
     if (gesture.key && uptime_ms - gesture.since >= HOLD_MS &&
         (!gesture.fired || ((gesture.key == VITA_UP || gesture.key == VITA_DOWN) &&
                              uptime_ms - gesture.repeat >= REPEAT_MS))) {
         press(gesture.key, 1);
         gesture.fired = 1; gesture.repeat = uptime_ms;
     }
+    if (virtual_action) {
+        unsigned action=virtual_action;
+        virtual_action=0;
+        if (!physical_active && virtual_owner==input_owner && virtual_tty==vt->tty && !virtual_input_ready()) {
+            if (action==INPUT_RED) red_short();
+            else chord(action&~INPUT_FN);
+        }
+    }
+drain_console: ;
     /* Hidden VTs retain their jobs and drain their output; rendering stays
      * attached only to the selected terminal. No work is allocated at boot. */
     struct console_view *active = vt;
@@ -1121,6 +1234,7 @@ void keyboard(void)
         if (!views[i]) continue;
         int saved_dirty = dirty;
         vt = views[i];
+        login_tick();
         if (vt->raw_pending && uptime_ms - vt->when >= TAP_MS) finish_raw();
         char background[MSG];
         tty_drain(vt->tty, background, 0);

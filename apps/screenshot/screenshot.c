@@ -1,7 +1,8 @@
-#define CLI_VERSION "1.0.0"
+#define CLI_VERSION "1.1.0"
 #include "cli.h"
 #include "pios/bin.h"
 #include "pios/display.h"
+#include "pios/light.h"
 
 PIOS_PACKAGE_VERSION(CLI_VERSION);
 
@@ -189,6 +190,9 @@ static int capture(void)
     fd = sys_open(path, O_RDONLY);
     if (fd < 0) return report(fd);
     sys_close(fd);
+    /* A successful saved image gets a short shutter-like backlight pulse.
+     * Older kernels may not implement this optional feedback operation. */
+    (void)svc3(SYS_LIGHT, LIGHT_DISPLAY_PULSE, 25, 120);
     put("Saved "); put(path); put("\n");
     return 0;
 }

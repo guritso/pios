@@ -422,10 +422,12 @@ class Disks(unittest.TestCase):
             def readword(addr):
                 return int.from_bytes(cpu.mem_read(addr, 4), "little")
             coarse = readword(0x143fc000 + 16)
-            if (coarse & 3) != 1 or not 0x00400000 <= pc < 0x00500000:
+            if (coarse & 3) != 1 or not 0x00400000 <= pc < 0x00800000:
                 return
             def pte(va):
-                return readword((coarse & ~1023) + ((va >> 12) & 255) * 4)
+                section = readword(0x143fc000 + (va >> 20)*4)
+                if section & 3 != 1: return 0
+                return readword((section & ~1023) + ((va >> 12) & 255) * 4)
             va = pc
             if kind == 2:
                 pa = pte(pc) & ~4095
@@ -441,7 +443,7 @@ class Disks(unittest.TestCase):
                     va = words[13] + ((insn & 255) << 2)
                 else:
                     return
-            if not 0x00400000 <= va < 0x00500000 or pte(va):
+            if not 0x00400000 <= va < 0x00800000 or pte(va):
                 return
             cpu.mem_write(frame + 72, struct.pack("<II", fsr | 7, va))
             faults.append(kind)

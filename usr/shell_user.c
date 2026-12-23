@@ -9,6 +9,8 @@ static char line[SHELL_LINE_CAP], words[PROC_ARG_BYTES];
 static unsigned exported;
 static char *child_env[PROC_ENVC + 1];
 static char resolved[PROC_PATH];
+static int script_argc;
+static char **script_argv;
 
 static int identifier(char c, int first)
 {
@@ -103,6 +105,19 @@ static int split(char *s, char **argv)
                 append_uint(number, &count, sizeof number, (unsigned)previous_status & 255u);
                 if ((unsigned)(end - out) < count) return -E2BIG_;
                 for (unsigned i = 0; i < count; ++i) *out++ = number[i];
+            } else if (quote != 39 && c == '$' && ((*s >= '0' && *s <= '9') || *s == '#')) {
+                char digit = *s++;
+                const char *v = "";
+                char number[12] = "";
+                if (digit == '#') {
+                    unsigned n = 0;
+                    append_uint(number, &n, sizeof number, script_argc ? script_argc - 1 : 0);
+                    v = number;
+                } else if (digit - '0' < script_argc) v = script_argv[digit - '0'];
+                while (*v) {
+                    if (out == end) return -E2BIG_;
+                    *out++ = *v++;
+                }
             } else if (quote != 39 && c == '$' && (identifier(*s, 1) || *s == '{')) {
                 int braces = *s == '{';
                 s += braces;
@@ -152,6 +167,80 @@ static int set_path(const char *path)
     return 0;
 }
 
+/* The loader only accepts ELF. An ordinary text file may be interpreted
+ * by the shell after a failed executable-format check. Verify the entire
+ * file before dispatching commands; binary data is never a script. */
+static int script_validate(int fd, int check_interpreter)
+{
+    if (svc3(SYS_FDTYPE, fd, 0, 0) != FD_FAT) return -EINVAL_;
+    char first[128], buf[128];
+    unsigned used = 0;
+    unsigned utf8 = 0, low = 0x80, high = 0xbf;
+    int first_line = 1, overflow = 0;
+    for (;;) {
+        int n = sys_read(fd, buf, sizeof buf);
+        if (n < 0) return n;
+        if (!n) break;
+        for (int i = 0; i < n; ++i) {
+            unsigned c = (unsigned char)buf[i];
+            if ((c < 32 && c != '\t' && c != '\n' && c != '\r') || c == 127)
+                return -EINVAL_;
+            /* UTF-8 text is valid too; reject isolated continuations,
+             * overlong encodings, surrogates and out-of-range scalars. */
+            if (utf8) {
+                if (c < low || c > high) return -EINVAL_;
+                --utf8; low = 0x80; high = 0xbf;
+            } else if (c >= 0x80) {
+                if (c >= 0xc2 && c <= 0xdf) utf8 = 1;
+                else if (c >= 0xe0 && c <= 0xef) {
+                    utf8 = 2;
+                    if (c == 0xe0) low = 0xa0;
+                    if (c == 0xed) high = 0x9f;
+                } else if (c >= 0xf0 && c <= 0xf4) {
+                    utf8 = 3;
+                    if (c == 0xf0) low = 0x90;
+                    if (c == 0xf4) high = 0x8f;
+                } else return -EINVAL_;
+            }
+            if (first_line) {
+                if (c == '\n') first_line = 0;
+                else if (used < sizeof first - 1) first[used++] = (char)c;
+                else overflow = 1;
+            }
+        }
+    }
+    if (utf8) return -EINVAL_;
+    if (check_interpreter && used >= 2 && first[0] == '#' && first[1] == '!') {
+        if (overflow) return -EINVAL_;
+        first[used] = 0;
+        char *p = first + 2;
+        while (*p == ' ' || *p == '\t') ++p;
+        while (used && (first[used-1] == ' ' || first[used-1] == '\t' || first[used-1] == '\r'))
+            first[--used] = 0;
+        if (!str_eq(p, "/bin/sh")) return -EINVAL_;
+    }
+    return sys_lseek(fd, 0, SEEK_SET_);
+}
+
+static int exec_file(const char *name, int argc, char **argv)
+{
+    int rc = spawnve(name, (unsigned)argc, argv, child_env);
+    if (rc != -EINVAL_) return rc;
+    int fd = sys_open(name, O_RDONLY | FD_CLOEXEC);
+    if (fd < 0) return rc;
+    int format = script_validate(fd, 1);
+    sys_close(fd);
+    if (format < 0) return format;
+    if (argc > PROC_ARGC - 2) return -E2BIG_;
+    char *args[PROC_ARGC + 1];
+    args[0] = "sh";
+    args[1] = "--";
+    args[2] = (char *)name;
+    for (int i = 1; i < argc; ++i) args[i+2] = argv[i];
+    args[argc+2] = 0;
+    return spawnve("/bin/sh", (unsigned)argc+2, args, child_env);
+}
+
 static int exec_name(int argc, char **argv, int legacy)
 {
     unsigned count = 0;
@@ -160,10 +249,10 @@ static int exec_name(int argc, char **argv, int legacy)
     child_env[count] = 0;
     const char *name = argv[0];
     if (!*name) return -EINVAL_;
-    if (has_slash(name)) return spawnve(name, (unsigned)argc, argv, child_env);
+    if (has_slash(name)) return exec_file(name, argc, argv);
     if (legacy) {
         /* Historically "run foo" tried CWD first, then /bin. */
-        int rc = spawnve(name, (unsigned)argc, argv, child_env);
+        int rc = exec_file(name, argc, argv);
         if (rc != -ENOENT_) return rc;
     }
     const char *dir = legacy ? "/bin" : getenv("PATH");
@@ -177,7 +266,7 @@ static int exec_name(int argc, char **argv, int legacy)
             unsigned end = n;
             if (resolved[end - 1] != '/') resolved[end++] = '/';
             copy_str(resolved + end, name);
-            int rc = spawnve(resolved, (unsigned)argc, argv, child_env);
+            int rc = exec_file(resolved, argc, argv);
             if (rc != -ENOENT_ && rc != -ENOTDIR_) return rc;
         }
         dir += n;
@@ -602,7 +691,7 @@ static int source_line(char *text)
     return 1;
 }
 
-static void source_path(const char *name, int search, int optional)
+static void source_path_mode(const char *name, int search, int optional, int script)
 {
     /* Nested scripts retain parser call frames on the small process stack.
      * Allocate shared scratch space only when sourcing an actual file and
@@ -618,6 +707,10 @@ static void source_path(const char *name, int search, int optional)
         sys_close(fd);
         shell_error(-EINVAL_);
         return;
+    }
+    if (script) {
+        int rc = script_validate(fd, 0);
+        if (rc < 0) { sys_close(fd); shell_error(rc); return; }
     }
     if (!source_buffers) {
         int page = svc3(SYS_ALLOC_PAGE, 0, 0, 0);
@@ -657,6 +750,11 @@ done:
     --source_depth;
     background = old_bg;
     stage_pid = old_stage;
+}
+
+static void source_path(const char *name, int search, int optional)
+{
+    source_path_mode(name, search, optional, 0);
 }
 
 static void source_builtin(int argc, char **argv)
@@ -726,6 +824,91 @@ static void shell_startup(int login)
     command_status = 0;
 }
 
+/* Optional local seat target, not a shell script. Read and validate the
+ * complete file before spawning exactly one foreground executable. The
+ * regular login shell remains its parent and supports normal job control. */
+static void local_session_start(void)
+{
+    int fd = sys_open("/etc/pios/session.conf", O_RDONLY | FD_CLOEXEC);
+    int rc = fd;
+    if (fd < 0) {
+        if (fd == -ENOENT_ || fd == -ENOTDIR_ || fd == -ENODEV_ || fd == -ENOTFAT_)
+            return; /* Default: a text console. */
+        goto error;
+    }
+    rc = -EINVAL_;
+    unsigned used = 0;
+    if (svc3(SYS_FDTYPE, fd, 0, 0) != FD_FAT) goto close_error;
+    for (;;) {
+        if (used == sizeof line - 1) {
+            char extra;
+            rc = sys_read(fd, &extra, 1);
+            if (rc > 0) rc = -E2BIG_;
+            break;
+        }
+        rc = sys_read(fd, line + used, sizeof line - 1 - used);
+        if (rc <= 0) break;
+        used += (unsigned)rc;
+    }
+    sys_close(fd);
+    if (rc < 0) goto error;
+    rc = -EINVAL_;
+    for (unsigned i = 0; i < used; ++i) {
+        unsigned c = (unsigned char)line[i];
+        if ((c < 32 && c != '\n' && c != '\r' && c != '\t') || c > 126)
+            goto error;
+    }
+    line[used] = 0;
+    char *command = 0, *p = line;
+    while (*p) {
+        char *end = p;
+        while (*end && *end != '\n') ++end;
+        int last = !*end;
+        *end = 0;
+        if (end > p && end[-1] == '\r') end[-1] = 0;
+        while (*p == ' ' || *p == '\t') ++p;
+        if (*p && *p != '#') {
+            if (command) goto error; /* Never execute multiple commands. */
+            command = p;
+        }
+        if (last) break;
+        p = end + 1;
+    }
+    if (!command) return;
+    char *argv[PROC_ARGC + 1];
+    unsigned argc = 0;
+    p = command;
+    while (*p) {
+        while (*p == ' ' || *p == '\t') ++p;
+        if (!*p || *p == '#') break;
+        if (argc == PROC_ARGC) { rc = -E2BIG_; goto error; }
+        argv[argc++] = p;
+        while (*p && *p != ' ' && *p != '\t') {
+            /* Only literal words, no expansion or shell syntax. */
+            char c = *p++;
+            if (c == '\r' || c == '|' || c == '&' || c == '>' || c == '<' ||
+                c == ';' || c == '$' || c == '`' || c == '\\' || c == '"' || c == 39)
+                goto error;
+        }
+        if (*p) *p++ = 0;
+    }
+    if (!argc || argv[0][0] != '/') goto error;
+    argv[argc] = 0;
+    rc = sys_ioctl(0, TIOCWAITSTORAGE, 0);
+    if (rc < 0) goto error;
+    rc = exec_name((int)argc, argv, 0);
+    if (rc < 0) goto error;
+    wait_child(rc, 0, 0);
+    if (command_status && command_status != 128 + SIGTSTP) {
+        put("session: exit "); put_uint((unsigned)command_status); put("\n");
+    }
+    return;
+close_error:
+    sys_close(fd);
+error:
+    err_text("session.conf: "); shell_error(rc); err_text("\n");
+}
+
 #include "line_edit.h"
 
 /* Display MOTD only for an interactive login (argv[0] == "-sh").
@@ -759,13 +942,27 @@ __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
 {
     env_init(envp);
     exported = (1u << process_env.count) - 1;
+    script_argc = argc ? 1 : 0;
+    script_argv = argv;
     if (argc == 3 && str_eq(argv[1], "-c")) {
         one_shot = 1;
         run_line(argv[2]);
         sys_exit(command_status & 255);
     }
-    if (argc == 2 && cli_info("sh", argv[1], "sh [-c COMMAND]\nRead commands from stdin.\nType help for commands.", 1))
+    if (argc == 2 && cli_info("sh", argv[1], "sh [-c COMMAND] [SCRIPT [ARG ...]]\nRead commands from stdin or a script.\nType help for commands.", 1))
         sys_exit(0);
+    if (argc > 1) {
+        int first = str_eq(argv[1], "--") ? 2 : 1;
+        if (first == argc || (first == 1 && argv[1][0] == '-')) {
+            shell_error(-EINVAL_);
+            sys_exit(2);
+        }
+        one_shot = 1;
+        script_argc = argc - first;
+        script_argv = argv + first;
+        source_path_mode(script_argv[0], 0, 0, 1);
+        sys_exit(command_status & 255);
+    }
     int login = argc == 1 && str_eq(argv[0], "-sh");
     int startup_done = 0;
     for (;;) {
@@ -775,7 +972,15 @@ __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
         if (!startup_done && (interactive || local)) {
             if (login && interactive) login_motd();
             shell_startup(login);
+            if(local && login) {
+                const char *binding=getenv("PIOS_FN0");
+                struct local_bind b={'0',binding ? binding : "/bin/screenshot"};
+                int rc=sys_ioctl(0,TIOCSLOCALBIND,&b);
+                if(rc<0 && rc!=-ENOTTY_) shell_error(rc);
+            }
             startup_done = 1;
+            if (local && login && sys_tty() == TTY_LOCAL)
+                local_session_start();
         }
         if (interactive) {
             int n = edit_command();

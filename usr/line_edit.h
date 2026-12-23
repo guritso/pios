@@ -1,4 +1,5 @@
 /* The ARM shell owns its line editor. Children inherit the saved tty mode. */
+#include "pios/keymap.h"
 enum { HIST = 16, HIST_BYTES = HIST * LINE_CAP };
 static char history[HIST_BYTES];
 static uint16_t history_len[HIST];
@@ -98,11 +99,19 @@ static void get_prompt(struct local_prompt *prompt)
     prompt->error_marker = command_status != 0 && style && str_eq(style, "1");
 }
 
+static void write_prompt(void)
+{
+    struct local_prompt prompt;
+    get_prompt(&prompt);
+    put(prompt.directory);
+    put(prompt.error_marker ? " \033[31m$\033[0m " : " $ ");
+}
+
 static int edit_command(void)
 {
     struct termios saved;
     char draft[SHELL_LINE_CAP];
-    unsigned used = 0, pos = 0, depth = 0, esc = 0;
+    unsigned used = 0, pos = 0, depth = 0, esc = 0, esc_arg=0, esc_mod=0, esc_second=0;
     int overflow = 0;
     if (tcgetattr(0, &saved)) return -1;
     struct termios edit = saved;
@@ -112,10 +121,7 @@ static int edit_command(void)
         edit.c_cc[VMIN] = 1;
         if (tcsetattr(0, TCSETS, &edit)) return -1;
     }
-    struct local_prompt prompt;
-    get_prompt(&prompt);
-    put(prompt.directory);
-    put(prompt.error_marker ? " \033[31m$\033[0m " : " $ ");
+    write_prompt();
     line[0] = 0;
     int rc;
     for (;;) {
@@ -144,18 +150,31 @@ static int edit_command(void)
         }
         unsigned old = pos;
         if (esc) {
-            if (esc == 1 && c == '[') { esc = 2; continue; }
-            if (esc == 2 && c == '3') { esc = 3; continue; }
-            c = esc == 3 ? 4 : c == 'A' ? 16 : c == 'B' ? 14 :
-                c == 'C' ? 6 : c == 'D' ? 2 : c == 'H' ? 1 : c == 'F' ? 5 : 0;
+            if(esc==1&&(c=='['||c=='O')){
+                esc=2;esc_arg=esc_mod=esc_second=0;continue;
+            }
+            if(esc==2&&c>='0'&&c<='9'){
+                unsigned *value=esc_second?&esc_mod:&esc_arg;
+                if(*value<100)*value=*value*10+(unsigned)(c-'0');
+                continue;
+            }
+            if(esc==2&&c==';'&&!esc_second){esc_second=1;continue;}
+            if(esc==2){
+                if(c=='C'&&esc_mod==5)c=29;
+                else if(c=='D'&&esc_mod==5)c=28;
+                else if(c=='~'&&esc_arg==3)c=4;
+                else c=c=='A'?16:c=='B'?14:c=='C'?6:c=='D'?2:c=='H'?1:c=='F'?5:0;
+            }else c=0;
             esc = 0;
         }
         if (c == 27) { esc = 1; continue; }
-        if (c == 1 || c == 5 || c == 2 || c == 6) {
+        if (c == 1 || c == 5 || c == 2 || c == 6 || c == 28 || c == 29) {
             if (c == 1) pos = 0;
             if (c == 5) pos = used;
             if (c == 2 && pos) pos--;
             if (c == 6 && pos < used) pos++;
+            if (c == 28) pos = terminal_word_left(line,pos);
+            if (c == 29) pos = terminal_word_right(line,pos,used);
             move_cursor(old > pos ? old-pos : pos-old, old > pos ? 'D' : 'C');
             continue;
         }
@@ -167,15 +186,39 @@ static int edit_command(void)
             else continue;
             copy_str(line, depth ? history_at(depth) : draft);
             used = pos = text_len(line);
-        } else if (c == 9 && pos == used) {
-            complete_word(&used);
-            pos = used;
+        } else if (c == 9) {
+            if(pos==used){
+                complete_word(&used);
+                pos=used;
+            }else if(line[pos]==' '){
+                char tail[SHELL_LINE_CAP];
+                unsigned suffix=used-pos;
+                copy_str(tail,line+pos);
+                unsigned prefix=pos;
+                line[prefix]=0;
+                complete_word(&prefix);
+                if(prefix>pos&&line[prefix-1]==' ')--prefix;
+                if(prefix+suffix>=SHELL_LINE_CAP)prefix=pos;
+                copy_str(line+prefix,tail);
+                pos=prefix;used=prefix+suffix;
+            }else continue;
         } else if (c == 4 || c == 8 || c == 127) {
             if (c == 4 && !used) { rc = 0; break; }
             if (c != 4) { if (!pos) continue; pos--; }
             if (pos == used) continue;
             for (unsigned i = pos; i < used; ++i) line[i] = line[i+1];
             used--;
+        } else if (c == 23) {
+            unsigned from=terminal_word_left(line,pos);
+            if(from==pos)continue;
+            for(unsigned i=pos;i<=used;i++)line[from+i-pos]=line[i];
+            used-=pos-from;pos=from;
+        } else if (c == 12) {
+            put("\033[H\033[2J\033[3J");
+            write_prompt();
+            put(line);
+            move_cursor(used-pos,'D');
+            continue;
         } else if (c == 21) {
             for (unsigned i = pos; i <= used; i++) line[i-pos] = line[i];
             used -= pos;

@@ -3,6 +3,7 @@
 #include "env.h"
 #include "pios/service.h"
 #include "pios/display.h"
+#include "pios/light.h"
 #include "pios/tty.h"
 #include "pios/clock.h"
 
@@ -103,6 +104,27 @@ static int read_all(const char *path, char *buf, unsigned cap)
     return rc < 0 ? rc : (int)total;
 }
 
+static void cmd_keylight(int argc, char **argv)
+{
+    if (argc == 2 || (argc == 3 && str_eq(argv[2], "status"))) {
+        int rc = svc3(SYS_LIGHT, LIGHT_KEYPAD_READ, 0, 0);
+        if (rc < 0) { fail(rc); return; }
+        if (!rc) put("keylight off\n");
+        else { put("keylight on, level "); put_uint((unsigned)rc); put("\n"); }
+        return;
+    }
+    unsigned level;
+    if (argc != 3) { fail(-EINVAL_); return; }
+    if (str_eq(argv[2], "off")) level = 0;
+    else if (str_eq(argv[2], "on")) level = KEYLIGHT_STOCK_LEVEL;
+    else if (!*argv[2] || !parse_u32(argv[2], &level) || level > KEYLIGHT_STOCK_LEVEL) {
+        fail(-EINVAL_);
+        return;
+    }
+    int rc = svc3(SYS_LIGHT, LIGHT_KEYPAD_WRITE, level, 0);
+    if (rc < 0) fail(rc); else mutation_ok();
+}
+
 static void cmd_light(const char *arg)
 {
     unsigned n = 0;
@@ -170,10 +192,9 @@ static void cmd_ls(int argc, char **argv)
         put("/tmp /sd /internal /stock /proc /bin /etc /dev /root");
         return;
     }
-    if (!stream && str_eq(abuf, "/proc")) {
-        put("version uptime meminfo tasks net kmsg console-actions battery");
-        return;
-    }
+    /* Preserve compact console formatting, but enumerate the actual
+       procfs so drivers can publish diagnostics without editing ls. */
+    char separator = str_eq(abuf, "/proc") ? ' ' : '\n';
     unsigned offset = 0;
     if (!parse_u32(offset_arg, &offset)) {
         sys_fslog(FSLOG_LS, -EINVAL_);
@@ -224,7 +245,7 @@ static void cmd_ls(int argc, char **argv)
             append_char(cbuf, &used, OUT_CAP, pbuf[i]);
         if (kind == 2)
             append_char(cbuf, &used, OUT_CAP, '/');
-        append_char(cbuf, &used, OUT_CAP, '\n');
+        append_char(cbuf, &used, OUT_CAP, separator);
         ++seen;
     }
     int closed = sys_close(fd);
@@ -239,7 +260,7 @@ static void cmd_ls(int argc, char **argv)
             put("..\n");
         return;
     }
-    if (used && cbuf[used - 1] == '\n') {
+    if (used && cbuf[used - 1] == separator) {
         --used;
         cbuf[used] = 0;
     }
@@ -604,6 +625,7 @@ static void cmd_network(enum applet app, int argc, char **argv)
 }
 
 #ifdef PIOS_PAN
+#include "service_user.h"
 static void service_call(const char *name, unsigned op)
 {
     int rc = (int)svc4(SYS_SERVICE, op, (uint32_t)(uintptr_t)name,
@@ -618,6 +640,11 @@ static void service_call(const char *name, unsigned op)
 
 static void cmd_service(int argc, char **argv)
 {
+    if(argc==2&&str_eq(argv[1],"--reload")) {
+        int rc=svc3(SYS_SERVICE,SERVICE_USER_RELOAD,0,0);
+        if(rc<0)fail(rc);
+        return;
+    }
     if (argc == 2 && str_eq(argv[1], "--status-all")) {
         int newline = stream_output();
         for (unsigned cursor = 0; ; cursor++) {
@@ -634,13 +661,27 @@ static void cmd_service(int argc, char **argv)
     }
     if (argc != 3) { fail(-EINVAL_); return; }
     const char *action = argv[2];
+    if(str_eq(action,"enable")||str_eq(action,"disable")){
+        int rc=unit_enable(argv[1],str_eq(action,"enable"));
+        if(rc)fail(rc);
+        else svc3(SYS_SERVICE,SERVICE_USER_RELOAD,0,0);
+        return;
+    }
     unsigned op;
     if (str_eq(action, "status")) op = SERVICE_STATUS;
     else if (str_eq(action, "start")) op = SERVICE_START;
     else if (str_eq(action, "stop")) op = SERVICE_STOP;
     else if (str_eq(action, "restart")) op = SERVICE_RESTART;
     else { fail(-EINVAL_); return; }
-    service_call(argv[1], op);
+    int rc=(int)svc4(SYS_SERVICE,op,(uintptr_t)argv[1],(uintptr_t)cbuf,sizeof cbuf);
+    if(rc==-ENOENT_&&!unit_exists(argv[1],UNIT_EXT)){
+        if(op==SERVICE_STATUS){put(argv[1]);put(" inactive");return;}
+        struct service_unit_request req={.action=op};
+        copy_str(req.name,argv[1]);
+        rc=svc4(SYS_SERVICE,SERVICE_USER_QUEUE,(uintptr_t)&req,(uintptr_t)cbuf,sizeof cbuf);
+    }
+    if(rc==-EPERM_){put("EPERM: use tty1");success=0;return;}
+    display(rc);
 }
 
 #endif
@@ -909,6 +950,7 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
     case APP_file: cmd_file(argc, argv); break;
 #ifdef PIOS_PAN
     case APP_service: cmd_service(argc, argv); break;
+    case APP_serviced: serviced_main(); break;
     case APP_sshd:
         if (argc == 1) service_call("sshd", SERVICE_START);
         else fail(-EINVAL_);
@@ -1007,7 +1049,15 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
         } else cmd_network(app, argc, argv);
         break;
     case APP_jobs: display(sys_job(cbuf, sizeof cbuf)); break;
-    case APP_light: if (argc == 2) cmd_light(arg); else fail(-EINVAL_); break;
+    case APP_light:
+        if (str_eq(arg, "keys")) cmd_keylight(argc, argv);
+        else if (argc == 1 || (argc == 2 && str_eq(arg, "status"))) {
+            int rc=svc3(SYS_LIGHT,LIGHT_DISPLAY_READ,0,0);
+            if(rc<0)fail(rc);else{put_uint((unsigned)rc);put("%\n");}
+        }
+        else if (argc == 2) cmd_light(arg);
+        else fail(-EINVAL_);
+        break;
     case APP_ls: cmd_ls(argc, argv); break;
     case APP_mkdir: cmd_simple(FSLOG_MKDIR, 1, argc, arg); break;
     case APP_mount: cmd_mount(argc, arg, argc > 2 ? argv[2] : ""); break;

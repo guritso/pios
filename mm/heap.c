@@ -13,7 +13,7 @@ uintptr_t heap_base;
 #ifdef __arm__
 /* FPDoom malloc: positive chunk lengths are free, negative are occupied.
  * Do not trust heap links as addresses. Traverse by checked length only. */
-static int heap_free_bytes(unsigned *free_bytes)
+static int heap_scan(unsigned *free_bytes, unsigned *largest)
 {
     const uintptr_t header = 2 * sizeof(uintptr_t);
     if (!heap_base || heap_bytes < 4 * header || heap_bytes > 4 * 1024 * 1024 ||
@@ -21,8 +21,8 @@ static int heap_free_bytes(unsigned *free_bytes)
         return 0;
     uintptr_t end = heap_base + heap_bytes - header;
     uintptr_t prev = 0, cur = heap_base;
-    unsigned available = 0;
-    for (unsigned count = 0; count < 1024; count++) {
+    unsigned available = 0, biggest = 0;
+    for (unsigned count = 0; count < heap_bytes / header; count++) {
         uintptr_t words[2];
         memcpy(words, (void *)cur, header);
         if (words[0] != prev)
@@ -31,6 +31,7 @@ static int heap_free_bytes(unsigned *free_bytes)
             if (words[1] != 0 - sizeof(void *))
                 return 0;
             *free_bytes = available;
+            if (largest) *largest = biggest;
             return 1;
         }
         if (cur == heap_base && words[1] != 0 - header)
@@ -39,8 +40,10 @@ static int heap_free_bytes(unsigned *free_bytes)
         uintptr_t len = used ? 0 - words[1] : words[1];
         if (len < header || len % sizeof(uintptr_t) || len > end - cur)
             return 0;
-        if (!used)
+        if (!used) {
             available += len - header;
+            if (len - header > biggest) biggest = len - header;
+        }
         prev = cur;
         cur += len;
     }
@@ -48,11 +51,28 @@ static int heap_free_bytes(unsigned *free_bytes)
 }
 #endif
 
+/* The SDK malloc may terminate on out-of-memory. A checked largest-chunk
+ * query lets callers of transactional allocation fail before invoking it. */
+int heap_can_alloc(unsigned bytes)
+{
+#ifdef __arm__
+    unsigned available, largest;
+    if (!heap_scan(&available, &largest)) return 0;
+    unsigned align = sizeof(uintptr_t);
+    if (bytes < 2u * align) bytes = 2u * align;
+    if (bytes > UINT32_MAX - align + 1u) return 0;
+    return largest >= ((bytes + align - 1u) & ~(align - 1u));
+#else
+    (void)bytes;
+    return 1;
+#endif
+}
+
 int ram_usage_bytes(unsigned *used, unsigned *total)
 {
 #ifdef __arm__
     unsigned available;
-    if (!heap_free_bytes(&available))
+    if (!heap_scan(&available, NULL))
         return 0;
     unsigned pages = page_total_count(), free = page_free_count();
     if (free > pages)
@@ -75,7 +95,7 @@ void meminfo(char *out)
     sprintf(out, "Linux process heap\nused %zu B\nfree %zu B", m.uordblks, m.fordblks);
 #else
     unsigned available;
-    if (!heap_free_bytes(&available)) {
+    if (!heap_scan(&available, NULL)) {
         strcpy(out, "heap unavailable");
         return;
     }

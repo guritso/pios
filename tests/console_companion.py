@@ -1,34 +1,22 @@
 """Host companion: protocol and CLI tests. No live handset or desktop actions."""
-import base64
 import json
 import os
 from pathlib import Path
 import signal
-import struct
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 from unittest.mock import patch
-import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import console_companion as companion
 
 
-def png():
-    def chunk(kind, data):
-        return (struct.pack(">I", len(data)) + kind + data +
-                struct.pack(">I", zlib.crc32(kind + data)))
-    return (b"\x89PNG\r\n\x1a\n" +
-            chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)) +
-            chunk(b"IDAT", zlib.compress(b"\x00\x42\x80\xde")) + chunk(b"IEND", b""))
-
-
 FAKE_SSH = r'''
-import base64, json, os, sys, zlib
+import json, os, sys
 from pathlib import Path
 sandbox = Path(os.environ["TEST_SANDBOX"])
 with (sandbox / "sessions").open("a") as f:
@@ -43,6 +31,7 @@ while byte := sys.stdin.buffer.read(1):
         continue
     line = bytes(command)
     command.clear()
+    with (sandbox / "commands").open("a") as f: print(line.decode(), file=f)
     if line == b"exit": break
     emit(line + b"\r\n")
     if line == b"cat /proc/console-actions":
@@ -53,14 +42,6 @@ while byte := sys.stdin.buffer.read(1):
             data = b"v1 3\n1 previous\n2 play-pause\n3 shot"
         emit(data.replace(b"\n", b"\r\n") + b"\r\n\r\n~ $ ")
         (sandbox / "polls").write_text(str(count))
-    elif line == b"screenshot":
-        emit(b"Saved /sd/pictures/screenshot/shot-000000af-000.png\r\n\r\n~ $ ")
-    elif line == b"screenshot --base64 /sd/pictures/screenshot/shot-000000af-000.png":
-        data = (sandbox / "image").read_bytes()
-        emit(f"PIOS-PNG BEGIN {len(data)}\r\n".encode())
-        for i in range(0, len(data), 48):
-            emit(base64.b64encode(data[i:i+48]) + b"\r\n")
-        emit(f"PIOS-PNG END {zlib.crc32(data):08x}\r\n\r\n~ $ ".encode())
     else:
         emit(b"EINVAL\r\n\r\n~ $ ")
 '''
@@ -69,9 +50,9 @@ while byte := sys.stdin.buffer.read(1):
 class JournalTest(unittest.TestCase):
     def test_prompt_with_status_color(self):
         for tail in (b"~ $ ", b"/etc # ", b"~ \x1b[31m$\x1b[0m "):
-            self.assertTrue(companion.screenshot_fetch.is_shell_prompt(tail))
+            self.assertTrue(companion.is_shell_prompt(tail))
         for tail in (b"~ $", b"~ \x1b[31m$", b"> ", b"~ $ another line"):
-            self.assertFalse(companion.screenshot_fetch.is_shell_prompt(tail))
+            self.assertFalse(companion.is_shell_prompt(tail))
 
     def test_parse_and_baseline(self):
         body = (b"cat /proc/console-actions\r\nv1 3\r\n1 shot\r\n"
@@ -85,7 +66,7 @@ class JournalTest(unittest.TestCase):
 
     def test_wrap_gaps_and_invalid_inputs(self):
         head, verbs = companion.snapshot(b"v1 1\n4294967295 shot\n0 next\n1 previous\n~ $ ")
-        self.assertEqual(companion.advance(0xfffffffe, head, verbs), ["shot", "next", "previous"])
+        self.assertEqual(companion.advance(0xfffffffe, head, verbs), ["next", "previous"])
         self.assertEqual(companion.advance(0xfffffff0, head, verbs), [])
         for body in (b"v1 3\n0 shot\n~ $ ", b"v1 4294967296\n~ $ ",
                      b"v1 1\n1 unsafe;cmd\n~ $ ", b"EIO\n~ $ ",
@@ -113,7 +94,7 @@ class JournalTest(unittest.TestCase):
 
 
 class CompanionCliTest(unittest.TestCase):
-    def test_cli_observes_new_actions_and_fetches_only_once(self):
+    def test_cli_only_observes_media_even_when_old_device_requests_capture(self):
         with tempfile.TemporaryDirectory() as td:
             tmp = Path(td)
             media = ('import json, os, sys\nfrom pathlib import Path\n'
@@ -123,8 +104,6 @@ class CompanionCliTest(unittest.TestCase):
                 path = tmp / name
                 path.write_text(f"#!{sys.executable}\n" + code)
                 path.chmod(0o700)
-            expected = png()
-            (tmp / "image").write_bytes(expected)
             args = [sys.executable, "-B", str(ROOT / "tools/console_companion.py"),
                     "--interval", "0.1", "-i", "test-key", "-F", "test-config",
                     "-p", "2222", "-o", str(tmp / "out"), "root@simulated"]
@@ -138,7 +117,7 @@ class CompanionCliTest(unittest.TestCase):
                             break
                         time.sleep(0.05)
                     else:
-                        self.fail("host helper did not complete the capture and resume polling")
+                        self.fail("host helper did not continue polling")
                 finally:
                     if proc.poll() is None:
                         proc.send_signal(signal.SIGINT)
@@ -149,16 +128,14 @@ class CompanionCliTest(unittest.TestCase):
                         proc.communicate()
                         raise
             self.assertEqual(proc.returncode, 0, stderr)
-            self.assertIn("Saved ", stdout)
-            dest = tmp / "out" / "shot-000000af-000.png"
-            self.assertEqual(dest.read_bytes(), expected)
-            with self.assertRaises(FileExistsError):
-                companion.screenshot_fetch.save_exclusive(dest, b"different")
-            self.assertEqual(dest.read_bytes(), expected)
+            self.assertNotIn("Saved ", stdout)
+            self.assertFalse((tmp / "out").exists())
+            self.assertLessEqual(set((tmp / "commands").read_text().splitlines()),
+                                 {"cat /proc/console-actions", "exit"})
             self.assertEqual([json.loads(x) for x in (tmp / "media").read_text().splitlines()],
                              [["play-pause"]])
             sessions = [json.loads(x) for x in (tmp / "sessions").read_text().splitlines()]
-            self.assertEqual(len(sessions), 2)
+            self.assertEqual(len(sessions), 1)
             for args in sessions:
                 self.assertEqual(args[-2:], ["--", "root@simulated"])
                 for setting in ("StrictHostKeyChecking=yes", "BatchMode=yes",

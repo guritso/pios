@@ -208,6 +208,106 @@ int sd_read_fstab(char *buf, unsigned capacity)
     return err ? err : fs_errno(fr);
 }
 
+/* A device-wide idle policy is stored separately from application settings.
+ * Use the guarded FAT path, stage+read back the replacement before renaming,
+ * and retain the prior file until the new one has become the active policy. */
+static const char display_policy_path[] = "1:/etc/pios/display.conf";
+static const char display_policy_new[] = "1:/etc/pios/display.new";
+static const char display_policy_bak[] = "1:/etc/pios/display.bak";
+
+static int display_policy_read_file(const char *path, char *buf, unsigned cap)
+{
+    FIL file;
+    FRESULT fr = f_open(&file, path, FA_READ);
+    if (fr) return fs_errno(fr);
+    unsigned len = f_size(&file);
+    UINT count = 0;
+    int rc = !len || len > cap ? -EINVAL_ : 0;
+    if (!rc && ((fr = f_read(&file, buf, len, &count)) || count != len))
+        rc = fr ? fs_errno(fr) : -EIO_;
+    if (!rc && memchr(buf, 0, count)) rc = -EINVAL_;
+    fr = f_close(&file);
+    if (!rc && fr) rc = fs_errno(fr);
+    return rc ? rc : (int)count;
+}
+
+int sd_read_display_policy(char *buf, unsigned capacity)
+{
+    int rc = sd_health("display");
+    if (rc) return rc;
+    policy_guard = "display";
+    rc = display_policy_read_file(display_policy_path, buf, capacity);
+    if (rc == -ENOENT_)
+        rc = display_policy_read_file(display_policy_bak, buf, capacity);
+    policy_guard = NULL;
+    return rc;
+}
+
+static int display_policy_dir(const char *path)
+{
+    FILINFO info;
+    FRESULT fr = f_stat(path, &info);
+    if (!fr) return info.fattrib & AM_DIR ? 0 : -ENOTDIR_;
+    if (fr != FR_NO_FILE && fr != FR_NO_PATH) return fs_errno(fr);
+    return fs_errno(f_mkdir(path));
+}
+
+static int display_policy_remove(const char *path)
+{
+    FRESULT fr = f_unlink(path);
+    return fr == FR_NO_FILE || fr == FR_NO_PATH ? 0 : fs_errno(fr);
+}
+
+int sd_write_display_policy(const char *buf, unsigned count)
+{
+    static FIL file;
+    static FILINFO info;
+    char check[64];
+    int moved_old = 0;
+    if (!count || count > sizeof check) return -EINVAL_;
+    if (copy_busy()) return -EBUSY_;
+    int rc = sd_health("display");
+    if (rc) return rc;
+    policy_guard = "display";
+    rc = display_policy_dir("1:/etc");
+    if (!rc) rc = display_policy_dir("1:/etc/pios");
+    if (rc) goto done;
+    FRESULT fr = f_stat(display_policy_path, &info);
+    int had_old = fr == FR_OK;
+    if (had_old && (info.fattrib & AM_DIR)) { rc = -EISDIR_; goto done; }
+    if (!had_old && fr != FR_NO_FILE && fr != FR_NO_PATH) { rc = fs_errno(fr); goto done; }
+    fr = f_open(&file, display_policy_new, FA_CREATE_ALWAYS | FA_WRITE);
+    if (fr) { rc = fs_errno(fr); goto done; }
+    UINT written = 0;
+    fr = f_write(&file, buf, count, &written);
+    rc = fr ? fs_errno(fr) : written == count ? 0 : -ENOSPC_;
+    fr = f_close(&file);
+    if (!rc && fr) rc = fs_errno(fr);
+    if (rc) goto done;
+    rc = display_policy_read_file(display_policy_new, check, sizeof check);
+    if (rc != (int)count || memcmp(check, buf, count)) { rc = rc < 0 ? rc : -EIO_; goto done; }
+    if (had_old) {
+        rc = display_policy_remove(display_policy_bak);
+        if (rc) goto done;
+        fr = f_rename(display_policy_path, display_policy_bak);
+        if (fr) { rc = fs_errno(fr); goto done; }
+        moved_old = 1;
+    }
+    fr = f_rename(display_policy_new, display_policy_path);
+    if (fr) {
+        rc = fs_errno(fr);
+        if (moved_old) (void)f_rename(display_policy_bak, display_policy_path);
+        goto done;
+    }
+    rc = 0;
+    if (display_policy_remove(display_policy_bak))
+        klog("display", "idle policy", "backup cleanup failed");
+done:
+    policy_guard = NULL;
+    return rc;
+}
+
+
 static void sd_error(const char *operation, unsigned lba)
 {
     char detail[60];
@@ -350,7 +450,7 @@ DSTATUS disk_initialize(BYTE d)
         else
             sd_error("mount", 0);
 #ifdef __arm__
-        if (console_boot_active()) {
+        if (console_boot_initializing()) {
             int state = capacity[SD] ? 1 : -1;
             if (state != boot_sd_state) {
                 boot_sd_state = state;
@@ -561,6 +661,7 @@ static int tmp_scan_end(int err)
         boot_tmp_pending = 0;
         console_boot_result(-1, err ? "Mount" : "Cancelled", "/tmp");
     }
+    proc_storage_wake();
 #endif
     return err;
 }
@@ -592,7 +693,6 @@ static int tmp_scan_step(void)
         fr = f_opendir(&tmp_session, path);
         if (fr) return tmp_scan_end(fs_errno(fr));
         strcpy(tmp_native, path);
-        tmp_scanning = 0;
         f_mount(NULL, "0:", 0);
         for (unsigned i = 0; i < RAM_BLOCKS; ++i) ram_release(i);
         f_mount(&volumes[RAM], "0:", 0);
@@ -604,6 +704,12 @@ static int tmp_scan_step(void)
         }
 #endif
         if (repo_enabled()) { repo_restore(); bin_restore(); }
+        /* The userspace dependency includes the restored /bin bindings,
+         * not merely completion of directory enumeration. */
+        tmp_scanning = 0;
+#ifdef __arm__
+        proc_storage_wake();
+#endif
         return 0;
     }
     return 1;
@@ -646,7 +752,7 @@ __attribute__((noinline,used)) int tmp_mount_sd(void)
     err = tmp_scan_step();
     if (err > 0) klog("/tmp", "SD scan", "pending");
 #ifdef __arm__
-    if (err > 0 && console_boot_active()) boot_tmp_pending = 1;
+    if (err > 0 && console_boot_initializing()) boot_tmp_pending = 1;
 #endif
     return err;
 

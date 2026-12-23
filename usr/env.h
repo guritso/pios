@@ -85,6 +85,11 @@ static inline int spawnve(const char *path, unsigned argc, char *const *argv, ch
 {
     return svc4(SYS_SPAWNVE, (uintptr_t)path, argc, (uintptr_t)argv, (uintptr_t)envp);
 }
+static inline int spawnve_flags(const char *path, unsigned argc, char *const *argv, char *const *envp, unsigned flags)
+{
+    struct spawn_attr a = {path, argc, argv, envp, flags};
+    return (int)svc3(SYS_SPAWNVE_ATTR, (uintptr_t)&a, 0, 0);
+}
 static inline int execve(const char *path, char *const *argv, char *const *envp)
 {
     unsigned argc = 0;

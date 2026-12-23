@@ -33,6 +33,25 @@ def run(folder):
     v = server.boot()
     now = 0
     frames = []
+    # A previous 8 KiB SSH worker stack overflowed into the local Fn
+    # binding during AES-GCM. Track both the binding and worker high-water
+    # during actual OpenSSH handshakes, not just an isolated crypto call.
+    from unicorn import UC_HOOK_CODE
+    from unicorn.arm_const import UC_ARM_REG_R0
+    aux=v.addr["local_aux"]
+    bottom=v.addr["ssh_work_stack"]
+    top=bottom+32768
+    low=[top]
+    def sample_stack(cpu,pc,size,user):
+        # IRQ trapframe stores the interrupted SYS-mode SP at offset 52.
+        tf=cpu.reg_read(UC_ARM_REG_R0)
+        sp=int.from_bytes(cpu.mem_read(tf+52,4),"little")
+        if bottom <= sp <= top: low[0]=min(low[0],sp)
+    trap=v.addr["trap_dispatch"]
+    v.cpu.hook_add(UC_HOOK_CODE,sample_stack,None,trap,trap)
+    def binding_ok():
+        return bytes(v.cpu.mem_read(aux,16)).startswith(b"/bin/screenshot")
+
     begin, end = (v.addr[name] for name in ("__ssh_slice_begin", "__ssh_slice_end"))
     for name in ("wc_ecc_shared_secret", "wc_ecc_sign_hash", "wc_PBKDF2"):
         assert begin <= v.addr[name] < end, name
@@ -84,6 +103,7 @@ def run(folder):
            "-i", str(identity))
     try:
         wait(lambda: read("online"), "DHCP")
+        wait(binding_ok,"local Fn binding registration")
         local("DISPLAY=:0 /sd/torus.elf")
         wait(lambda: read("fb_owner") and len(frames) >= 15, "real Torus display")
         owner = read("fb_owner")
@@ -108,6 +128,7 @@ def run(folder):
         assert len(during) >= 20, during
         assert max(b - a for a, b in zip(during, during[1:])) <= 60, during
         assert read("fb_owner") == owner
+        assert binding_ok(), "SSH corrupted the local Fn binding"
         print(f"Ed25519 OpenSSH exec succeeded with {len(during)} Torus LCD presentations", flush=True)
 
         dest = folder / "download.txt"
@@ -118,7 +139,11 @@ def run(folder):
         wait(lambda: not read("clients"), "channel/client cleanup")
         assert not v.call("fd_volume_busy", 1)
         assert read("fb_owner") == owner
+        assert binding_ok(), "SSH corrupted the local Fn binding"
         print("Password SFTP downloaded exact bytes; no retained SD handles", flush=True)
+        used=top-low[0]
+        assert 0<used<32768-32, used
+        print(f"SSH worker sampled stack peak: {used} of 32768 bytes; local binding intact",flush=True)
     finally:
         for child in children:
             if child.poll() is None:

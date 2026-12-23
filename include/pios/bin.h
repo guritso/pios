@@ -21,6 +21,7 @@ struct bin_image {
     uint8_t *blocks;
 };
 int bin_path(const char *path);
+unsigned bin_inode(const char *path);
 int bin_name_valid(const char *name);
 int bin_reserved(const char *name);
 const char *bin_name(unsigned pos);

@@ -7,6 +7,7 @@
 
 int fb_owner;
 static int pending_frame;
+static int fb_has_frame;
 static int immediate_frame;
 
 int fb_writable(void) { return !pending_frame; }
@@ -29,6 +30,7 @@ int fb_open(int pid)
 {
     if (fb_owner) return -EBUSY_;
     fb_owner = pid;
+    fb_has_frame = 0;
     immediate_frame = 0;
     base_on_front = 0;
     memset(back, 0, FRAME_BYTES);
@@ -39,6 +41,7 @@ int fb_open(int pid)
 void fb_close(void)
 {
     fb_owner = 0;
+    fb_has_frame = 0;
     immediate_frame = 0;
     dirty = 1;
 }
@@ -56,6 +59,7 @@ int fb_write(const void *buf, unsigned len)
         for (int x = 0; x < FB_WIDTH; ++x, src += 2)
             back[position(x, y)] = src[0] | (src[1] << 8);
     }
+    fb_has_frame = 1;
     pending_frame = 1;
     if (immediate_frame && lcd.state != LCD_ACTIVE)
         tasks[TASK_LCD].next = uptime_ms;

@@ -14,7 +14,8 @@ static const char *const names[] = {
 /* Keep individual lines within the 26-column hardware terminal. */
 static const char *const usage[APP_COUNT] = {
 #ifdef PIOS_PAN
-    [APP_service] = "service --status-all\nservice NAME ACTION\n  status start stop\n  restart\nChanges require tty1.\n\n  service sshd status",
+    [APP_service] = "service --status-all\nservice --reload\nservice NAME status|start|stop|restart|enable|disable\nBuilt-in changes require local tty.",
+    [APP_serviced] = "serviced\nBoot service supervisor.",
     [APP_sshd] = "sshd\nStart the SSH service.\nSee service --help.",
     [APP_bt] = "bt [status] | stats\n  bt radio | regs | hwregs\n  bt cm4 | resolve HOST\n  bt tcp PORT | udp PORT\n  bt scan [stop] | list\n  bt paired\n  bt pair N | connect [N]\n  bt connect P1\n  bt forget [P1]\n  bt disconnect\n  bt on | off\n  bt pause | resume\nControl from tty1.\nN from bt list.\nP1 from bt paired.",
 #else
@@ -45,7 +46,7 @@ static const char *const usage[APP_COUNT] = {
     [APP_get] = "get NAME\nFetch via the gateway.\n\n  get example",
     [APP_gsm] = "gsm status\nQuery the Arch modem.",
     [APP_jobs] = "jobs\nShow copy progress.",
-    [APP_light] = "light LEVEL\nSet display brightness.\n\n  light 45",
+    [APP_light] = "light [status|LEVEL]\nRead or set display brightness.\nlight keys [status]\nlight keys on|off|0..6\nSet keypad light.",
     [APP_logs] = "logs [OFFSET]\n  logs -b [INDEX]\nLast BT loss, newest first\n\n  logs 5",
     [APP_ls] = "ls [DIR [OFFSET]]\n  ls --all [DIR]\nList directory entries.\n\n  ls /bin 10",
     [APP_display] = "display [MODE|stats]\nShow or select scanout.\n  pio       changed rows\n  pio-full  full frame\n  lcdc      full frame\n  dirty     LCDC region\n  osd       region + OSD",

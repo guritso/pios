@@ -12,6 +12,7 @@ subprocess.run(["mkfs.fat", "-C", "-F", "16", card, "16384"], check=True)
 large = b"0123456789abcdef\n" * 4200
 with PyFatFS(str(card)) as fs:
     fs.writebytes("/nano", Path("build/nano.elf").read_bytes())
+    fs.writebytes("/keytap.elf", Path("build/keytap.elf").read_bytes())
     fs.writebytes("/big",large)
     fs.writebytes("/note", b"two\n")
     fs.writebytes("/locked", b"keep")
@@ -70,15 +71,18 @@ def press(code=0):
 
 for c in "/sd/nano /sd/mobile":
     press(256 + ord(c))
-press(ord("#"))
+press(13);press(-13)
 press()
 assert any(v.cpu.mem_read(v.addr["fb_owner"], 4)), v.lines
-for k in ("#", "2", "2", "#", "2", "2", "#", "2", 8, 13, 9):
+for k in ("#", "2", "2", "#", "2", "2", "#", "2"):
     press(ord(k) if isinstance(k,str) else k)
     press(-ord(k) if isinstance(k,str) else -k)
+send(b'/sd/keytap.elf text "AI text"\r',b"$ ")
+for k in (8,13,9):
+    press(k);press(-k)
 press()
 assert not any(v.cpu.mem_read(v.addr["fb_owner"], 4))
-assert b"B22a" in send(b"cat /sd/mobile\r", b"$ ")
+assert b"B22aAI text" in send(b"cat /sd/mobile\r", b"$ ")
 v.close()
 with PyFatFS(str(card)) as fs:
     result = fs.readbytes("/" + next(n for n in fs.listdir("/") if n.lower() == "big"))
