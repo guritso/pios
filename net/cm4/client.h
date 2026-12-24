@@ -110,6 +110,19 @@ static void client(unsigned *w)
             if (p) { pbuf_take(p,b,n); e=udp_send(c->udp,p); pbuf_free(p); }
         }
         if (e) { w[0]=e==ERR_MEM?1:4; return; }
+    } else if (op==8 || op==9) {
+        /* Generic TCP delay option. 0 disables Nagle, 1 enables it.
+         * Return actual PCB state, not an echo of the requested value.
+         * Refuse non-TCP, disconnected and unknown options unchanged. */
+        if (id>=2 || !c->tcp || c->state!=2 || n!=0 ||
+            (op==8 && w[3]>1)) return;
+        if (op==8) {
+            if (w[3]) tcp_nagle_enable(c->tcp);
+            else tcp_nagle_disable(c->tcp);
+        }
+        w[0]=2;
+        w[2]=tcp_nagle_disabled(c->tcp)?0:1;
+        return;
     }
     w[0]=c->state;
     w[2]=c->ip;

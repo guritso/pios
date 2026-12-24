@@ -294,7 +294,10 @@ int pan_socket(unsigned pid,unsigned *w)
         if (!w[0]) memset(c,0,sizeof *c);
         return 0;
     }
-    if (op>7 || (op==4 && (!w[2] || w[2]>128))) return -EINVAL_;
+    if (op>9 || (op==4 && (!w[2] || w[2]>128))) return -EINVAL_;
+    /* op 8 SETOPT and op 9 GETOPT: w[2] option 0 TCP delay,
+     * w[3] boolean value for SETOPT. Existing owner required below. */
+    if ((op==8 || op==9) && (w[2]!=0 || (op==8 && w[3]>1))) return -EINVAL_;
     if (!c) {
         if (op>3) return -EBADF_;
         for (unsigned i=0;i<2;i++) if (!calls[i].owner) { c=&calls[i]; break; }

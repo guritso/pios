@@ -544,3 +544,15 @@ measurements of RF behavior.
 
 See [PAN validation notes](pan-validation.md) for the dated physical
 results, prior build IDs and limits of the measurements.
+
+### TCP delay socket option
+
+The CM4 client RPC supports per-connected-TCP-socket Nagle control. Operation
+8 sets option 0 (TCP delay) using a Boolean in word 3, and operation 9 reads
+the same option. Zero disables Nagle (TCP_NODELAY behavior); one enables it.
+A completed successful request returns state 2 and the actual option value
+in word 2. Invalid values/options, UDP and disconnected sockets are rejected;
+the normal socket ownership and asynchronous completion rules still apply.
+TCP window, MSS and send-buffer sizes are unchanged. Run
+`bash tests/cm4_socket_options.sh` with PAN dependencies available to test the
+real worker against the lwIP TCP PCB implementation.
