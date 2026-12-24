@@ -12,6 +12,12 @@ EMPTY = 0x77777777
 
 def setup(v, keys):
     v.cpu.mem_map(BASE, 0x1000)
+    # Non-lighting fixtures model an already manually lit keypad unless
+    # they supply their own ADI peripheral (e.g. audio or keylight tests).
+    if not any(a <= 0x8200000c <= b for a,b,_ in v.cpu.mem_regions()):
+        v.cpu.mem_map(0x82000000, 0x2000)
+        v.put(0x82000004, 1 << 21)
+        v.put(0x8200000c, (0x540 << 16) | 0x5000)
     table = [0] * 64
     for pos, key in keys.items():
         table[pos] = key

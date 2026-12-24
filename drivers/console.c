@@ -14,6 +14,7 @@
 #include "drivers/video/lcd.h"
 #include "drivers/video/idle.h"
 #include "drivers/input/keypad.h"
+#include "drivers/input/keylight.h"
 #include "drivers/power/power.h"
 
 enum { COMMANDS = 16, SCROLLBACK = 64, LOCAL_VTS = 4 };
@@ -1166,6 +1167,7 @@ void keyboard(void)
         matrix = keypad_pressed(KEYPAD_BASE->key_status);
         if (pending) KEYPAD_BASE->int_clr = pending;
         physical_active |= matrix != 0;
+        keylight_activity(physical_active);
     } else {
         event = sys_event(&k);
         if ((event == EVENT_KEYDOWN || event == EVENT_KEYUP) && k > 0 && k < 128) {

@@ -1,6 +1,6 @@
 /* Vita IV keypad light: SC6531E specification sections 12.6 and 13.1.1.81.
- * Sole writer in PiOS, called synchronously from SVC, never from an IRQ.
- * No automatic boot effect or timer. The LCD and charger are separate. */
+ * Sole writer in PiOS, called from SVC or the cooperative keypad poll,
+ * never from an IRQ. The LCD and charger are separate. */
 #include <stdint.h>
 #include "pios.h"
 #include "pios/proc.h"
@@ -57,6 +57,26 @@ static int write_checked(unsigned *previous, unsigned next)
     return 0;
 }
 
+/* Only a light enabled by the input policy is owned by its timeout.
+ * Explicit commands and notification writers take ownership on success;
+ * an already-lit inherited or manually controlled sink is left alone. */
+enum { KEYLIGHT_TIMEOUT_MS = 5000, KEYLIGHT_RETRY_MS = 1000 };
+static unsigned last_active, off_delay;
+static int automatic, held;
+
+static int set_level(unsigned v, unsigned level)
+{
+    if (!level) return write_checked(&v, v | POWER_DOWN);
+    unsigned code = (level - 1) << 12;
+    if (v & POWER_DOWN) {
+        /* Program the safe current before enabling an inherited disabled
+         * sink; never briefly enable its possibly much higher old setting. */
+        int rc = write_checked(&v, (v & ~CURRENT) | code);
+        if (rc < 0) return rc;
+    }
+    return write_checked(&v, (v & ~FIELDS) | code);
+}
+
 int keylight_control(unsigned op, unsigned level)
 {
     if (op != LIGHT_KEYPAD_READ && op != LIGHT_KEYPAD_WRITE) return -EINVAL_;
@@ -66,13 +86,41 @@ int keylight_control(unsigned op, unsigned level)
     int rc = read_kpled(&v);
     if (rc < 0) return rc;
     if (op == LIGHT_KEYPAD_READ) return (v & POWER_DOWN) ? 0 : (int)(1 + (v >> 12));
-    if (!level) return write_checked(&v, v | POWER_DOWN);
-    unsigned code = (level - 1) << 12;
-    if (v & POWER_DOWN) {
-        /* Program the safe current before enabling an inherited disabled
-         * sink; never briefly enable its possibly much higher old setting. */
-        rc = write_checked(&v, (v & ~CURRENT) | code);
-        if (rc < 0) return rc;
+    rc = set_level(v, level);
+    if (!rc) automatic = 0;
+    return rc;
+}
+
+void keylight_activity(int active)
+{
+    if (platform != VITA_BOARD) return;
+    if (active) {
+        if (!held && !automatic) {
+            unsigned v;
+            if (!read_kpled(&v) && (v & POWER_DOWN) &&
+                !set_level(v, KEYLIGHT_STOCK_LEVEL))
+                automatic = 1;
+        }
+        held = 1;
+        if (automatic) {
+            last_active = uptime_ms;
+            off_delay = KEYLIGHT_TIMEOUT_MS;
+        }
+        return;
     }
-    return write_checked(&v, (v & ~FIELDS) | code);
+    if (held && automatic) last_active = uptime_ms;
+    held = 0;
+    if (!automatic || uptime_ms - last_active < off_delay) return;
+    unsigned v;
+    if (!read_kpled(&v)) {
+        /* Do not undo a change by another hardware owner. */
+        if ((v & POWER_DOWN) || (v & CURRENT) != (KEYLIGHT_STOCK_LEVEL - 1u) << 12 ||
+            !set_level(v, 0)) {
+            automatic = 0;
+            return;
+        }
+    }
+    /* A busy/failed ADI transaction must not cause a tight retry loop. */
+    last_active = uptime_ms;
+    off_delay = KEYLIGHT_RETRY_MS;
 }

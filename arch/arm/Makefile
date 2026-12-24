@@ -19,7 +19,7 @@ arm/app/idle.o arm/app/console.o arm/app/proc.o: ../drivers/video/idle.h ../incl
 arm/app/windows.o arm/app/fd.o arm/app/proc.o arm/app/console.o arm/app/events.o: ../include/pios/wm.h ../drivers/video/windows.h
 APP_ELF = arm/applets.elf
 arm/app/keylight.o arm/app/proc.o $(APP_ELF): ../include/pios/light.h
-arm/app/keylight.o arm/app/proc.o: ../drivers/input/keylight.h
+arm/app/keylight.o arm/app/proc.o arm/app/console.o: ../drivers/input/keylight.h
 APP_OBJS1 += arm/app/sh_elf.o arm/app/apps_elf.o
 ifeq ($(PAN),1)
 include ../net/pan/sources.mk

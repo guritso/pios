@@ -7,8 +7,13 @@ enable and current control directly. It does not measure emitted light.
 level: 0 = off; levels 1 through 6 select nominal total sink currents
 0.9, 1.8, 2.7, 3.6, 4.5, 5.4 mA, respectively. For example, run
 `light keys on` over SSH while a game owns the framebuffer or keypad.
-There is no takeover of game input, no boot-time change, no background
-polling and no automatic timeout. `light LEVEL` still changes only the LCD.
+There is no takeover of game input or boot-time change. Physical key
+activity turns an off keypad light on at level 6, and turns it off five
+seconds after the last release. Holding a key extends that interval.
+Remote input does not light the keypad. No extra polling task or SD writes
+are needed. Explicit light writes supersede the temporary automatic owner;
+manually or externally enabled LEDs stay on until explicitly switched off.
+`light LEVEL` still changes only the LCD.
 `light` or `light status` reports the current requested LCD backlight
 percentage (not measured luminance). At boot this is synchronized to the
 loader's level, and subsequent API/console adjustments use the same value.
