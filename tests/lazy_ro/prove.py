@@ -1,8 +1,7 @@
 import os,sys,struct,subprocess,tempfile,logging
 from pathlib import Path
 sys.path[:0]=['tests','tools']
-from fault_vita import PageFaultVita as Vita
-import arm;arm.Vita=Vita
+from arm import Vita
 from pyfatfs.PyFatFS import PyFatFS
 base=Path(os.environ.get("PIOS_LAZY_PROBES", "build/lazy-ro-tests")).resolve()
 logging.basicConfig(level=logging.INFO)

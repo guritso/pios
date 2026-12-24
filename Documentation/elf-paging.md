@@ -20,8 +20,10 @@ are protected across a scheduling yield.
 
 Test with `bash tests/lazy_ro/run.sh small` on a PAN ARM build; modes also
 include large, large-swap, tamper, signed, signed-remove and signed-tamper.
-The Unicorn-only CP15 metadata adapter fills fault registers from actual
-guest PTEs and decoded addresses; unknown faults fail closed. All tests use
-disposable virtual FAT media. Initial whole-file verification and cold SD
+The standard Unicorn emulator supplies missing CP15 translation-fault
+metadata from actual guest PTEs and decoded ARM/Thumb accesses. The emulator
+rejects unsupported, unaligned, ambiguous or non-translation accesses instead
+of manufacturing a page fault; no guest mappings or permissions are changed.
+All tests use disposable virtual FAT media. Initial whole-file verification and cold SD
 page reads can still add latency. These are generic executable-loader and
 memory-management changes, not a Java or emulator-specific kernel path.

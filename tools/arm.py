@@ -5,6 +5,7 @@ import subprocess
 from pathlib import Path
 
 from bridge import Session, clock_request
+from arm_faults import translation_address
 from diagnostics import LOGGER, fault
 from storage import SECTOR, Card
 from unicorn import (
@@ -65,6 +66,7 @@ class Vita:
         # Instruction-count clock models a complete hardware timeslice, not a syscall.
         self.irq_every = 120000
         self.user_steps = 0
+        self.pf = self.df = self.unknown = 0
         cpu.hook_add(UC_HOOK_INTR, self.on_intr)
         # Keep exact slices for tests; in the GUI a native callback provides
         # the same clock, with the cheaper Python block estimate as fallback.
@@ -177,9 +179,28 @@ class Vita:
             cpu.mem_write(0x8100000C, (5).to_bytes(4, "little"))
             self.on_intr(cpu, 5, None)
 
+    @property
+    def fix_count(self):
+        return self.pf + self.df
+
     def on_intr(self, cpu, intno, user):
         cpsr = cpu.reg_read(UC_ARM_REG_CPSR)
         pc = cpu.reg_read(UC_ARM_REG_PC)
+        if intno in (3, 4) and cpsr & 31 == 16:
+            va = translation_address(cpu, intno, pc, cpsr)
+            # INTR preempts Unicorn's exception entry. Clear a previous
+            # fault status when no new translation fault can be proven.
+            cpu.cpr_write(15, 0, 5, 0, int(intno == 3), 0, False,
+                          7 if va is not None else 0)
+            if intno == 4:
+                cpu.cpr_write(15, 0, 6, 0, 0, 0, False, va or 0)
+            if va is None:
+                self.unknown += 1
+                LOGGER.debug("unclassified user abort %s at %#x", intno, pc)
+            elif intno == 3:
+                self.pf += 1
+            else:
+                self.df += 1
         if intno == 2:
             cpu.reg_write(UC_ARM_REG_CPSR, (cpsr & ~0x3F) | 0x93)
             cpu.reg_write(UC_ARM_REG_SPSR, cpsr)
