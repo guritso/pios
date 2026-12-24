@@ -555,11 +555,22 @@ static int evict_one(const struct proc *exclude)
     return 0;
 }
 
+enum reserve_policy { MAY_SPEND_RESERVE, KEEP_RESERVE };
+
+static uintptr_t proc_take_frame(const struct proc *exclude, enum reserve_policy policy)
+{
+    /* An anonymous allocation may replace an inactive frame one-for-one,
+     * but must not consume an emergency frame when nothing can be evicted.
+     * ELF/stack allocations retain their preexisting reserve policy. */
+    if (page_free_count() <= SWAP_RESERVE_PAGES && !evict_one(exclude) &&
+        policy == KEEP_RESERVE)
+        return 0;
+    return page_alloc();
+}
+
 static uintptr_t proc_alloc_page(const struct proc *exclude)
 {
-    if (swap_is_enabled() && page_free_count() <= SWAP_RESERVE_PAGES)
-        evict_one(exclude);
-    return page_alloc();
+    return proc_take_frame(exclude, MAY_SPEND_RESERVE);
 }
 
 static int page_in(struct proc *p, unsigned i, int reclaim)
@@ -2692,8 +2703,6 @@ __attribute__((noinline)) static void handle_process_syscall(struct trapframe *t
          * use the same page table and lifetime as writable ELF pages. */
         tf->r[0] = (uint32_t)-ENOMEM_;
         unsigned i = current->n_pages;
-        if (page_free_count() <= SWAP_RESERVE_PAGES ||
-            !user_pages_reserve(&current->user_pages, &current->page_capacity, i + 1)) break;
         /* Anonymous mappings live until exec/exit. Do not rescan the
          * allocated prefix for each page. Swapped mappings stay reserved. */
         uint32_t begin = current->anon_next ? current->anon_next : USER_BASE + PAGE_SIZE;
@@ -2701,9 +2710,10 @@ __attribute__((noinline)) static void handle_process_syscall(struct trapframe *t
             unsigned j = 0;
             while (j < i && current->user_pages[j].va != va) j++;
             if (j != i) continue;
-            uintptr_t pa = page_alloc();
+            uintptr_t pa = proc_take_frame(current, KEEP_RESERVE);
             if (!pa) break;
-            if (mmu_map_user(current->l2_table, va, pa, 1) < 0) {
+            if (!user_pages_reserve(&current->user_pages, &current->page_capacity, i + 1) ||
+                mmu_map_user(current->l2_table, va, pa, 1) < 0) {
                 page_free(pa);
                 break;
             }
