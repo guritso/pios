@@ -595,7 +595,7 @@ int tmp_mount_pending(void) { return tmp_scanning; }
 static int sd_volume_busy(unsigned drive)
 {
 #ifdef __arm__
-    return fd_volume_busy(drive);
+    return fd_volume_busy(drive) || proc_exec_volume_busy(drive);
 #else
     (void)drive;
     return 0;

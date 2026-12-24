@@ -17,6 +17,7 @@
 #include "drivers/input/keylight.h"
 #include "drivers/video/idle.h"
 #include "pios/bin.h"
+#include "crypto/monocypher.h"
 #include "pios/net.h"
 #include "pios/fd.h"
 #include "drivers/tty/pty.h"
@@ -499,6 +500,51 @@ struct proc *proc_by_pid(int pid)
 /* Allocator pages are 4 KiB aligned. Tag evicted entries without growing
  * every process descriptor. Only inactive userspace frames are reclaimable. */
 enum { SWAPPED = 1, SWAP_RESERVE_PAGES = 8 };
+struct backing_page { unsigned offset; uint8_t digest[16]; };
+struct exec_backing {
+    unsigned refs, count, capacity;
+    struct bin_image *bin;
+    FIL *file;
+    unsigned drive;
+    struct backing_page pages[];
+};
+
+static void exec_backing_drop(struct exec_backing *b)
+{
+    if (!b || --b->refs) return;
+    if (b->bin) bin_release(b->bin);
+    if (b->file) {
+        (void)f_close(b->file);
+        free(b->file);
+    }
+    free(b);
+}
+
+int proc_exec_volume_busy(unsigned drive)
+{
+    for (struct proc *p=procs; p; p=p->next)
+        if (p->exec_file && p->exec_file->drive==drive) return 1;
+    return 0;
+}
+
+static int exec_read_page(const struct exec_backing *b, unsigned slot, void *dst)
+{
+    if (!b || !slot || slot>b->count) return -EFAULT_;
+    const struct backing_page *page=&b->pages[slot-1];
+    /* Signed PKGs retain their authenticated generation; bin_read verifies
+     * all touched blocks. Raw FAT ELFs pin a read-only open file (FatFs
+     * denies write/unlink while pinned), with per-page load-time digests
+     * in kernel RAM to reject even out-of-band SD modification. */
+    if (b->bin) return bin_read(b->bin,page->offset,dst,PAGE_SIZE);
+    UINT n=0;
+    FRESULT fr=f_lseek(b->file,page->offset);
+    if (!fr) fr=f_read(b->file,dst,PAGE_SIZE,&n);
+    if (fr || n!=PAGE_SIZE) return -EIO_;
+    uint8_t digest[16];
+    crypto_blake2b(digest,sizeof digest,dst,PAGE_SIZE);
+    return crypto_verify16(digest,page->digest) ? -EIO_ : 0;
+}
+
 
 /* Grow only for mapped pages, bounded by the architecture's VA span and
  * actual kernel heap availability, rather than a per-process quota.
@@ -523,12 +569,57 @@ static unsigned resident_pages(const struct proc *p)
 {
     unsigned n = 0;
     for (unsigned i = 0; i < p->n_pages; ++i)
-        n += (p->user_pages[i].pa & SWAPPED) == 0;
+        n += p->user_pages[i].pa && !(p->user_pages[i].pa & SWAPPED);
     return n;
+}
+
+/* Drop reconstructible read-only frames, not dirty pages. Round-robin
+ * over resident pages so a large sequential scan cannot repeatedly eject
+ * the page it just filled. Never evict pages of a process whose address
+ * space is in use by syscall copying. Only the user fault/anonymous
+ * allocation paths explicitly permit local clean eviction. */
+static int evict_clean_one(const struct proc *exclude, int self)
+{
+    for (unsigned pass=0; pass<3; ++pass) {
+        for (struct proc *p=procs;p;p=p->next) {
+            if (!p->exec_file || !p->n_pages) continue;
+            if (pass<2 ? p==current || p==exclude ||
+                  p->state!=(pass==0?PROC_BLOCKED:PROC_READY)
+                : !self || p!=current || p->state!=PROC_RUNNING) continue;
+            uint32_t pc=current ? current->tf->pc & ~(uint32_t)(PAGE_SIZE-1) : 0;
+            /* An allocating app must not consume its last few reconstructible
+             * frames: a fault may require its instruction page and data on
+             * both sides of a page boundary. Preserve this tiny working set
+             * of three clean frames when anonymous allocations self-reclaim. */
+            if (pass==2 && self==2) {
+                unsigned resident=0;
+                for (unsigned i=0;i<p->n_pages;++i)
+                    resident += p->user_pages[i].file_ref && p->user_pages[i].pa;
+                if (resident<=3) continue;
+            }
+            unsigned i=p->clean_cursor;
+            if (i>=p->n_pages) i=0;
+            for (unsigned j=0;j<p->n_pages;++j) {
+                struct user_page *u=&p->user_pages[i];
+                if (!u->file_ref || u->prot || !u->pa || (u->pa & SWAPPED) ||
+                    u->va==p->clean_pin || (p==current && u->va==pc)) {
+                    if (++i==p->n_pages) i=0;
+                    continue;
+                }
+                mmu_unmap_user(p->l2_table,u->va);
+                page_free(u->pa);
+                u->pa=0;
+                p->clean_cursor=i+1==p->n_pages?0:i+1;
+                return 1;
+            }
+        }
+    }
+    return 0;
 }
 
 static int evict_one(const struct proc *exclude)
 {
+    if (evict_clean_one(exclude,0)) return 1;
     if (!swap_is_enabled())
         return 0;
     for (unsigned pass = 0; pass < 2; ++pass) {
@@ -538,7 +629,7 @@ static int evict_one(const struct proc *exclude)
                 continue;
             for (unsigned i = p->n_pages; i > 0; --i) {
                 uintptr_t pa = p->user_pages[i - 1].pa;
-                if (!pa || (pa & SWAPPED))
+                if (!pa || (pa & SWAPPED) || p->user_pages[i - 1].file_ref)
                     continue;
                 /* The physical alias must see any dirty userspace lines. */
                 arch_mmu_flush();
@@ -562,7 +653,8 @@ static uintptr_t proc_take_frame(const struct proc *exclude, enum reserve_policy
     /* An anonymous allocation may replace an inactive frame one-for-one,
      * but must not consume an emergency frame when nothing can be evicted.
      * ELF/stack allocations retain their preexisting reserve policy. */
-    if (page_free_count() <= SWAP_RESERVE_PAGES && !evict_one(exclude) &&
+    if (page_free_count() <= SWAP_RESERVE_PAGES &&
+        !(policy==KEEP_RESERVE && evict_clean_one(exclude,2)) && !evict_one(exclude) &&
         policy == KEEP_RESERVE)
         return 0;
     return page_alloc();
@@ -573,27 +665,36 @@ static uintptr_t proc_alloc_page(const struct proc *exclude)
     return proc_take_frame(exclude, MAY_SPEND_RESERVE);
 }
 
-static int page_in(struct proc *p, unsigned i, int reclaim)
+static int page_in_internal(struct proc *p, unsigned i, int reclaim, int self)
 {
     uintptr_t tag = p->user_pages[i].pa;
-    if (!(tag & SWAPPED))
-        return 0;
+    unsigned ref=p->user_pages[i].file_ref;
+    if (tag && !(tag & SWAPPED)) return 0;
+    if (!tag && !ref) return -EFAULT_;
+    if (ref && (tag || p->user_pages[i].prot)) return -EFAULT_;
+    /* Keep reserve if possible. A syscall copying a range may not discard
+     * its earlier loaded pages. Direct user fault can discard its own
+     * cold RO pages (except instruction page). */
+    if (ref && page_free_count()<=SWAP_RESERVE_PAGES &&
+        (!reclaim || (!evict_clean_one(p,self) && !evict_one(p))) &&
+        (!page_free_count() || self)) return -ENOMEM_;
     uintptr_t pa = page_alloc();
-    if (!pa && reclaim && evict_one(p))
-        pa = page_alloc();
-    if (!pa)
-        return -ENOMEM_;
-    unsigned h = (unsigned)(tag >> 1);
-    int rc = swap_load(h, (void *)pa);
+    if (!pa && reclaim && (evict_clean_one(p,self) || evict_one(p)))
+        pa=page_alloc();
+    if (!pa) return -ENOMEM_;
+    unsigned h=(unsigned)(tag >> 1);
+    int rc=ref ? exec_read_page(p->exec_file,ref,(void *)pa) : swap_load(h,(void *)pa);
     if (rc < 0 || mmu_map_user(p->l2_table, p->user_pages[i].va, pa, p->user_pages[i].prot) < 0) {
         page_free(pa);
         return rc < 0 ? rc : -EFAULT_;
     }
     p->user_pages[i].pa = pa;
-    swap_drop(h);
+    if (!ref) swap_drop(h);
     arch_mmu_flush();
     return 0;
 }
+static int page_in(struct proc *p,unsigned i,int reclaim)
+{ return page_in_internal(p,i,reclaim,0); }
 
 static int proc_swapoff(void)
 {
@@ -605,7 +706,7 @@ static int proc_swapoff(void)
         return -ENOMEM_;
     for (struct proc *p = procs; p; p = p->next) {
         for (unsigned i = 0; i < p->n_pages; ++i) {
-            int rc = page_in(p, i, 0);
+            int rc = p->user_pages[i].pa & SWAPPED ? page_in(p, i, 0) : 0;
             if (rc < 0)
                 return rc;
         }
@@ -685,7 +786,8 @@ static void free_user_pages(struct proc *p)
     free(p->user_pages);
     p->user_pages = NULL;
     p->n_pages = p->page_capacity = 0;
-    p->anon_next = 0;
+    p->anon_next = p->clean_cursor = p->clean_pin = 0;
+    exec_backing_drop(p->exec_file); p->exec_file=NULL;
     mmu_l2_free(p->l2_table);
     p->l2_table = 0;
 }
@@ -884,6 +986,7 @@ struct elf_reader {
     FIL *file;
     unsigned file_len;
     struct bin_image *bin;
+    int retain_file;
 };
 
 struct elf_image {
@@ -891,11 +994,12 @@ struct elf_image {
     struct user_page *pages;
     unsigned n_pages, capacity;
     uint32_t entry;
+    struct exec_backing *back;
 };
 
 static struct elf_image load_tmp;
 static struct elf_phdr load_phdrs[16];
-static FIL elf_file;
+
 
 /* SVC handling and the ELF loader are serialized. Copy caller data before
  * changing its address space; the new image receives its own copy. */
@@ -1053,12 +1157,12 @@ static int elf_read(struct elf_reader *src, unsigned off, void *dst, unsigned le
     return 0;
 }
 
-static int image_page(struct elf_image *img, uint32_t va, int writeable, int is_stack)
+static int image_page(struct elf_image *img, uint32_t va, int writeable, int is_stack, unsigned ref)
 {
     uint32_t page_va = va & ~(uint32_t)(PAGE_SIZE - 1u);
     for (unsigned i = 0; i < img->n_pages; ++i) {
         if (img->pages[i].va == page_va) {
-            if (is_stack)
+            if (is_stack || ref || img->pages[i].file_ref)
                 return -EINVAL_;
             if (writeable && !img->pages[i].prot) {
                 if (mmu_map_user(img->l2, page_va, img->pages[i].pa, 1) < 0)
@@ -1070,16 +1174,17 @@ static int image_page(struct elf_image *img, uint32_t va, int writeable, int is_
     }
     if (!user_pages_reserve(&img->pages, &img->capacity, img->n_pages + 1))
         return -ENOMEM_;
-    uintptr_t pa = proc_alloc_page(NULL);
-    if (!pa)
+    uintptr_t pa = ref ? 0 : proc_alloc_page(NULL);
+    if (!ref && !pa)
         return -ENOMEM_;
-    if (mmu_map_user(img->l2, page_va, pa, writeable) < 0) {
+    if (!ref && mmu_map_user(img->l2, page_va, pa, writeable) < 0) {
         page_free(pa);
         return -EINVAL_;
     }
     img->pages[img->n_pages].pa = pa;
     img->pages[img->n_pages].va = page_va;
     img->pages[img->n_pages].prot = writeable ? 1 : 0;
+    img->pages[img->n_pages].file_ref = ref;
     img->n_pages++;
     return 0;
 }
@@ -1099,8 +1204,26 @@ static void image_free(struct elf_image *img)
         page_free(img->pages[i].pa);
     free(img->pages);
     mmu_l2_free(img->l2);
+    exec_backing_drop(img->back);
     memset(img, 0, sizeof *img);
 }
+
+/* Only disjoint, page-complete file bytes of read-only PT_LOAD segments.
+ * Boundary, overlapping, BSS and writable pages retain the eager loader.
+ * It is not safe to reconstruct a partly overwritten page from one header. */
+static int file_page(unsigned header, unsigned nheaders, uint32_t va)
+{
+    const struct elf_phdr *h=&load_phdrs[header];
+    if (h->flags & PF_W_ || va<h->vaddr || (va-h->vaddr)>h->filesz ||
+        h->filesz-(va-h->vaddr)<PAGE_SIZE) return 0;
+    for (unsigned i=0;i<nheaders;++i) {
+        const struct elf_phdr *other=&load_phdrs[i];
+        if (i==header || other->type!=PT_LOAD_ || !other->memsz) continue;
+        if (va<other->vaddr+other->memsz && other->vaddr<va+PAGE_SIZE) return 0;
+    }
+    return 1;
+}
+
 
 static int elf_load(struct elf_reader *src, unsigned stack_pages, struct elf_image *img)
 {
@@ -1122,7 +1245,11 @@ static int elf_load(struct elf_reader *src, unsigned stack_pages, struct elf_ima
     img->l2 = proc_alloc_page(NULL);
     if (!img->l2)
         return -ENOMEM_;
-    int executable_entry = 0;
+    int executable_entry=0;
+    void *scratch=NULL;
+    unsigned cold=0;
+    int lazy=(src->bin && src->bin->disk_path[0]=='1') ||
+             (src->file && src->file->obj.fs && src->file->obj.fs->pdrv==SD);
     for (unsigned i = 0; i < eh.phnum; ++i) {
         struct elf_phdr *ph = &load_phdrs[i];
         if (ph->type == 2 || ph->type == 3) goto invalid; /* no dynamic linker */
@@ -1136,15 +1263,52 @@ static int elf_load(struct elf_reader *src, unsigned stack_pages, struct elf_ima
         unsigned limit = src->mem ? src->mem_len : src->file_len;
         if (ph->filesz && (ph->offset > limit || ph->filesz > limit - ph->offset))
             goto invalid;
+    }
+    /* Headers are validated before checking overlap. Backing metadata is
+     * bounded by actual file-backed pages, not a special application cap. */
+    if (lazy) for (unsigned i=0;i<eh.phnum;++i) {
+        struct elf_phdr *h=&load_phdrs[i];
+        if (h->type!=PT_LOAD_ || !h->memsz) continue;
+        for (uint32_t va=h->vaddr & ~(uint32_t)(PAGE_SIZE-1);
+             va<h->vaddr+h->memsz;va+=PAGE_SIZE)
+            cold += file_page(i,eh.phnum,va);
+    }
+    if (cold) {
+        unsigned bytes=sizeof(struct exec_backing)+cold*sizeof(struct backing_page);
+        if (!heap_can_alloc(bytes)) {rc=-ENOMEM_;goto fail;}
+        img->back=malloc(bytes);
+        if (!img->back) {rc=-ENOMEM_;goto fail;}
+        memset(img->back,0,bytes);
+        img->back->refs=1; img->back->capacity=cold; img->back->drive=SD;
+        img->back->bin=src->bin;
+        if (src->bin) bin_hold(src->bin);
+        else {
+            img->back->file=src->file; src->retain_file=1;
+            if (!heap_can_alloc(PAGE_SIZE)) {rc=-ENOMEM_;goto fail;}
+            scratch=malloc(PAGE_SIZE);
+            if (!scratch) {rc=-ENOMEM_;goto fail;}
+        }
+    }
+    for (unsigned i=0;i<eh.phnum;++i) {
+        struct elf_phdr *ph=&load_phdrs[i];
+        if (ph->type!=PT_LOAD_ || !ph->memsz) continue;
         uint32_t first = ph->vaddr & ~(uint32_t)(PAGE_SIZE - 1u);
         uint32_t last = (ph->vaddr + ph->memsz - 1u) & ~(uint32_t)(PAGE_SIZE - 1u);
         int write = (ph->flags & PF_W_) != 0;
         for (uint32_t page = first;; page += PAGE_SIZE) {
-            rc = image_page(img, page, write, 0);
-            if (rc) {
-                image_free(img);
-                return rc;
+            unsigned ref=0;
+            if (img->back && file_page(i,eh.phnum,page)) {
+                if (img->back->count>=img->back->capacity) goto invalid;
+                ref=++img->back->count;
+                img->back->pages[ref-1].offset=ph->offset+page-ph->vaddr;
+                if (scratch) {
+                    rc=elf_read(src,img->back->pages[ref-1].offset,scratch,PAGE_SIZE);
+                    if (rc) goto fail;
+                    crypto_blake2b(img->back->pages[ref-1].digest,16,scratch,PAGE_SIZE);
+                }
             }
+            rc=image_page(img,page,write,0,ref);
+            if (rc) goto fail;
             if (page == last)
                 break;
         }
@@ -1158,12 +1322,10 @@ static int elf_load(struct elf_reader *src, unsigned stack_pages, struct elf_ima
             uint32_t chunk = PAGE_SIZE - off;
             if (chunk > ph->filesz - done)
                 chunk = ph->filesz - done;
-            rc = elf_read(src, ph->offset + done,
-                          (void *)(img->pages[idx].pa + off), chunk);
-            if (rc) {
-                image_free(img);
-                return rc;
-            }
+            if (!img->pages[idx].file_ref) {
+                rc=elf_read(src,ph->offset+done,(void *)(img->pages[idx].pa+off),chunk);
+                if (rc) goto fail;
+            } else if (off || chunk!=PAGE_SIZE) goto invalid;
             done += chunk;
         }
         uint32_t zero = ph->filesz;
@@ -1182,23 +1344,23 @@ static int elf_load(struct elf_reader *src, unsigned stack_pages, struct elf_ima
     }
     uint32_t stack_base = USER_BASE + USER_SPAN - stack_pages * PAGE_SIZE;
     for (unsigned i = 0; i < stack_pages; ++i) {
-        rc = image_page(img, stack_base + i * PAGE_SIZE, 1, 1);
-        if (rc) {
-            image_free(img);
-            return rc;
-        }
+        rc = image_page(img, stack_base + i * PAGE_SIZE, 1, 1,0);
+        if (rc) goto fail;
     }
     if (!executable_entry || eh.entry < USER_BASE || eh.entry >= USER_BASE + USER_SPAN ||
         image_find(img, eh.entry & ~1u) < 0) {
-        image_free(img);
-        return -EINVAL_;
+        goto invalid;
     }
     img->entry = eh.entry;
+    free(scratch);
     return 0;
 
 invalid:
+    rc=-EINVAL_;
+fail:
+    free(scratch);
     image_free(img);
-    return -EINVAL_;
+    return rc;
 }
 
 /* Stage directly into physical pages of the new image. Never write through
@@ -1277,8 +1439,16 @@ static int proc_fork_current(struct proc *parent)
     if (!child->l2_table) goto fail;
     if (!user_pages_reserve(&child->user_pages, &child->page_capacity, parent->n_pages)) goto fail;
     child->anon_next = parent->anon_next;
+    child->exec_file=parent->exec_file;
+    if (child->exec_file) ++child->exec_file->refs;
     arch_mmu_flush();
     for (unsigned i = 0; i < parent->n_pages; ++i) {
+        if (parent->user_pages[i].file_ref) {
+            child->user_pages[i]=parent->user_pages[i];
+            child->user_pages[i].pa=0;
+            ++child->n_pages;
+            continue;
+        }
         uintptr_t source = parent->user_pages[i].pa;
         if (!source) { rc = -EFAULT_; goto fail; }
         uintptr_t pa = proc_alloc_page(parent);
@@ -1354,6 +1524,7 @@ static int spawn_image(struct elf_image *img, int tty, int ppid, const char *nam
     p->n_pages = img->n_pages;
     p->user_pages = img->pages;
     p->page_capacity = img->capacity;
+    p->exec_file=img->back;
     p->pid = next_pid++;
     p->execed = 1;
     p->ppid = ppid;
@@ -1428,12 +1599,15 @@ static int load_elf_path(const char *cwd, const char *path, unsigned stack_pages
     int rc = vfs_lookup(cwd, path, rooted, native);
     if (rc) return rc;
     fs_init();
-    memset(&elf_file, 0, sizeof elf_file);
-    FRESULT fr = f_open(&elf_file, native, FA_READ);
-    if (fr) return fs_errno(fr);
-    struct elf_reader reader = {.file = &elf_file, .file_len = (unsigned)f_size(&elf_file)};
-    rc = elf_load(&reader, stack_pages, &load_tmp);
-    f_close(&elf_file);
+    if (!heap_can_alloc(sizeof(FIL))) return -ENOMEM_;
+    FIL *file=malloc(sizeof *file);
+    if (!file) return -ENOMEM_;
+    memset(file,0,sizeof *file);
+    FRESULT fr=f_open(file,native,FA_READ);
+    if (fr) {free(file); return fs_errno(fr);}
+    struct elf_reader reader={.file=file,.file_len=(unsigned)f_size(file)};
+    rc=elf_load(&reader,stack_pages,&load_tmp);
+    if (!reader.retain_file) {(void)f_close(file); free(file);}
     return rc;
 }
 
@@ -1480,6 +1654,7 @@ static int exec_elf_path(struct proc *p, const char *path)
     p->n_pages = load_tmp.n_pages;
     p->user_pages = load_tmp.pages;
     p->page_capacity = load_tmp.capacity;
+    p->exec_file=load_tmp.back;
     name_copy(p->name, base_name(path));
     p->execed = 1;
     memcpy(p->tf, &next, sizeof next);
@@ -1540,6 +1715,7 @@ __attribute__((noinline, used)) int proc_create_user(const void *code, unsigned 
         p->user_pages[p->n_pages].pa = pa;
         p->user_pages[p->n_pages].va = va;
         p->user_pages[p->n_pages].prot = 0;
+        p->user_pages[p->n_pages].file_ref=0;
         ++p->n_pages;
     }
     uint32_t stack_base = USER_BASE + USER_SPAN - stack_pages * PAGE_SIZE;
@@ -1554,6 +1730,7 @@ __attribute__((noinline, used)) int proc_create_user(const void *code, unsigned 
         p->user_pages[p->n_pages].pa = pa;
         p->user_pages[p->n_pages].va = va;
         p->user_pages[p->n_pages].prot = 1;
+        p->user_pages[p->n_pages].file_ref=0;
         ++p->n_pages;
     }
     p->pid = next_pid++;
@@ -2720,6 +2897,7 @@ __attribute__((noinline)) static void handle_process_syscall(struct trapframe *t
             current->user_pages[i].pa = pa;
             current->user_pages[i].va = va;
             current->user_pages[i].prot = 1;
+            current->user_pages[i].file_ref=0;
             current->n_pages++;
             current->anon_next = va + PAGE_SIZE;
             arch_mmu_flush();
@@ -3513,6 +3691,7 @@ struct trapframe *trap_dispatch(struct trapframe *tf)
     charge_cpu(cpu_now());
     accounting_kernel = 1;
     current->tf = tf;
+    current->clean_pin=0;
     switch (tf->kind) {
     case TRAP_SWI:
         handle_syscall(tf);
@@ -3545,16 +3724,26 @@ struct trapframe *trap_dispatch(struct trapframe *tf)
             switch_current(NULL);
             arch_sched_leave();
         }
-        if (tf->kind != TRAP_UND && swap_is_enabled()) {
+        if (tf->kind != TRAP_UND) {
             uint32_t va = (tf->kind == TRAP_PABT ? tf->pc : tf->far) & ~(uint32_t)(PAGE_SIZE - 1u);
             /* ARM926 small-page translation faults have status 7. A real
              * permission/alignment/external abort still takes SIGSEGV. */
             if ((tf->fsr & 15u) == 7u) {
                 for (unsigned i = 0; i < current->n_pages; ++i) {
-                    if (current->user_pages[i].va == va && (current->user_pages[i].pa & SWAPPED)) {
-                        int rc = page_in(current, i, 1);
-                        if (!rc) {charge_cpu(cpu_now());accounting_kernel=0;return tf;}
-                        klog("swap", "page-in", errno_text(rc));
+                    struct user_page *u=&current->user_pages[i];
+                    if (u->va==va && ((u->pa & SWAPPED) || (!u->pa && u->file_ref))) {
+                        int rc=page_in_internal(current,i,1,1);
+                        if (!rc) {
+                            /* Page reads can take a full board slice. Give
+                             * Bluetooth, display and peers time between
+                             * faults just as after a long storage syscall. */
+                            if (platform==VITA_BOARD && user_slice_due()) {
+                                current->clean_pin=va;
+                                return_to_scheduler();
+                            }
+                            charge_cpu(cpu_now());accounting_kernel=0;return tf;
+                        }
+                        klog(u->file_ref ? "vm" : "swap", "page-in", errno_text(rc));
                         break;
                     }
                 }

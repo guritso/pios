@@ -245,10 +245,12 @@ struct sigframe {
 
 int heap_can_alloc(unsigned bytes);
 
+struct exec_backing;
 struct user_page {
     uintptr_t pa;
     uint32_t va;
     uint8_t prot;
+    uint16_t file_ref; /* one-based slot in immutable executable backing; 0 for ordinary pages */
 };
 
 struct proc {
@@ -287,6 +289,9 @@ struct proc {
     int background, disowned;
     unsigned wake_ms;
     int sleeping, join_pgid;
+    struct exec_backing *exec_file;
+    unsigned clean_cursor;
+    uint32_t clean_pin; /* pages just resolved before a scheduler yield */
 };
 
 enum { JOB_PREPARE, JOB_QUERY, JOB_TRACK, JOB_FG, JOB_BG, JOB_SIGNAL, JOB_DISOWN, JOB_JOIN };
@@ -343,6 +348,7 @@ void proc_interrupt_group(int pid);
 int tty_device_access(const struct proc *p);
 int proc_wait(int pid, int *status);
 struct proc *proc_by_pid(int pid);
+int proc_exec_volume_busy(unsigned drive);
 void proc_wake_blocked(void);
 void proc_storage_wake(void);
 void proc_input_wake(int pid);
