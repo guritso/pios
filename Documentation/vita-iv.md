@@ -344,6 +344,27 @@ accessible files, an interactive repair used the first FAT and cleared the
 dirty flag without formatting. A second read-only check found neither
 problem. This verifies the filesystem check on Arch, not writes from PiOS.
 
+### Recurrence after stock firmware initialization (2026-12-23)
+
+Before repair, both 7,745,024-byte FAT copies were saved from the unmounted
+7.4 GiB microSD via stock UDisk. The BPB declared two mirrored FATs
+(ExtFlags 0); the two reserved entries and clean/error flags matched.
+Only 13 entries, clusters 12–24 in the first FAT sector, differed:
+FAT1 contained end-of-chain markers, while FAT2 marked them free. The
+remaining sectors were identical. The root directory identified clusters
+12–18 as the stock-created Photos, Audio, Video, Ebook, vCard, Others and
+Alarm directories, and cluster 19 as RUNNING_NV_INFO.txt. This is evidence
+of unmirrored stock-created allocations, not a corrupt session.conf or a
+mere dirty flag. The exact stock routine responsible is not yet established.
+
+The read-only check chose FAT1, identified the free-count discrepancy
+(1,931,835 recorded versus 1,931,822 actual) and found 546 files. After
+owner approval, offline fsck.fat repaired the mirrored copies and free
+count; a second read-only check returned exit 0, with the same 546 files
+and 4,306 allocated clusters. No format or PiOS kernel change was used.
+The FAT guard remains necessary; do not bypass it or automatically select
+a copy when a new mismatch has not been independently validated.
+
 ### Incremental FAT32 scan and CPU accounting
 
 The 89,992-byte image completed the physical VITA scan between 6,601 and

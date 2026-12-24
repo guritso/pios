@@ -8,14 +8,17 @@ A single argument with `T` or a quoted space is also accepted.
 The values are local civil time, with no UTC offset or time-zone database.
 The hardware carries no timezone. PiOS uses the stock day numbering; it
 cannot infer what zone a previously stored clock represented. The RTC has second resolution. A physical Vita needs neither an
-SD card nor a network connection to read it. Nothing sets it during boot.
+SD card nor a network connection to read it. The kernel does not reset it
+at boot. The optional `timesync` user service (source in `pios-repository/apps/timesync`)
+can compare it with an NTP server in the background after boot.
 To set it from the Arch clock when wanted:
 
     ssh root@ADDRESS "date -s $(date '+%F %T')"
 
 The value is sampled on Arch before SSH connects; connection latency is
 not compensated. This copies the host's local time, not a time zone. There
-is no NTP or automatic daylight-saving adjustment.
+is no automatic daylight-saving adjustment. If timesync is enabled, use
+the same fixed offset as HTTPS to keep UTC conversion consistent.
 
 The counters retain their value while the RTC supply (RTCVDD) is present.
 Removing the battery can lose the time. The counters have no intrinsic
