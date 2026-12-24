@@ -137,9 +137,16 @@ def run(folder):
         wait(lambda: sftp.poll() is not None, "password-authenticated SFTP")
         assert sftp.returncode == 0 and dest.read_bytes() == payload, sftp.stderr.read()
         wait(lambda: not read("clients"), "channel/client cleanup")
-        assert not v.call("fd_volume_busy", 1)
         assert read("fb_owner") == owner
         assert binding_ok(), "SSH corrupted the local Fn binding"
+        # Demand-paged Torus legitimately pins its executable on SD. First
+        # prove SSH/SFTP did not disrupt it, then stop this test process and
+        # require the combined volume guard to report no remaining handles.
+        # LTO may inline fd_volume_busy into sd_volume_busy.
+        busy = "sd_volume_busy" if "sd_volume_busy" in v.addr else "fd_volume_busy"
+        assert v.call("proc_kill", owner, 9) == 0  # SIGKILL: disposable fixture
+        wait(lambda: not read("fb_owner"), "Torus exit and backing release")
+        assert not v.call(busy, 1), "SD left pinned after SFTP and executable exit"
         print("Password SFTP downloaded exact bytes; no retained SD handles", flush=True)
         used=top-low[0]
         assert 0<used<32768-32, used

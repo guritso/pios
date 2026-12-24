@@ -41,6 +41,11 @@ def run(folder):
             f.writebytes(f"/pictures/item{i:02}.txt", f"{i}".encode())
     ssh = EmulatorSSH(port=0,state=folder/"ssh",build=os.getenv("PIOS_SFTP_BUILD","build-pan-test"),card_image=card)
     vita = ssh.boot()
+    # This fixture uses only resident applets and has no SD executable pin.
+    # Use the actual volume guard: LTO may inline the old handle-only symbol.
+    busy_guard = "sd_volume_busy" if "sd_volume_busy" in vita.addr else "fd_volume_busy"
+    def sd_busy():
+        return vita.call(busy_guard, 1)
     now = 0
     scratch = vita.call("malloc", 8)
     assert scratch
@@ -89,7 +94,7 @@ def run(folder):
         nonlocal now, peak, injected
         now += 8
         ssh.step(vita,now)
-        if sample and not injected and vita.call("fd_volume_busy",1):
+        if sample and not injected and sd_busy():
             injected = delayed_cm4()
         if sample and now % 32 == 0:
             peak=max(peak,used_ram())
@@ -171,17 +176,17 @@ def run(folder):
         # Drop the emulated PAN link during an actual OpenSSH file transfer.
         # The normal kernel service-poll path must release every handle.
         interrupted=launch(["scp",*cfg,"-l","32",dest+":/sd/pictures/bulk.bin","interrupted.bin"])
-        pump(lambda:vita.call("fd_volume_busy",1)!=0,"transfer has an open SD handle")
+        pump(lambda:sd_busy()!=0,"transfer has an open SD handle")
         vita.put(vita.addr["online"],0)
         vita.call("schedule",now)
-        assert not client_count() and not vita.call("fd_volume_busy",1)
+        assert not client_count() and not sd_busy()
         pump(lambda: interrupted.poll() is not None and terminal.poll() is not None,"closed sockets")
         assert interrupted.returncode!=0
         pump(lambda:not client_count(),"all file/channel handles released")
         scp(dest+":/sd/pictures/screenshot/frame.png","again.png")
         assert (folder/"again.png").read_bytes()==screen
         pump(lambda:not client_count(),"reconnected client cleanup")
-        assert vita.call("fd_volume_busy",1)==0,"SD left pinned by SFTP"
+        assert sd_busy()==0,"SD left pinned by SFTP"
         print("Concurrent OpenSSH PTY survived transfer; PAN link loss, reconnect and descriptor release OK",flush=True)
         # Deliberately alter only the auxiliary FAT header of this disposable
         # guest image. The SFTP preflight must refuse put without changing it.
