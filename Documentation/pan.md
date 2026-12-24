@@ -281,7 +281,7 @@ Example of copying a saved screenshot with the default OpenSSH protocol:
 
     scp root@VITA:/sd/pictures/screenshot/shot-00003e80-000.png .
 
-Substitute the name printed by the [screenshot app](../apps/screenshot/README.md).
+Substitute the name printed by the screenshot app (source: `pios-repository/apps/screenshot`).
 For physical and emulated results and measured resource costs, see the
 [December 19 development notes](2026-12-19.md#ssh-and-file-transfer).
 

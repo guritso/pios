@@ -70,7 +70,7 @@ This is not a physical panel synchronization request or a per-frame queue.
 
 Keep simulation steps independent of display submission. For an example
 with interpolation, cooperative yields and fallback on older kernels, see
-[Breakout](../apps/breakout/README.md).
+Breakout (source: `pios-repository/apps/breakout`).
 
 ## Ownership and input
 
@@ -118,7 +118,7 @@ An attached session may open the same device with `O_RDONLY` and query the
 owner with `OVERLAYIO_GET_OWNER` (PID, or zero if free). The read-only
 descriptor never reserves or alters the overlay. There is no alpha blending
 in v1. Screenshots include the displayed overlay.
-See [overlay-demo](../apps/overlay-demo/README.md) for a standalone package
+See overlay-demo (source: `pios-repository/apps/overlay-demo`) for a standalone package
 that draws over another app without opening its framebuffer. Run
 `make check-overlay` to exercise that interaction in the ARM emulator.
 
@@ -127,9 +127,9 @@ that draws over another app without opening its framebuffer. Run
 The kernel exposes display measurements through `SYS_DISPLAY_STATS`:
 completed transfers of distinct game images, elapsed time between frames,
 and display transfer timings. Draw callbacks and physical panel refreshes
-are different measurements. The [HUD package](../apps/hud/README.md) reads
+are different measurements. The HUD package (source: `pios-repository/apps/hud`) reads
 those measurements and draws through `/dev/overlay0`. The kernel contains
-no HUD renderer or HUD on/off state. The [screenshot app](../apps/screenshot/README.md)
+no HUD renderer or HUD on/off state. The screenshot app (source: `pios-repository/apps/screenshot`)
 snapshots the last submitted image, including any overlay, without opening
 the exclusive framebuffer.
 

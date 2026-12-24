@@ -1,4 +1,6 @@
 BIN ?= $(HOME)/VITA-IV/projetos/02-monitor-pc/bin
+PIOS_APPS ?= $(abspath ../pios-repository/apps)
+APP_FIXTURE = PIOS_SDK="$(CURDIR)" BUILD="$(abspath build)"
 FPHELPER ?= $(HOME)/.local/libexec/pi-os/fphelper
 PY = uv run --no-project --with unicorn --with pynacl python -B
 LEGACY_PY = PIOS_ARM_BUILD=build-legacy $(PY)
@@ -52,6 +54,7 @@ check: all legacy-arm build/pios verify build/hello.elf build/bench.elf build/pk
 	$(MAKE) check-wm
 	$(MAKE) check-uinput
 	$(MAKE) check-local-session
+	$(MAKE) check-services
 	$(CC) -Wall -Wextra -I. -Iinclude tests/rotate.c -o build/test-rotate
 	build/test-rotate
 	$(CC) -Wall -Wextra -I. tests/scanout.c -o build/test-scanout
@@ -78,26 +81,32 @@ check: all legacy-arm build/pios verify build/hello.elf build/bench.elf build/pk
 build/wmprobe.elf: tests/wm_client.c usr/user_rt.c usr/user.h usr/env.h include/pios/wm.h include/pios/proc.h | build
 	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Iusr -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-n -Wl,--strip-all $< usr/user_rt.c -o $@
 check-wm: arm build/wmprobe.elf
-	PIOS_ARM_BUILD=build uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/wm_arm.py
+	PIOS_ARM_BUILD=build uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/lazy_ro/run_existing.py tests/wm_arm.py
 .PHONY: check-uinput
 build/uinputprobe.elf: tests/uinput_probe.c usr/user_rt.c usr/user.h include/pios/input.h | build
 	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Iusr -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-n -Wl,--strip-all $< usr/user_rt.c -o $@
 check-uinput: arm build/uinputprobe.elf
-	$(MAKE) -C apps/keytap
-	$(MAKE) -C apps/desktop
-	$(MAKE) -C apps/terminal
-	PIOS_ARM_BUILD=build uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/uinput_arm.py
+	$(MAKE) -C "$(PIOS_APPS)/keytap" $(APP_FIXTURE)
+	$(MAKE) -C "$(PIOS_APPS)/desktop" $(APP_FIXTURE)
+	$(MAKE) -C "$(PIOS_APPS)/terminal" $(APP_FIXTURE)
+	PIOS_ARM_BUILD=build uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/lazy_ro/run_existing.py tests/uinput_arm.py
 .PHONY: check-local-session
 check-local-session: arm legacy-arm
-	$(MAKE) -C apps/desktop
-	$(MAKE) -C apps/terminal
-	PIOS_ARM_BUILD=build uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/local_session.py
+	$(MAKE) -C "$(PIOS_APPS)/desktop" $(APP_FIXTURE)
+	$(MAKE) -C "$(PIOS_APPS)/terminal" $(APP_FIXTURE)
+	PIOS_ARM_BUILD=build uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/lazy_ro/run_existing.py tests/local_session.py
 	PIOS_ARM_BUILD=build-legacy uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/local_session.py --remote-only
+.PHONY: check-services
+build/serviceprobe.elf: tests/service_probe.c usr/user_rt.c usr/user.h include/pios/proc.h arch/arm/user.ld | build
+	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Iusr -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-n -Wl,--strip-all $< usr/user_rt.c -o $@
+check-services: arm build/serviceprobe.elf
+	PIOS_ARM_BUILD=build uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/lazy_ro/run_existing.py tests/services_arm.py
 .PHONY: check-screenshot-shortcut
 check-screenshot-shortcut: arm build/wmprobe.elf
-	$(MAKE) -C apps/screenshot
-	$(MAKE) -C apps/breakout
-	PIOS_ARM_BUILD=build uv run --no-project --with unicorn --with pynacl --with pyfatfs --with pillow --with 'setuptools<81' python -B tests/screenshot_shortcut.py
+	$(MAKE) -C "$(PIOS_APPS)/screenshot" $(APP_FIXTURE)
+	$(MAKE) -C "$(PIOS_APPS)/breakout" $(APP_FIXTURE)
+	$(MAKE) -C "$(PIOS_APPS)/keytap" $(APP_FIXTURE)
+	PIOS_ARM_BUILD=build uv run --no-project --with unicorn --with pynacl --with pyfatfs --with pillow --with 'setuptools<81' python -B tests/lazy_ro/run_existing.py tests/screenshot_shortcut.py
 
 check-rtc: legacy-arm
 	$(LEGACY_PY) tests/rtc_arm.py
@@ -163,7 +172,7 @@ check-preview: legacy-arm build/bench.elf
 # Exercise the overlay packet and lifetime from independent guest apps.
 .PHONY: check-overlay
 check-overlay: arm
-	$(MAKE) -C apps/overlay-demo check
+	$(MAKE) -C "$(PIOS_APPS)/overlay-demo" $(APP_FIXTURE) check
 
 .PHONY: check-firmware
 check-firmware: verify legacy-arm
@@ -228,7 +237,7 @@ check-pan: pan-test-build build/hello.elf emu-arm-clock
 	build/test-pan-mail-irq
 	uv run --no-project --with unicorn python -B tests/pan_irq.py build-pan-test
 	uv run --no-project --with unicorn python -B tests/pan_pairing.py build-pan-test
-	$(MAKE) -C apps/speedtest all
+	$(MAKE) -C "$(PIOS_APPS)/speedtest" $(APP_FIXTURE) all
 	uv run --no-project --with unicorn --with pynacl python -B tests/pan_control.py
 	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_ssh.py
 	PIOS_ARM_BUILD=build-pan-test uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/console_home.py

@@ -61,4 +61,4 @@ the display and route input/events to client surfaces instead, without changing
 the shell, PTY, or process-group interface. A terminal is not a window manager.
 
 Run `make check-ptmx` for the ARM userspace ABI, backpressure, signals and
-cleanup tests; see `apps/terminal/README.md` for the graphical package.
+cleanup tests; see `pios-repository/apps/terminal/README.md` for the graphical package.

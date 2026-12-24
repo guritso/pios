@@ -149,6 +149,12 @@ Short forms are `-h` and `-V`. Use `ls --help` and `df --help` because
 ### Applications
 
 `ls /bin` lists the bundled shell, real system applets, and installed packages.
+Standalone installable app sources live in the sibling
+`pios-repository/apps/` checkout. Build there with `make native-apps` or
+`make app-files`; set `PIOS_SDK` if PiOS is not its sibling. PiOS integration
+tests accept a separate app source path through `PIOS_APPS`. Native app
+builds do not publish packages automatically.
+
 Run `make app-catalog` on Arch. Then try these commands in PiOS.
 
 ```sh
@@ -175,7 +181,7 @@ on Arch. The bridge serves the benchmark exclusively for the duration
 of that sample. See [Bluetooth diagnostics](Documentation/vita-iv.md#bredr-flow-control-and-throughput).
 
 For end-to-end package installation timing, publish the standalone apps with
-`make -C apps/speedtest publish` on Arch, then use `pkg install speedtest`
+`make -C ../pios-repository/apps/speedtest publish` on Arch, then use `pkg install speedtest`
 and `speedtest` on PiOS. See [measurement modes](Documentation/apps.md#standalone-bridge-benchmark).
 
 ## Build and test

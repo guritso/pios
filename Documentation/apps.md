@@ -53,6 +53,19 @@ command histories.
   `EINVAL`; count or total overflow gives `E2BIG`; a single oversized
   string gives `ENAMETOOLONG`.
 
+## Source and package repository
+
+Standalone installable application source lives in the sibling
+`pios-repository/apps/` tree. PiOS keeps its kernel, ABI headers, runtime,
+embedded shell/applets and SDK example/fixture ELFs. Override `PIOS_APPS`
+when running integration tests from a different checkout location.
+Kernel tests build external app fixtures into PiOS `build/` explicitly;
+normal application builds use the repository's own `build/` directory.
+
+The legacy `app-catalog` target below remains a development fixture set,
+not the signed package source or a release publish. Use the repository
+publisher for signed catalogs.
+
 ## Install and test on Arch
 
 See [package operations](pkg.md) for query, removal, manager rollback,
@@ -168,9 +181,9 @@ measure physical Bluetooth throughput or validate a handset.
 ## Standalone bridge benchmark
 
 The kernel build and default catalog do not compile the benchmark. On Arch,
-run `make -C apps/speedtest publish` to add both packages to the current
+run `make -C ../pios-repository/apps/speedtest publish` to add both packages to the current
 catalog. Publishing the default catalog again replaces that manifest.
-Run `make legacy-arm` and `make -C apps/speedtest check` for the isolated bridge test.
+Run `make legacy-arm` and `make -C ../pios-repository/apps/speedtest check` for the isolated bridge test.
 
 In PiOS run `pkg install speedtest` once per boot. Use `pkg update speedtest`
 to replace an earlier version. No reboot is necessary for app-only changes.

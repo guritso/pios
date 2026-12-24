@@ -32,7 +32,7 @@ are not replayed.
 ## Shortcuts
 
 - **Hold SOS and press 0**: handled entirely on the Vita by the installed
-  [`screenshot` package](../apps/screenshot/README.md). The PNG stays on the
+  `screenshot` package (source: `pios-repository/apps/screenshot`). The PNG stays on the
   microSD. No capture or download is requested by the companion, including
   if an older PiOS sends a legacy `shot` event.
 - **Hold SOS and press 5**: the Vita toggles media remote mode. In that mode

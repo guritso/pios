@@ -89,8 +89,8 @@ SSH or graphical PTYs; the ordinary local shell remains available via SOS+OK.
 clients against a disposable microSD. It checks pixels across noncontiguous
 page boundaries, focus isolation, cumulative damage, waits without tick wakeups,
 group shutdown, session revocation and exact page-count restoration.
-`make -C apps/desktop check` exercises installed Breakout, Sky and Terminal in
-the actual graphical compositor. `make check-ptmx` and `make -C apps/terminal
+`make -C ../pios-repository/apps/desktop check` exercises installed Breakout, Sky and Terminal in
+the actual graphical compositor. `make check-ptmx` and `make -C ../pios-repository/apps/terminal
 check` cover the owner-scoped PTY and standalone app.
 `make check-screenshot-shortcut` compares actual offline PNG pixels from the
 TTY, a direct game and a server-composed client, plus the physical SOS escape.
