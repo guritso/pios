@@ -28,7 +28,7 @@ class BootFrames(Vita):
             self.boot_frames.append((owner, tuple(self.lines), bool(self.display_source and any(self.display_source))))
 
 
-def card_create(folder, config, packages=False, pending=0):
+def card_create(folder, config, packages=False, pending=0, package_files=None):
     card = folder / 'card.img'
     subprocess.run(['mkfs.fat', '-C', '-F', '16', card, '16384'],
                    check=True, capture_output=True)
@@ -38,15 +38,16 @@ def card_create(folder, config, packages=False, pending=0):
         fs.makedirs('/etc/pios')
         if config is not None:
             fs.writebytes('/etc/pios/session.conf', config)
-        if packages:
+        if packages or package_files is not None:
             fs.makedirs('/PIOS-TMP/PKG')
             fs.writebytes('/PIOS-TMP/OWNER.PIO', b'PiOS temporary volume v1\r\n')
             for number in range(pending):
                 fs.makedir(f'/PIOS-TMP/T{number:07X}')
             rows, records = [], []
-            for i, (name, path) in enumerate((
+            sources = package_files if package_files is not None else (
                 ('desktop', os.getenv('PIOS_DESKTOP_ELF', 'build/desktop.elf')),
-                ('terminal', 'build/terminal.elf')), 1):
+                ('terminal', 'build/terminal.elf'))
+            for i, (name, path) in enumerate(sources, 1):
                 elf = Path(path).read_bytes()
                 version = re.search(rb'PIOSV:([0-9.]+)\0', elf).group(1)
                 digest = hashlib.blake2b(elf, digest_size=32).digest()

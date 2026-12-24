@@ -16,8 +16,7 @@ with tempfile.TemporaryDirectory() as td:
     pub=None
     if signed:
         from local_session import card_create
-        os.environ['PIOS_DESKTOP_ELF']=str(base/'small.elf')
-        path,pub=card_create(Path(td),None,packages=True)
+        path,pub=card_create(Path(td),None,package_files=[('desktop',base/'small.elf')])
     else:
         subprocess.run(['mkfs.fat','-C','-F','16',str(path),'16384'],check=True,capture_output=True)
         with PyFatFS(str(path)) as f: f.writebytes('/PROBE.ELF',elf)

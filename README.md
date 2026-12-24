@@ -181,7 +181,7 @@ on Arch. The bridge serves the benchmark exclusively for the duration
 of that sample. See [Bluetooth diagnostics](Documentation/vita-iv.md#bredr-flow-control-and-throughput).
 
 For end-to-end package installation timing, publish the standalone apps with
-`make -C ../pios-repository/apps/speedtest publish` on Arch, then use `pkg install speedtest`
+`PIOS_APP_CATALOG="$PWD/build/catalog" make -C ../pios-repository/apps/speedtest publish-dev` on Arch, then use `pkg install speedtest`
 and `speedtest` on PiOS. See [measurement modes](Documentation/apps.md#standalone-bridge-benchmark).
 
 ## Build and test

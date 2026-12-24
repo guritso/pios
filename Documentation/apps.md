@@ -181,7 +181,7 @@ measure physical Bluetooth throughput or validate a handset.
 ## Standalone bridge benchmark
 
 The kernel build and default catalog do not compile the benchmark. On Arch,
-run `make -C ../pios-repository/apps/speedtest publish` to add both packages to the current
+run `PIOS_APP_CATALOG="$PWD/build/catalog" make -C ../pios-repository/apps/speedtest publish-dev` to add both packages to the current
 catalog. Publishing the default catalog again replaces that manifest.
 Run `make legacy-arm` and `make -C ../pios-repository/apps/speedtest check` for the isolated bridge test.
 
