@@ -2687,8 +2687,9 @@ __attribute__((noinline)) static void handle_io_syscall(struct trapframe *tf)
             return;
         }
         if (fd < MAX_FDS && op == FBIO_IMMEDIATE && (current->fds[fd].type == FD_FB || current->fds[fd].type == FD_WFB)) {
-            if (arg <= 1 && current->fds[fd].type==FD_FB) fb_set_immediate(arg);
-            tf->r[0] = arg <= 1 ? 0 : -EINVAL_;
+            if (arg>1) tf->r[0]=-EINVAL_;
+            else if (current->fds[fd].type==FD_WFB) tf->r[0]=wm_set_immediate(current->pid,arg);
+            else { fb_set_immediate(arg); tf->r[0]=0; }
             break;
         }
         int rc = terminal_ioctl(fd, op, arg);
@@ -3385,26 +3386,29 @@ __attribute__((noinline)) static void handle_other_syscall(struct trapframe *tf)
         break;
     }
     case SYS_DISPLAY_MODE:
-        tf->r[0] = tty_device_access(current) ? display_mode(tf->r[0]) : -EPERM_;
+        tf->r[0] = tty_device_access(current) ? display_control(tf->r[0],tf->r[1]) : -EPERM_;
         break;
     case SYS_DISPLAY_STATS: {
         union {
             struct display_status status;
             struct display_timing timing;
             struct display_traffic traffic;
+            struct display_info info;
         } state;
         unsigned op = tf->r[0], len = tf->r[2];
         int timing = op == DISPLAY_STATS_TIMING;
         int rc = -EINVAL_;
         int traffic = op == DISPLAY_STATS_TRAFFIC;
-        if ((op == DISPLAY_STATS_STATUS || timing || traffic) &&
-            len == (traffic ? sizeof state.traffic : timing ? sizeof state.timing : sizeof state.status)) {
+        int info=op==DISPLAY_STATS_INFO;
+        if ((op == DISPLAY_STATS_STATUS || timing || traffic || info) &&
+            len == (info ? sizeof state.info : traffic ? sizeof state.traffic : timing ? sizeof state.timing : sizeof state.status)) {
             if (!tty_device_access(current))
                 rc = -EPERM_;
             else if (!user_range_ok(current, tf->r[1], len, 1))
                 rc = -EFAULT_;
             else {
-                if (traffic) display_traffic_read(&state.traffic);
+                if (info) display_info_read(&state.info);
+                else if (traffic) display_traffic_read(&state.traffic);
                 else if (timing) display_timing_read(&state.timing);
                 else display_status_read(&state.status);
                 rc = copy_to_user(current, tf->r[1], &state, len);

@@ -15,7 +15,7 @@ struct window {
     struct window *next;
     int pid;
     unsigned revision, first, end; /* dirty half-open row interval */
-    unsigned char video, input, tick, reset, head, count, routes;
+    unsigned char video, input, tick, reset, head, count, routes, immediate;
     struct input_event keys[NKEYS];
     uintptr_t pages[NPAGES];
 };
@@ -92,7 +92,7 @@ int wm_open_client(struct proc *p,unsigned type)
                 return -ENOMEM_;
             }
         }
-        w->video=1; w->first=0; w->end=FB_HEIGHT; w->revision++;
+        w->video=1; w->immediate=0; w->first=0; w->end=FB_HEIGHT; w->revision++;
         notify(WM_CHANGE|WM_DAMAGE);
     } else if(type==FD_WINPUT) {
         if(w->input) return -EBUSY_;
@@ -106,7 +106,7 @@ void wm_close_client(int pid,unsigned type)
     struct window *w=findwin(pid);
     if(!w) return;
     if(type==FD_WFB && w->video) {
-        free_pages(w); w->video=0;
+        free_pages(w); w->video=0; w->immediate=0;
         if(focused==pid) {focused=0; ++text_generation;}
         notify(WM_CHANGE);
     } else if(type==FD_WINPUT) {
@@ -300,6 +300,24 @@ int wm_read(int pid,void *buf,unsigned len)
     else if(w->tick){w->tick=0; e=(struct input_event){INPUT_TICK,0,uptime_ms};}
     else return -EAGAIN_;
     memcpy(buf,&e,sizeof e); return sizeof e;
+}
+
+int wm_set_immediate(int pid,unsigned enabled)
+{
+    struct window *w=findwin(pid);
+    if (!w || !w->video) return -EPIPE_;
+    if (enabled>1) return -EINVAL_;
+    w->immediate=(unsigned char)enabled;
+    /* A visible client's request is combined with the server's own
+     * presentation policy by fb_write. Wake a server with existing damage. */
+    if (enabled && focused==pid && w->first<w->end) notify(WM_DAMAGE);
+    return 0;
+}
+
+int wm_focus_immediate(void)
+{
+    struct window *w=findwin(focused);
+    return w && w->video && w->immediate;
 }
 
 int wm_writable(int pid)

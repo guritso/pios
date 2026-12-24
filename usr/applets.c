@@ -1002,10 +1002,71 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
             struct display_traffic t;
             int result = svc3(SYS_DISPLAY_STATS, DISPLAY_STATS_TRAFFIC, (uintptr_t)&t, sizeof t);
             if (result < 0) { fail(result); break; }
+            if (t.mode <= DISP_QUERY || t.mode >= DISP_MODES) { fail(-EIO_); break; }
             put(modes[t.mode]); put(" frames "); put_uint(t.frames);
             put("\npixels "); put_uint(t.pixels);
             put("\nOSD "); put_uint(t.osd_frames);
             put(" timeouts "); put_uint(t.timeouts); put("\n");
+            break;
+        }
+        if (argc == 2 && str_eq(arg, "info")) {
+            struct display_info i;
+            int rc = svc3(SYS_DISPLAY_STATS, DISPLAY_STATS_INFO, (uintptr_t)&i, sizeof i);
+            if (rc < 0) { fail(rc); break; }
+            if (i.version != DISPLAY_INFO_VERSION) { fail(-EIO_); break; }
+            put("physical "); put_uint(i.physical_width); put("x"); put_uint(i.physical_height);
+            put("\nlogical "); put_uint(i.logical_width); put("x"); put_uint(i.logical_height);
+            put("\nrotation "); put_uint(i.rotation); put(" deg");
+            put("\nformat "); put(i.format == DISPLAY_FORMAT_RGB565 ? "RGB565" : "unknown");
+            put("\npanel refresh ");
+            if (i.refresh_millihz && (i.flags & DISPLAY_INFO_REFRESH_VALID)) {
+                unsigned hz = i.refresh_millihz / 1000, frac = i.refresh_millihz - hz * 1000;
+                put_uint(hz); put("."); if (frac < 100) put("0"); if (frac < 10) put("0"); put_uint(frac); put(" Hz");
+            } else put("unknown");
+            put("\nvsync "); put(i.flags & DISPLAY_INFO_VSYNC ? "available" : "unverified");
+            put("\nfps limit "); if (i.max_fps) put_uint(i.max_fps); else put("unlimited");
+            put("\n");
+            break;
+        }
+        if (argc >= 2 && str_eq(arg, "fps")) {
+            unsigned limit = 0;
+            if (argc > 3 || (argc == 3 && !str_eq(argv[2], "unlimited") &&
+                (!*argv[2] || !parse_u32(argv[2], &limit) || limit > DISP_FPS_MAX))) {
+                fail(-EINVAL_); break;
+            }
+            int rc = svc3(SYS_DISPLAY_MODE, argc == 3 ? DISP_FPS_SET : DISP_FPS_GET, limit, 0);
+            if (rc < 0) fail(rc);
+            else { if (rc) put_uint((unsigned)rc); else put("unlimited"); put("\n"); }
+            break;
+        }
+        if (argc >= 2 && str_eq(arg, "rotation")) {
+            unsigned degrees = 0;
+            if (argc > 3 || (argc == 3 && (!parse_u32(argv[2], &degrees) || (degrees != 90 && degrees != 270)))) {
+                fail(-EINVAL_); break;
+            }
+            if (argc == 3) {
+                int rc = svc3(SYS_DISPLAY_MODE, DISP_ROTATION_SET, degrees, 0);
+                if (rc < 0) fail(rc);
+                else { put_uint((unsigned)rc); put(" deg requested\n"); }
+            } else {
+                struct display_info i;
+                int rc = svc3(SYS_DISPLAY_STATS, DISPLAY_STATS_INFO, (uintptr_t)&i, sizeof i);
+                if (rc < 0) fail(rc);
+                else if (i.version != DISPLAY_INFO_VERSION) fail(-EIO_);
+                else { put_uint(i.rotation); put(" deg\n"); }
+            }
+            break;
+        }
+        if (argc >= 2 && str_eq(arg, "mode")) {
+            unsigned mode = DISP_QUERY;
+            if (argc == 3 && !str_eq(argv[2], "default")) {
+                mode = DISP_PIO;
+                while (mode < DISP_MODES && !str_eq(argv[2], modes[mode])) mode++;
+            }
+            if (argc > 3 || mode >= DISP_MODES) { fail(-EINVAL_); break; }
+            int rc = svc3(SYS_DISPLAY_MODE, argc == 3 ? DISP_MODE_SET_CONFIG : DISP_MODE_GET_CONFIG, mode, 0);
+            if (rc < 0 || rc >= DISP_MODES) fail(rc < 0 ? rc : -EIO_);
+            else { put(rc == DISP_QUERY ? "default" : modes[rc]); put("\n"); }
             break;
         }
         unsigned mode = DISP_QUERY;

@@ -204,6 +204,16 @@ __attribute__((noinline, used)) int display_irq(void)
     return !tasks[TASK_LCD].paused;
 }
 
+/* The two landscape orientations preserve the same user ABI. The
+ * physical transform is a reversal of the retained row-major pixels.
+ * Never change either surface or overlay while LCDC owns it. */
+static void reverse_pixels(uint16_t *p,unsigned count)
+{
+    for (unsigned i=0,j=count?count-1:0; i<j; ++i,--j) {
+        uint16_t t=p[i]; p[i]=p[j]; p[j]=t;
+    }
+}
+
 void refresh(void)
 {
     int retired = lcd.state == LCD_ACTIVE;
@@ -251,6 +261,24 @@ void refresh(void)
      * the physical screen and keypad back to run fg. */
     static uint16_t *saved;
     static int saved_owner;
+    if (rotation!=requested_rotation) {
+        restore_base();
+        reverse_pixels(back,FRAME_BYTES/2);
+        if (saved) reverse_pixels(saved,FRAME_BYTES/2);
+        if (app_overlay.pixels) {
+            reverse_pixels(overlay_pixels,app_overlay.w*app_overlay.h);
+            app_overlay.x=WIDTH-app_overlay.x-app_overlay.w;
+            app_overlay.y=HEIGHT-app_overlay.y-app_overlay.h;
+        }
+        /* The physical last frame is now obsolete; a full redraw cannot
+         * confuse an old overlay patch with the rotated base. */
+        last_plane.pixels=NULL;
+        previous_valid=0;
+        overlay_pending=1;
+        rotation=requested_rotation;
+        dirty=1;
+        if (fb_owner && !paused) pending_frame=1;
+    }
     if (saved_owner && (!paused || saved_owner != fb_owner)) {
         if (saved && !pending_frame && saved_owner == fb_owner) {
             base_on_front = 0;
@@ -269,8 +297,17 @@ void refresh(void)
         fb_consume_pending();
         dirty = 1;
     }
-    int plane_changed = overlay_tick(app_overlay.pixels && paused_owner(overlay_owner));
+    int overlay_paused=app_overlay.pixels && paused_owner(overlay_owner);
     display_stats_tick(paused ? 0 : fb_owner);
+    /* Retire DMA before pacing. Keep pending scenes and overlay damage
+     * intact until a slot is available; static scenes generate no traffic. */
+    if (fb_owner && !paused && (!console_boot_active() || fb_has_frame) &&
+        (pending_frame || overlay_pending ||
+         overlay_visible != !!(app_overlay.pixels && !overlay_paused))) {
+        unsigned delay=presentation_delay();
+        if (delay) { tasks[TASK_LCD].next=uptime_ms+delay; return; }
+    }
+    int plane_changed = overlay_tick(overlay_paused);
     if (fb_owner && !paused) {
         /* Opening fb0 normally queues a clear frame. During the initial
          * login retain the real boot scene until the client writes pixels.

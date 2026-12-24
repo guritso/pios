@@ -22,8 +22,7 @@ static void fb_consume_pending(void)
 void fb_set_immediate(int enabled)
 {
     immediate_frame = enabled;
-    if (enabled && pending_frame && lcd.state != LCD_ACTIVE)
-        tasks[TASK_LCD].next = uptime_ms;
+    if (enabled && pending_frame) fb_present_kick();
 }
 
 int fb_open(int pid)
@@ -31,7 +30,7 @@ int fb_open(int pid)
     if (fb_owner) return -EBUSY_;
     fb_owner = pid;
     fb_has_frame = 0;
-    immediate_frame = 0;
+    immediate_frame = 1;
     base_on_front = 0;
     memset(back, 0, FRAME_BYTES);
     pending_frame = 1;
@@ -61,7 +60,6 @@ int fb_write(const void *buf, unsigned len)
     }
     fb_has_frame = 1;
     pending_frame = 1;
-    if (immediate_frame && lcd.state != LCD_ACTIVE)
-        tasks[TASK_LCD].next = uptime_ms;
+    if (immediate_frame || (fb_owner==wm_owner && wm_focus_immediate())) fb_present_kick();
     return len;
 }

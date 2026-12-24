@@ -2,8 +2,11 @@
 #include <stdint.h>
 
 enum { FB_WIDTH = 160, FB_HEIGHT = 128, FB_BYTES = FB_WIDTH * FB_HEIGHT * 2 };
-/* /dev/fb0 ioctl: argument 1 requests the next scheduler turn instead of
- * waiting for the normal display period; argument 0 restores the default. */
+/* /dev/fb0 ioctl: argument 1 requests event-driven presentation (subject
+ * to global policy and a free DMA slot); argument 0 withdraws the request.
+ * New physical owners default to event-driven presentation; explicitly
+ * selecting 0 keeps compatibility with the periodic physical writer. A
+ * window's 1 request is honored by its visible compositor's presenter. */
 enum { FBIO_IMMEDIATE = 0x4601, FBIO_WAIT_WRITABLE };
 /* /dev/fb0 wait: low 31 bits are the timeout in ms (0 to poll).
  * The optional high bit also watches the caller's owned /dev/input0 for
@@ -16,7 +19,7 @@ enum { FB_READY_WRITE = 1, FB_READY_INPUT = 2 };
  * submitted image, logical 160×128 rows of little-endian RGB565. */
 /* Read-only display statistics. ABI slots 1–3 formerly selected renderer
  * state; they are invalid. The two status layouts retain their wire format. */
-enum display_stats_op { DISPLAY_STATS_STATUS = 0, DISPLAY_STATS_TIMING = 4, DISPLAY_STATS_TRAFFIC = 5 };
+enum display_stats_op { DISPLAY_STATS_STATUS = 0, DISPLAY_STATS_TIMING = 4, DISPLAY_STATS_TRAFFIC = 5, DISPLAY_STATS_INFO = 6 };
 struct display_traffic {
     uint32_t mode, frames, pixels, osd_frames, timeouts;
 };
@@ -29,11 +32,27 @@ struct display_timing {
     uint32_t version, mode, submitted, completed, timeouts;
     uint32_t prepare_ms, start_ms, done_ms;
 };
+/* Physical mode and user policy are distinct. Unknown refresh is zero;
+ * DMA/LCM completion never implies physical vertical synchronization. */
+enum { DISPLAY_INFO_VERSION = 1, DISPLAY_FORMAT_RGB565 = 1,
+       DISPLAY_INFO_VSYNC = 1, DISPLAY_INFO_REFRESH_VALID = 2 };
+struct display_info {
+    uint32_t version,physical_width,physical_height,logical_width,logical_height;
+    uint32_t rotation,format,refresh_millihz,flags,max_fps;
+};
+enum { DISP_FPS_GET = 0x100, DISP_FPS_SET, DISP_ROTATION_SET,
+       DISP_MODE_GET_CONFIG, DISP_MODE_SET_CONFIG, DISP_FPS_MAX = 1000 };
 enum display_mode {
     DISP_QUERY, DISP_PIO, DISP_PIO_FULL, DISP_LCDC, DISP_DIRTY, DISP_OSD, DISP_MODES
 };
 #ifdef PIOS_DISPLAY_DRIVER
 int display_mode(unsigned mode);
+int display_mode_validate(unsigned mode);
+int display_control(unsigned op,unsigned value);
+void display_set_fps(unsigned fps);
+void display_rotation_request(unsigned degrees);
+void display_info_read(struct display_info *out);
+void fb_present_kick(void);
 void display_traffic_read(struct display_traffic *out);
 int display_capture(uint8_t *out);
 void display_status_read(struct display_status *out);

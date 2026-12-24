@@ -12,9 +12,19 @@ The persistent configuration is the device-wide microSD file
 ```ini
 dim=30
 off=60
+fps=0
+rotation=90
+mode=0
 ```
 
-Values are seconds; valid range is zero through 2,147,483 (the
+The original dim/off-only records remain valid. Optional `fps` (0 =
+unlimited, 1–1000), `rotation` (90 or 270 landscape), and `mode` (0 =
+default PIO, 1–5 = supported driver mode) share this file; default values
+may be omitted. Set these through `display fps`, `display rotation`, or
+`display mode`, or through System. The driver verifies support, saves the
+complete policy and then changes live output without resetting inactivity.
+
+The dim/off values are seconds; valid range is zero through 2,147,483 (the
 signed-wrap-safe millisecond interval). The system reads the record at
 physical-console startup. Missing or invalid records use the default
 disabled policy. A saved setting is staged, closed, read back and renamed

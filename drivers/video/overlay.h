@@ -12,7 +12,7 @@ static int overlay_owner, overlay_pending, overlay_visible;
 static void overlay_request(void)
 {
     overlay_pending = 1;
-    tasks[TASK_LCD].next = uptime_ms;
+    fb_present_kick();
 }
 
 int overlay_get_owner(void)

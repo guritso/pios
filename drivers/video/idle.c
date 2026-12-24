@@ -2,11 +2,14 @@
 #include <string.h>
 #include "pios.h"
 #include "pios/light.h"
+#define PIOS_DISPLAY_DRIVER
+#include "pios/display.h"
 #include "pios/proc.h"
 #include "pios/storage.h"
 #include "drivers/video/idle.h"
 
 static unsigned dim_after, off_after, last_activity, state;
+static unsigned saved_fps, saved_rotation = 90, saved_mode;
 static int initialized;
 static unsigned pulse_start, pulse_duration, pulse_percent;
 
@@ -23,7 +26,7 @@ static int read_uint(const char **p, unsigned *out)
     if (*s < '0' || *s > '9') return 0;
     while (*s >= '0' && *s <= '9') {
         unsigned digit = (unsigned)(*s++ - '0');
-        if (value > (LIGHT_IDLE_MAX_SECONDS - digit) / 10) return 0;
+        if (value > (UINT32_MAX - digit) / 10) return 0;
         value = value * 10 + digit;
     }
     *out = value;
@@ -31,18 +34,52 @@ static int read_uint(const char **p, unsigned *out)
     return 1;
 }
 
-static int parse_policy(const char *s, unsigned *dim, unsigned *off)
+/* The original two-field file remains valid. Accept optional fields in
+ * any order, comments and CRLF; reject duplicate/unknown fields and overflow. */
+static int parse_policy(const char *s, unsigned *dim, unsigned *off,
+                        unsigned *fps, unsigned *degrees, unsigned *mode)
 {
-    if (strncmp(s, "dim=", 4)) return 0;
-    s += 4;
-    if (!read_uint(&s, dim)) return 0;
-    if (*s == '\r') s++;
-    if (*s++ != '\n' || strncmp(s, "off=", 4)) return 0;
-    s += 4;
-    if (!read_uint(&s, off)) return 0;
-    if (*s == '\r') s++;
-    if (*s == '\n') s++;
-    return !*s && valid_policy(*dim, *off);
+    unsigned seen=0;
+    while (*s) {
+        while (*s==' ' || *s=='\t' || *s=='\r' || *s=='\n') ++s;
+        if (!*s) break;
+        if (*s=='#') { while (*s && *s!='\n') ++s; continue; }
+        unsigned bit, *out, n;
+        if (!strncmp(s,"dim=",4)) { bit=1; out=dim; n=4; }
+        else if (!strncmp(s,"off=",4)) { bit=2; out=off; n=4; }
+        else if (!strncmp(s,"fps=",4)) { bit=4; out=fps; n=4; }
+        else if (!strncmp(s,"rotation=",9)) { bit=8; out=degrees; n=9; }
+        else if (!strncmp(s,"mode=",5)) { bit=16; out=mode; n=5; }
+        else return 0;
+        if (seen&bit) return 0;
+        seen|=bit;
+        s+=n;
+        while (*s==' ' || *s=='\t') ++s;
+        if (!read_uint(&s,out)) return 0;
+        while (*s==' ' || *s=='\t') ++s;
+        if (*s=='#') while (*s && *s!='\n') ++s;
+        if (*s=='\r') ++s;
+        if (*s=='\n') ++s;
+        else if (*s) return 0;
+    }
+    return (seen&3)==3 && valid_policy(*dim,*off) && *fps<=DISP_FPS_MAX &&
+        (*degrees==90 || *degrees==270) && *mode<DISP_MODES;
+}
+
+/* Preserve the original byte layout for the default display policy. The
+ * worst-case canonical record fits the guarded SD writer's 64-byte limit. */
+static int save_policy(unsigned dim,unsigned off,unsigned fps,unsigned degrees,unsigned mode)
+{
+    char text[64];
+    int n=snprintf(text,sizeof text,"dim=%u\noff=%u\n",dim,off);
+    if (n<=0 || (unsigned)n>=sizeof text) return -EINVAL_;
+    if (fps) n+=snprintf(text+n,sizeof text-n,"fps=%u\n",fps);
+    if (n<=0 || (unsigned)n>=sizeof text) return -EINVAL_;
+    if (degrees!=90) n+=snprintf(text+n,sizeof text-n,"rotation=%u\n",degrees);
+    if (n<=0 || (unsigned)n>=sizeof text) return -EINVAL_;
+    if (mode) n+=snprintf(text+n,sizeof text-n,"mode=%u\n",mode);
+    if (n<=0 || (unsigned)n>=sizeof text) return -EINVAL_;
+    return sd_write_display_policy(text,(unsigned)n);
 }
 
 static unsigned effective(unsigned value)
@@ -95,20 +132,24 @@ void display_idle_init(void)
     initialized = 1;
     last_activity = uptime_ms;
     state = LIGHT_IDLE_AWAKE;
-    char text[64];
-    unsigned dim, off;
+    char text[256];
+    unsigned dim=0, off=0, fps=0, degrees=90, mode=0;
     int n = sd_read_display_policy(text, sizeof text - 1);
     if (n < 0) {
         if (n != -ENOENT_) klog("display", "idle policy", errno_text(n));
         return;
     }
     text[n] = 0;
-    if (!parse_policy(text, &dim, &off)) {
-        klog("display", "idle policy", "invalid; disabled");
+    if (!parse_policy(text,&dim,&off,&fps,&degrees,&mode)) {
+        klog("display", "policy", "invalid; defaults");
         return;
     }
-    dim_after = dim;
-    off_after = off;
+    dim_after=dim; off_after=off;
+    saved_fps=fps; saved_rotation=degrees; saved_mode=mode;
+    display_set_fps(fps);
+    display_rotation_request(degrees);
+    if (mode && display_mode(mode)<0)
+        klog("display","saved mode","unsupported; keeping PIO");
 }
 
 void display_idle_tick(void)
@@ -154,14 +195,48 @@ int display_idle_control(unsigned op, unsigned dim_seconds, unsigned off_seconds
         break;
     default: return -EINVAL_;
     }
-    char text[64];
-    int n = snprintf(text, sizeof text, "dim=%u\noff=%u\n", dim_seconds, off_seconds);
-    if (n <= 0 || (unsigned)n >= sizeof text) return -EINVAL_;
-    int rc = sd_write_display_policy(text, (unsigned)n);
+    int rc = save_policy(dim_seconds,off_seconds,saved_fps,saved_rotation,saved_mode);
     if (rc < 0) return rc; /* Do not change live policy unless saved. */
     dim_after = dim_seconds;
     off_after = off_seconds;
     last_activity = uptime_ms;
     if (state != LIGHT_IDLE_AWAKE) apply_state(LIGHT_IDLE_AWAKE);
     return 0;
+}
+
+/* One authoritative configuration owner: the existing idle storage path.
+ * Legacy display modes remain immediate/volatile. New operations persist
+ * before changing a live display setting, and do not reset inactivity. */
+int display_control(unsigned op,unsigned value)
+{
+    if (op<DISP_MODES) return display_mode(op);
+    display_idle_init();
+    unsigned fps=saved_fps, degrees=saved_rotation, mode=saved_mode;
+    switch (op) {
+    case DISP_FPS_GET: return (int)fps;
+    case DISP_MODE_GET_CONFIG: return (int)mode;
+    case DISP_FPS_SET:
+        if (value>DISP_FPS_MAX) return -EINVAL_;
+        fps=value; break;
+    case DISP_ROTATION_SET:
+        if (value!=90 && value!=270) return -EINVAL_;
+        degrees=value; break;
+    case DISP_MODE_SET_CONFIG: {
+        if (value>=DISP_MODES) return -EINVAL_;
+        int rc=display_mode_validate(value ? value : DISP_PIO);
+        if (rc<0) return rc;
+        mode=value; break;
+    }
+    default: return -EINVAL_;
+    }
+    if (fps!=saved_fps || degrees!=saved_rotation || mode!=saved_mode) {
+        int rc=save_policy(dim_after,off_after,fps,degrees,mode);
+        if (rc<0) return rc;
+        saved_fps=fps; saved_rotation=degrees; saved_mode=mode;
+    }
+    /* A repeated SET is also a request to reapply the stored value. */
+    if (op==DISP_FPS_SET) { display_set_fps(fps); return (int)fps; }
+    if (op==DISP_ROTATION_SET) { display_rotation_request(degrees); return (int)degrees; }
+    int rc=display_mode(mode ? mode : DISP_PIO);
+    return rc<0 ? rc : (int)mode;
 }

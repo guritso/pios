@@ -56,18 +56,17 @@ __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
 
 Each write submits one 40,960-byte RGB565 little-endian frame. Rows run
 left to right from the top left with a 320-byte stride. The kernel rotates
-the image for the 128×160 panel and presents the latest complete frame on
-the next LCD task pass. Its nominal interval is 40 ms. Writes can replace
-an unpresented frame. Closing immediately can discard the last frame.
+the image for the 128×160 panel and schedules the latest complete frame as soon
+as the presentation slot is free. Writes can replace an unpresented frame. Closing immediately can discard the last frame.
 Nonzero partial or oversized writes return EINVAL. There is no mmap,
 mode switching, window server or Linux ioctl compatibility.
 
-An app can opt into immediate scheduling with the PiOS-specific
-`sys_ioctl(fb, FBIO_IMMEDIATE, (void *)1)`. This makes a newly submitted
-frame eligible on the next scheduler turn instead of waiting for the 40 ms
-display task. It does not queue every frame, synchronize to panel scanout,
-or set a refresh rate. Pass 0 to restore the normal policy; closing the
-descriptor resets the option. Apps that do not opt in keep the default.
+Event-driven presentation is the default for a new physical owner. The
+PiOS-specific `sys_ioctl(fb, FBIO_IMMEDIATE, (void *)1)` explicitly requests
+it, also for a visible virtual framebuffer used by the compositor. Value 0
+withdraws the request; a physical owner can choose the legacy periodic
+policy. An output FPS cap and the actual hardware busy state still apply.
+This is not a physical panel synchronization request or a per-frame queue.
 
 Keep simulation steps independent of display submission. For an example
 with interpolation, cooperative yields and fallback on older kernels, see
@@ -150,7 +149,19 @@ mode, cumulative submitted frames, RGB565 pixel count, hardware overlay
 submissions and timeouts. Counters are unsigned 32-bit values since boot.
 Compare differences over a measurement interval. Pixel counts exclude
 command traffic, memory reads and writes. Changing the mode waits for
-outstanding transfers to retire. The setting is volatile.
+outstanding transfers to retire. The traditional `display MODE` command is
+volatile; `display mode MODE` stores a requested mode for subsequent boots.
+`display mode default` restores PIO.
+
+`display info` reports physical and logical resolution, RGB565, rotation,
+refresh only if physically verified, and the configured FPS limit.
+`display fps 0` (or `unlimited`) removes the software cap; values 1–1000
+set a conservative minimum interval between physical graphics submissions.
+`display rotation 90` and `display rotation 270` select the landscape
+orientation without changing the application surface. These settings persist
+in the existing [display policy](display-idle.md) file; unsupported modes are
+rejected. A physical scan refresh in Hz is separate from completed LCDC
+transfers. VSync is reported unverified unless real TE/FMARK evidence exists.
 
 | Command | Output path |
 | --- | --- |
@@ -182,8 +193,8 @@ task. The driver checks raw DONE on a 4 ms fallback if the IRQ has not
 arrived. Only the first IRQ retirement is logged; no drawing, copying or
 network work runs in the IRQ handler. The HUD and FMARK setup are unchanged.
 Other panel profiles keep the line writer.
-`FBIO_IMMEDIATE` requests the next available presentation; it does not
-impose a frame-rate limit. Apps can opt in to `FBIO_WAIT_WRITABLE` on their
+`FBIO_IMMEDIATE` requests the next available presentation, subject to the
+configured output cap and transfer ownership. Apps can opt in to `FBIO_WAIT_WRITABLE` on their
 open framebuffer before drawing again. The lower 31 bits of the argument
 are a timeout in milliseconds (zero polls); `FB_WAIT_INPUT` also wakes for
 key presses and releases. The return mask distinguishes `FB_READY_WRITE`

@@ -12,16 +12,42 @@
 static struct scanout lcd = {.state = LCD_PIO};
 static unsigned requested_mode = DISP_PIO, active_mode = DISP_PIO;
 static int lcdc_failed;
+static unsigned requested_rotation=1, max_fps, present_interval, last_present_ms;
+static int present_valid;
+
+int display_mode_validate(unsigned mode)
+{
+    if (!mode || mode>=DISP_MODES) return -EINVAL_;
+    if (mode>=DISP_LCDC) {
+        if (platform!=VITA_BOARD || !vita_lcdc_supported()) return -ENODEV_;
+        if (lcdc_failed) return -EIO_;
+    }
+    return 0;
+}
 
 __attribute__((noinline, used)) int display_mode(unsigned mode)
 {
-    if (mode >= DISP_MODES) return -EINVAL_;
     if (!mode) return requested_mode;
-    if (platform != VITA_BOARD || !vita_lcdc_supported()) return -ENODEV_;
-    if (mode >= DISP_LCDC && lcdc_failed) return -EIO_;
-    requested_mode = mode;
-    tasks[TASK_LCD].next = uptime_ms;
-    return mode;
+    int rc=display_mode_validate(mode);
+    if (rc<0) return rc;
+    requested_mode=mode;
+    tasks[TASK_LCD].next=uptime_ms;
+    return (int)mode;
+}
+
+void display_set_fps(unsigned fps)
+{
+    max_fps=fps;
+    /* Round up, never exceeding the configured rate on a millisecond clock.
+     * No panel timing guarantee is implied by this software output cap. */
+    present_interval=fps ? (1000u+fps-1u)/fps : 0;
+    tasks[TASK_LCD].next=uptime_ms;
+}
+
+void display_rotation_request(unsigned degrees)
+{
+    requested_rotation=degrees/90;
+    tasks[TASK_LCD].next=uptime_ms;
 }
 static uint16_t pixels[WIDTH * HEIGHT] __attribute__((aligned(32)));
 static uint16_t scan_pixels[WIDTH * HEIGHT] __attribute__((aligned(32)));
@@ -58,6 +84,33 @@ __attribute__((noinline, used)) static void line_at(int x, int y, const char *te
 }
 
 #include "drivers/video/metrics.h"
+static unsigned presentation_delay(void)
+{
+    if (!present_interval || !present_valid) return 0;
+    unsigned elapsed=display_now()-last_present_ms;
+    return elapsed>=present_interval ? 0 : present_interval-elapsed;
+}
+
+/* Scheduler deadlines use uptime's epoch; physical transfer timestamps
+ * use the SDK timer's epoch. Only the relative delay crosses that boundary. */
+void fb_present_kick(void)
+{
+    if (lcd.state!=LCD_ACTIVE)
+        tasks[TASK_LCD].next=uptime_ms+(fb_owner ? presentation_delay() : 0);
+}
+
+static void presentation_started(unsigned now)
+{
+    last_present_ms=now;
+    present_valid=1;
+}
+
+void display_info_read(struct display_info *out)
+{
+    *out=(struct display_info){DISPLAY_INFO_VERSION,WIDTH,HEIGHT,FB_WIDTH,FB_HEIGHT,
+        rotation*90,DISPLAY_FORMAT_RGB565,0,0,max_fps};
+}
+
 #include "drivers/video/overlay.h"
 
 static uint16_t last_plane_pixels[PIOS_OVERLAY_MAX_PIXELS];
@@ -255,10 +308,12 @@ static void present(int base_changed)
         ++lcd_timing.submitted;
         submitted_pixels += (d.right - d.x) * (d.bottom - d.y);
         submitted_osd += hardware;
+        presentation_started(display_now());
         scanout_start(&lcd, previous_frame + d.y * WIDTH + d.x);
     } else {
         if (scene || overlay) {
             unsigned started = display_now();
+            presentation_started(started);
             ++lcd_timing.submitted;
             lcd_submit(frame, previous_valid ? previous_frame : NULL, plane, old);
             unsigned finished = display_now();

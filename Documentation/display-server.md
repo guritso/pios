@@ -53,7 +53,12 @@ Writes retain the latest frame. Changed rows accumulate in one damage box; a
 client that paints many times before the box is consumed does not create a
 per-frame queue. A read of a smaller rectangle does **not** clear larger dirty
 state: the server is notified again. A copy covering the accumulated damage
-acknowledges it. Unchanged frames cause no damage event. An app that opts into
+acknowledges it. Unchanged frames cause no damage event. The compositor waits for a writable
+physical submission slot before copying and acknowledging client damage.
+A focused client's immediate-presentation request is honored; the physical
+output owner normally uses event-driven scheduling. A global output cap can
+be set without waking/rendering unchanged surfaces. Keys interrupt waits.
+An app that opts into
 `FBIO_WAIT_WRITABLE` sleeps for its pending frame to be consumed, subject to its
 timeout; this is not a display-refresh measurement. Closing either physical
 device or the server handle invalidates old client endpoints, releases surfaces
@@ -90,3 +95,6 @@ check` cover the owner-scoped PTY and standalone app.
 `make check-screenshot-shortcut` compares actual offline PNG pixels from the
 TTY, a direct game and a server-composed client, plus the physical SOS escape.
 Physical-device performance and LCD refresh rate are separate measurements.
+The HUD counts distinct completed physical scenes, not submitted drawing
+calls or the panel's refresh rate; its CPU field refers to the physical
+output owner (the compositor in a graphical session).

@@ -15,8 +15,8 @@ SH_ELF = arm/sh_user.elf
 APP_OBJS1 += arm/app/battery.o
 APP_OBJS1 += arm/app/keylight.o
 APP_OBJS1 += arm/app/windows.o arm/app/idle.o
-arm/app/idle.o arm/app/console.o arm/app/proc.o: ../drivers/video/idle.h ../include/pios/light.h
-arm/app/windows.o arm/app/fd.o arm/app/proc.o arm/app/console.o arm/app/events.o: ../include/pios/wm.h ../drivers/video/windows.h
+arm/app/idle.o arm/app/console.o arm/app/proc.o: ../drivers/video/idle.h ../include/pios/light.h ../include/pios/display.h
+arm/app/windows.o arm/app/fd.o arm/app/proc.o arm/app/console.o arm/app/events.o: ../include/pios/wm.h ../drivers/video/windows.h ../include/pios/display.h
 APP_ELF = arm/applets.elf
 arm/app/keylight.o arm/app/proc.o $(APP_ELF): ../include/pios/light.h
 arm/app/keylight.o arm/app/proc.o arm/app/console.o: ../drivers/input/keylight.h

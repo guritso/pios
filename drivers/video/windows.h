@@ -12,6 +12,8 @@ void wm_close_client(int pid,unsigned type);
 int wm_write(int pid,const void *buf,unsigned len);
 int wm_read(int pid,void *buf,unsigned len);
 int wm_writable(int pid);
+int wm_set_immediate(int pid,unsigned enabled);
+int wm_focus_immediate(void);
 int wm_input_pending(int pid);
 int wm_next(struct wm_client *r);
 int wm_focus(uint32_t target);
