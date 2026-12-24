@@ -2543,6 +2543,17 @@ __attribute__((noinline)) static void handle_io_syscall(struct trapframe *tf)
         if (!rc && copy_to_user(current,tf->r[1],&st,sizeof st))rc=-EFAULT_;
         tf->r[0]=rc;break;
     }
+    case SYS_FSYNC:
+        tf->r[0]=(uint32_t)fd_fsync(current,(int)tf->r[0]);break;
+    case SYS_FTRUNCATE:
+        tf->r[0]=(uint32_t)fd_ftruncate(current,(int)tf->r[0],(int32_t)tf->r[1]);break;
+    case SYS_RENAME_NOREPLACE: {
+        char src[PROC_PATH], dst[PROC_PATH];
+        int rc=copy_string_from_user(current,tf->r[0],src,sizeof src);
+        if(!rc)rc=copy_string_from_user(current,tf->r[1],dst,sizeof dst);
+        if(!rc)rc=vfs_rename_noreplace(current,src,dst);
+        tf->r[0]=(uint32_t)rc;break;
+    }
     case SYS_CLOSE:
         tf->r[0] = (uint32_t)fd_close(current, (int)tf->r[0]);
         proc_wake_blocked();
@@ -3286,6 +3297,9 @@ static void handle_syscall(struct trapframe *tf)
     case SYS_STAT:
     case SYS_ACCESS:
     case SYS_FSTAT:
+    case SYS_FSYNC:
+    case SYS_FTRUNCATE:
+    case SYS_RENAME_NOREPLACE:
     case SYS_CLOSE:
     case SYS_FDTYPE:
     case SYS_PIPE2:

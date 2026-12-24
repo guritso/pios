@@ -23,6 +23,7 @@ struct kfile {
     uint8_t flags;
     unsigned refs;
     struct pios_stat stat;
+    uint32_t beyond; /* Logical offset past EOF, shared by dup/fork. */
     FIL fil;
 };
 
@@ -840,6 +841,68 @@ int fd_open(struct proc *p, const char *path, int flags)
     return fd;
 }
 
+/* FatFs f_lseek beyond EOF allocates undefined bytes. Explicitly fill
+ * gaps with zeros, and never extend just to restore a file position. */
+static uint32_t fat_offset(struct kfile *slot)
+{
+    return slot->beyond ? slot->beyond : (uint32_t)f_tell(&slot->fil);
+}
+static int fat_position(struct kfile *slot, uint32_t pos)
+{
+    if (pos>f_size(&slot->fil)) {
+        slot->beyond=pos;
+        return 0;
+    }
+    int rc=map_fr(f_lseek(&slot->fil,pos));
+    if(!rc)slot->beyond=0;
+    return rc;
+}
+static int fat_extend(struct kfile *slot, uint32_t size)
+{
+    static const unsigned char zero[512];
+    FIL *f=&slot->fil;
+    FRESULT fr=f_lseek(f,f_size(f));
+    if(fr)return map_fr(fr);
+    while(f_size(f)<size){
+        unsigned n=size-(uint32_t)f_size(f);
+        if(n>sizeof zero)n=sizeof zero;
+        UINT done=0;
+        fr=f_write(f,zero,n,&done);
+        if(fr)return map_fr(fr);
+        if(done!=n)return -ENOSPC_;
+    }
+    return 0;
+}
+static struct kfile *fat_fd(struct proc *p,int fd)
+{
+    if(!p||(unsigned)fd>=MAX_FDS||p->fds[fd].type!=FD_FAT)return NULL;
+    unsigned i=p->fds[fd].index;
+    return i<MAX_OPEN_FILES&&kfiles[i].used?&kfiles[i]:NULL;
+}
+int fd_fsync(struct proc *p,int fd)
+{
+    struct kfile *slot=fat_fd(p,fd);
+    if(!slot)return -EBADF_;
+    return map_fr(f_sync(&slot->fil));
+}
+int fd_ftruncate(struct proc *p,int fd,int32_t size)
+{
+    struct kfile *slot=fat_fd(p,fd);
+    if(!slot||!fd_writable(&p->fds[fd]))return -EBADF_;
+    if(size<0)return -EINVAL_;
+    uint32_t pos=fat_offset(slot);
+    int rc=0;
+    if((uint32_t)size<f_size(&slot->fil)){
+        FRESULT fr=f_lseek(&slot->fil,(FSIZE_t)size);
+        if(!fr)fr=f_truncate(&slot->fil);
+        rc=map_fr(fr);
+    }else if((uint32_t)size>f_size(&slot->fil)){
+        rc=fat_extend(slot,(uint32_t)size);
+    }
+    int restored=fat_position(slot,pos);
+    return rc?rc:restored;
+}
+
 long fd_read(struct proc *p, int fd, void *buf, uint32_t len)
 {
     if (!p || fd < 0 || fd >= MAX_FDS || p->fds[fd].type == FD_NONE)
@@ -881,8 +944,13 @@ long fd_read(struct proc *p, int fd, void *buf, uint32_t len)
     if (e->type == FD_FAT) {
         if (e->index >= MAX_OPEN_FILES || !kfiles[e->index].used)
             return -EBADF_;
+        struct kfile *slot=&kfiles[e->index];
+        if(slot->beyond){
+            if(slot->beyond>=f_size(&slot->fil))return 0;
+            int rc=fat_position(slot,slot->beyond);if(rc)return rc;
+        }
         UINT n = 0;
-        FRESULT rc = f_read(&kfiles[e->index].fil, buf, (UINT)len, &n);
+        FRESULT rc = f_read(&slot->fil, buf, (UINT)len, &n);
         if (rc)
             return map_fr(rc);
         return n;
@@ -919,13 +987,19 @@ long fd_write(struct proc *p, int fd, const void *buf, uint32_t len)
     if (e->type == FD_FAT) {
         if (e->index >= MAX_OPEN_FILES || !kfiles[e->index].used)
             return -EBADF_;
-        if (kfiles[e->index].flags & O_APPEND) {
-            FRESULT rc = f_lseek(&kfiles[e->index].fil, f_size(&kfiles[e->index].fil));
-            if (rc)
-                return map_fr(rc);
+        struct kfile *slot=&kfiles[e->index];
+        if(!len)return 0;
+        if(slot->flags&O_APPEND){
+            int rc=fat_position(slot,(uint32_t)f_size(&slot->fil));if(rc)return rc;
+        }else if(slot->beyond){
+            uint32_t pos=slot->beyond;
+            int rc=0;
+            if(pos>f_size(&slot->fil))rc=fat_extend(slot,pos);
+            if(!rc)rc=fat_position(slot,pos);
+            if(rc)return rc;
         }
         UINT n = 0;
-        FRESULT rc = f_write(&kfiles[e->index].fil, buf, (UINT)len, &n);
+        FRESULT rc = f_write(&slot->fil, buf, (UINT)len, &n);
         if (rc)
             return map_fr(rc);
         return n;
@@ -954,24 +1028,22 @@ long fd_lseek(struct proc *p, int fd, int32_t offset, int whence)
     if (e->type == FD_FAT) {
         if (e->index >= MAX_OPEN_FILES || !kfiles[e->index].used)
             return -EBADF_;
-        FIL *f = &kfiles[e->index].fil;
+        struct kfile *slot=&kfiles[e->index];
+        FIL *f = &slot->fil;
         long long size = (long long)f_size(f);
         long long base;
         if (whence == SEEK_SET_)
             base = 0;
         else if (whence == SEEK_CUR_)
-            base = (long long)f_tell(f);
+            base = (long long)fat_offset(slot);
         else if (whence == SEEK_END_)
             base = size;
         else
             return -EINVAL_;
         long long pos = base + offset;
-        if (pos < 0 || pos > size)
-            return -EINVAL_;
-        FRESULT rc = f_lseek(f, (FSIZE_t)pos);
-        if (rc)
-            return map_fr(rc);
-        return (long)pos;
+        if(pos<0 || pos>INT32_MAX)return -EINVAL_;
+        int rc=fat_position(slot,(uint32_t)pos);
+        return rc?rc:(long)pos;
     }
     if (e->type == FD_VIRTUAL) {
         if (e->index >= MAX_OPEN_FILES || !kvirts[e->index].used)

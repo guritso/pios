@@ -905,6 +905,31 @@ int vfs_umount(const char *path)
     return -EINVAL_;
 }
 
+/* Exact destination path only. Never overwrite or reinterpret a directory
+ * as the destination parent. FAT offers no native atomic replacement. */
+int vfs_rename_noreplace(struct proc *p,const char *source,const char *destination)
+{
+    char src[PATH_CAP],src_nat[PATH_CAP],dst[PATH_CAP],dst_nat[PATH_CAP];
+    int rc=resolve_path(p,source,src,src_nat);
+    if(rc)return rc;
+    rc=resolve_path(p,destination,dst,dst_nat);
+    if(rc)return rc;
+    if(mount_root_path(src)||mount_root_path(dst)||vfs_tmp_protected(src)||vfs_tmp_protected(dst))
+        return -EBUSY_;
+    if(stock_path(src)||stock_path(dst))return -EROFS_;
+    if(src_nat[0]!=dst_nat[0] || (src_nat[0]=='0'+SD&&!tmp_path(src)&&tmp_path(dst)))return -EXDEV_;
+    if(copy_busy())return -EBUSY_;
+    fs_init();
+    FILINFO info;
+    FRESULT fr=f_stat(src_nat,&info);
+    if(fr)return fs_errno(fr);
+    if(!strcmp(src_nat,dst_nat))return 0;
+    if((info.fattrib&AM_DIR)&&descendant(src_nat,dst_nat))return -EINVAL_;
+    fr=f_stat(dst_nat,&info);
+    if(!fr)return -EEXIST_;
+    if(fr!=FR_NO_FILE)return fs_errno(fr);
+    return fs_errno(f_rename(src_nat,dst_nat));
+}
 int vfs_move(struct proc *p, const char *src_in, const char *dst_in, int move)
 {
     char src[PATH_CAP], src_nat[PATH_CAP], dst[PATH_CAP], dst_nat[PATH_CAP];
