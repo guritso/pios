@@ -6,7 +6,7 @@ PY = uv run --no-project --with unicorn --with pynacl python -B
 LEGACY_PY = PIOS_ARM_BUILD=build-legacy $(PY)
 CORE = mm/heap.c mm/page.c kernel/sched.c kernel/log.c kernel/swap.c usr/shell.c fs/time.c fs/block.c fs/bin.c fs/vfs.c fs/fstab.c fs/copy.c drivers/mtd/nv.c tools/media.c vendor/fatfs/ff.c vendor/fatfs/ffunicode.c net/remote.c net/queue.c net/repository.c net/package.c crypto/monocypher.c
 FLAGS = -I. -Iinclude -std=c11 -Wall -Wextra -Werror -O2
-CORE += drivers/power/battery.c
+CORE += drivers/power/battery.c drivers/power/vibrator.c
 .PHONY: all arm legacy-arm check check-proc boot verify clean
 all: arm
 build:

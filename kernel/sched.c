@@ -4,6 +4,7 @@
 #include "net/bluetooth/channel.h"
 #endif
 #include "pios/storage.h"
+#include "drivers/power/vibrator.h"
 #include "pios.h"
 #include "pios/net.h"
 #ifdef PIOS_PAN
@@ -62,6 +63,7 @@ __attribute__((noinline, used)) void schedule(unsigned now)
 {
     static int started, link;
     uptime_ms = now;
+    vibrator_tick();
     if (!started) {
         klog("kernel", "scheduler", "ready");
         console_boot_status(0, "Started", "scheduler");

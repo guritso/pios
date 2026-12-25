@@ -12,6 +12,7 @@
 #include "pios/storage.h"
 #include "pios/layout.h"
 #include "pios/proc.h"
+#include "drivers/power/vibrator.h"
 #include "drivers/bluetooth/bluetooth.h"
 #ifndef PIOS_PAN
 #include "net/bluetooth/channel.h"
@@ -125,6 +126,7 @@ int main(void)
 #endif
     sys_data.page_reset = 1;
     sys_start();
+    vibrator_shutdown(); /* Turn off inherited motor before provisioning. */
     /* sys_start applies the loader's brightness. Use that same value for
        every subsequent query and keypad adjustment. */
     light = sys_data.brightness;
@@ -144,6 +146,7 @@ int main(void)
     console_boot_status(ready ? 0 : -1, ready ? "Provisioned" : "Provision", "BT");
     refresh(); /* Offer an actual startup frame; a busy LCD returns immediately. */
     fstab_boot();
+    vibrator_init();
 #ifdef PIOS_PAN
     if (ready) {
         service_register(&bluetooth_service);
@@ -164,6 +167,7 @@ int main(void)
 #ifdef PIOS_PAN
     audio_shutdown();
 #endif
+    vibrator_shutdown();
     start = sys_timer_ms();
     while (sys_timer_ms() - start < 250)
         radio();

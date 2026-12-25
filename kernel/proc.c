@@ -18,6 +18,7 @@
 #include "pios.h"
 #include "pios/light.h"
 #include "drivers/input/keylight.h"
+#include "drivers/power/vibrator.h"
 #include "drivers/video/idle.h"
 #include "pios/bin.h"
 #include "crypto/monocypher.h"
@@ -3287,6 +3288,9 @@ __attribute__((noinline)) static void handle_other_syscall(struct trapframe *tf)
         tf->r[0]=(uint32_t)audio_control(tf->r[0],tf->r[1],tf->r[2]);
         break;
 #endif
+    case SYS_VIBRATE:
+        tf->r[0] = (uint32_t)vibrator_control(tf->r[0],tf->r[1],tf->r[2]);
+        break;
     case SYS_LIGHT: {
         unsigned n = tf->r[0];
         int rc = 0;

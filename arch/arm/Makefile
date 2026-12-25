@@ -3,6 +3,7 @@ OBJDIR = arm
 vpath %.c ../drivers/tty ../drivers/input ../init ../kernel ../mm ../usr ../drivers ../drivers/mmc ../drivers/mtd ../vendor/fatfs ../drivers/bluetooth ../net/bluetooth ../net ../fs ../crypto ../arch/arm
 vpath %.s ../arch/arm
 vpath battery.c ../drivers/power
+vpath vibrator.c ../drivers/power
 vpath windows.c ../drivers/video
 vpath idle.c ../drivers/video
 TWO_STAGE = 0
@@ -12,7 +13,8 @@ LEGACY_REMOTE = remote.o
 endif
 APP_OBJS1 = $(addprefix arm/app/,main.o heap.o page.o oom_kill.o proc.o proc_status.o restrict.o cred.o permission.o pty.o swap.o mmu.o trap.o update.o bluetooth.o $(LEGACY_CHANNEL) sched.o log.o shell.o time.o block.o bin.o vfs.o fstab.o fd.o copy.o nv.o media.o sd_ro.o ff.o ffunicode.o $(LEGACY_REMOTE) queue.o repository.o package.o monocypher.o console.o events.o)
 SH_ELF = arm/sh_user.elf
-APP_OBJS1 += arm/app/battery.o
+APP_OBJS1 += arm/app/battery.o arm/app/vibrator.o
+arm/app/vibrator.o arm/app/main.o arm/app/sched.o arm/app/proc.o: ../drivers/power/vibrator.h ../include/pios/vibrator.h
 APP_OBJS1 += arm/app/keylight.o
 APP_OBJS1 += arm/app/windows.o arm/app/idle.o
 arm/app/idle.o arm/app/console.o arm/app/proc.o: ../drivers/video/idle.h ../include/pios/light.h ../include/pios/display.h

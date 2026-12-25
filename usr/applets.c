@@ -4,6 +4,7 @@
 #include "pios/service.h"
 #include "pios/display.h"
 #include "pios/light.h"
+#include "pios/vibrator.h"
 #include "pios/tty.h"
 #include "pios/clock.h"
 #include "pios/audio.h"
@@ -1184,6 +1185,25 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
         } else cmd_network(app, argc, argv);
         break;
     case APP_jobs: display(sys_job(cbuf, sizeof cbuf)); break;
+    case APP_vibrate: {
+        unsigned op=VIBRATE_STATUS, value=0;
+        if (argc>2) { fail(-EINVAL_); break; }
+        if (argc==2 && !str_eq(arg,"status")) {
+            if (str_eq(arg,"off")) op=VIBRATE_STOP;
+            else if (str_eq(arg,"enable")) { op=VIBRATE_ENABLE; value=1; }
+            else if (str_eq(arg,"disable")) op=VIBRATE_ENABLE;
+            else if (parse_u32(arg,&value) && value && value<=VIBRATE_MAX_MS)
+                op=VIBRATE_PULSE;
+            else { fail(-EINVAL_); break; }
+        }
+        int rc=svc3(SYS_VIBRATE,op,value,0);
+        if (rc<0) fail(rc);
+        else if (op==VIBRATE_STATUS) {
+            put(rc&VIBRATE_ENABLED?"vibration enabled, ":"vibration disabled, ");
+            put(rc&VIBRATE_ACTIVE?"active\n":"inactive\n");
+        } else mutation_ok();
+        break;
+    }
     case APP_light:
         if (str_eq(arg, "keys")) cmd_keylight(argc, argv);
         else if (argc == 1 || (argc == 2 && str_eq(arg, "status"))) {
