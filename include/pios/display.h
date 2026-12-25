@@ -62,6 +62,9 @@ extern int fb_owner;
 int fb_open(int pid);
 void fb_close(void);
 int fb_write(const void *buf, unsigned len);
+/* Internal scheduler-only path: page-backed logical RGB565 surface,
+ * immutable during this call. LCDC never sees these pages. */
+int fb_write_pages(const uintptr_t *pages, const uint32_t *rows);
 void fb_set_immediate(int enabled);
 int fb_writable(void);
 #endif

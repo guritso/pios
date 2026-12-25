@@ -301,14 +301,16 @@ void refresh(void)
     display_stats_tick(paused ? 0 : fb_owner);
     /* Retire DMA before pacing. Keep pending scenes and overlay damage
      * intact until a slot is available; static scenes generate no traffic. */
+    int direct_damage = !paused && wm_direct_pending();
     if (fb_owner && !paused && (!console_boot_active() || fb_has_frame) &&
-        (pending_frame || overlay_pending ||
+        (pending_frame || direct_damage || overlay_pending ||
          overlay_visible != !!(app_overlay.pixels && !overlay_paused))) {
         unsigned delay=presentation_delay();
         if (delay) { tasks[TASK_LCD].next=uptime_ms+delay; return; }
     }
     int plane_changed = overlay_tick(overlay_paused);
     if (fb_owner && !paused) {
+        if (!pending_frame && direct_damage) wm_direct_prepare();
         /* Opening fb0 normally queues a clear frame. During the initial
          * login retain the real boot scene until the client writes pixels.
          * A client waiting for writability must still be able to proceed. */
@@ -322,6 +324,7 @@ void refresh(void)
             if (pending_frame) console_boot_handoff();
             fb_consume_pending();
         }
+        if(wm_direct_pending()) fb_present_kick();
         return;
     }
     char dir[PATH_CAP], prompt_text[PATH_CAP + 3];

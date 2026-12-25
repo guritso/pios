@@ -18,16 +18,43 @@ struct window {
     unsigned char video, input, tick, reset, head, count, routes, immediate;
     struct input_event keys[NKEYS];
     uintptr_t pages[NPAGES];
+    uint32_t rows[FB_HEIGHT/32];
 };
 static struct window *windows;
 int wm_owner;
 static int focused;
+static int direct_pid;
 static unsigned pending, text_generation;
 
 static struct window *findwin(int pid)
 {
     for(struct window *w=windows;w;w=w->next) if(w->pid==pid) return w;
     return NULL;
+}
+
+static void full_damage(struct window *w)
+{
+    w->first=0; w->end=FB_HEIGHT;
+    memset(w->rows,0xff,sizeof w->rows);
+}
+
+static void ack_damage(struct window *w)
+{
+    w->first=w->end=0;
+    memset(w->rows,0,sizeof w->rows);
+    proc_fb_wake(w->pid);
+}
+
+static void notify(unsigned bits);
+
+void wm_direct_cancel(void)
+{
+    struct window *w=findwin(direct_pid);
+    direct_pid=0;
+    if(w && w->video) {
+        full_damage(w); /* COPY consumers need a complete new base. */
+        notify(WM_DAMAGE);
+    }
 }
 
 static void notify(unsigned bits)
@@ -92,7 +119,7 @@ int wm_open_client(struct proc *p,unsigned type)
                 return -ENOMEM_;
             }
         }
-        w->video=1; w->immediate=0; w->first=0; w->end=FB_HEIGHT; w->revision++;
+        w->video=1; w->immediate=0; full_damage(w); w->revision++;
         notify(WM_CHANGE|WM_DAMAGE);
     } else if(type==FD_WINPUT) {
         if(w->input) return -EBUSY_;
@@ -106,6 +133,7 @@ void wm_close_client(int pid,unsigned type)
     struct window *w=findwin(pid);
     if(!w) return;
     if(type==FD_WFB && w->video) {
+        if(direct_pid==pid) direct_pid=0;
         free_pages(w); w->video=0; w->immediate=0;
         if(focused==pid) {focused=0; ++text_generation;}
         notify(WM_CHANGE);
@@ -119,7 +147,7 @@ void wm_close_client(int pid,unsigned type)
 void wm_release(int pid)
 {
     if(!wm_owner || wm_owner!=pid) return;
-    wm_owner=focused=pending=0; ++text_generation;
+    wm_owner=focused=direct_pid=pending=0; ++text_generation;
     /* Tombstone every outstanding session FD before freeing pages. Neither an
      * old descriptor nor an inherited one may affect a replacement session. */
     proc_wm_revoke();
@@ -130,6 +158,17 @@ void wm_release(int pid)
         drop(w);
     }
     proc_wake_blocked();
+}
+
+/* Aligned rows are compared a word at a time on ARM9. Syscall buffers
+ * need not be word aligned, and may straddle pages. */
+typedef uint32_t alias_word __attribute__((may_alias));
+static int row_diff(const void *a,const void *b,unsigned n)
+{
+    if(((uintptr_t)a|(uintptr_t)b|n)&3u) return memcmp(a,b,n)!=0;
+    const alias_word *x=a,*y=b;
+    for(unsigned i=0;i<n/4;i++) if(x[i]!=y[i]) return 1;
+    return 0;
 }
 
 int wm_write(int pid,const void *buf,unsigned len)
@@ -148,7 +187,8 @@ int wm_write(int pid,const void *buf,unsigned len)
             unsigned pg=off/PAGE_SIZE, po=off%PAGE_SIZE, n=PAGE_SIZE-po;
             if(n>left)n=left;
             unsigned char *d=(unsigned char *)w->pages[pg]+po;
-            if(memcmp(d,s+off,n)) {
+            if(row_diff(d,s+off,n)) {
+                w->rows[row>>5] |= 1u<<(row&31);
                 memcpy(d,s+off,n); if(first>row)first=row; end=row+1;
             }
             off+=n; left-=n;
@@ -159,7 +199,8 @@ int wm_write(int pid,const void *buf,unsigned len)
         if(was_clean || first<w->first)w->first=first;
         if(was_clean || end>w->end)w->end=end;
         w->revision++;
-        if(was_clean) notify(WM_DAMAGE);
+        if(direct_pid==pid) fb_present_kick();
+        else if(was_clean) notify(WM_DAMAGE);
     }
     return (int)len;
 }
@@ -184,6 +225,7 @@ int wm_copy(const struct wm_copy *r)
 {
     struct window *w=findwin((int)r->pid);
     if(!w || !w->video) return -ENOENT_;
+    if(direct_pid==w->pid) return -EBUSY_;
     if(!wm_copy_bytes(r)) return -EINVAL_;
     unsigned char *out=(void *)r->pixels;
     for(unsigned row=0;row<r->h;row++) {
@@ -198,7 +240,7 @@ int wm_copy(const struct wm_copy *r)
     }
     if(w->first<w->end) {
         if(!r->x && r->w==FB_WIDTH && r->y<=w->first && r->y+r->h>=w->end) {
-            w->first=w->end=0; proc_fb_wake(w->pid);
+            ack_damage(w);
         } else notify(WM_DAMAGE);
     }
     return 0;
@@ -209,6 +251,7 @@ int wm_focus(uint32_t id)
     struct window *w=id?findwin((int)id):NULL;
     if(id && (!w || !w->video)) return -ENOENT_;
     if((uint32_t)focused==id)return 0;
+    wm_direct_cancel();
     struct window *old=findwin(focused);
     if(old) {
         old->head=old->count=0;
@@ -216,8 +259,37 @@ int wm_focus(uint32_t id)
         proc_fb_wake(old->pid);
     }
     focused=(int)id; ++text_generation;
-    if(w) { w->first=0; w->end=FB_HEIGHT; notify(WM_DAMAGE); }
+    if(w) { full_damage(w); notify(WM_DAMAGE); }
     return 0;
+}
+
+int wm_direct(unsigned pid)
+{
+    if(!wm_owner || fb_owner!=wm_owner) return -EACCES_;
+    if(!pid) { wm_direct_cancel(); return 0; }
+    struct window *w=findwin((int)pid);
+    if(!w || !w->video) return -ENOENT_;
+    if((unsigned)focused!=pid) return -EACCES_;
+    if(direct_pid==w->pid) return 0;
+    direct_pid=w->pid;
+    full_damage(w);
+    fb_present_kick();
+    return 0;
+}
+
+int wm_direct_pending(void)
+{
+    struct window *w=direct_pid==focused?findwin(direct_pid):NULL;
+    return wm_owner && fb_owner==wm_owner && w && w->video && w->first<w->end;
+}
+
+int wm_direct_prepare(void)
+{
+    if(!wm_direct_pending()) return 0;
+    struct window *w=findwin(direct_pid);
+    int rc=fb_write_pages(w->pages,w->rows);
+    if(!rc) ack_damage(w);
+    return rc;
 }
 
 int wm_signal(const struct wm_signal *s)
@@ -310,7 +382,9 @@ int wm_set_immediate(int pid,unsigned enabled)
     w->immediate=(unsigned char)enabled;
     /* A visible client's request is combined with the server's own
      * presentation policy by fb_write. Wake a server with existing damage. */
-    if (enabled && focused==pid && w->first<w->end) notify(WM_DAMAGE);
+    if (enabled && focused==pid && w->first<w->end) {
+        if(direct_pid==pid) fb_present_kick(); else notify(WM_DAMAGE);
+    }
     return 0;
 }
 

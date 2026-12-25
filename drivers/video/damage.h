@@ -11,6 +11,8 @@ static void damage_add(struct damage *d, unsigned x, unsigned y, unsigned w, uns
     if (y + h > d->bottom) d->bottom = y + h;
 }
 
+typedef uint32_t damage_word __attribute__((may_alias));
+
 static struct damage damage_bounds(const uint16_t *next, const uint16_t *old,
                                    const struct vita_plane *plane,
                                    const struct vita_plane *prior)
@@ -22,6 +24,12 @@ static struct damage damage_bounds(const uint16_t *next, const uint16_t *old,
             if (!(y & 7)) board_io_checkpoint();
             const uint16_t *a = next + y * WIDTH, *b = old + y * WIDTH;
             unsigned x = 0, end = WIDTH;
+            /* Both physical scanout surfaces are word aligned. Skip
+             * identical RGB565 pairs without changing exact pixel bounds. */
+            if(!(((uintptr_t)a|(uintptr_t)b)&3u)){
+                const damage_word *aw=(const void *)a,*bw=(const void *)b;
+                while(x+1<end && aw[x/2]==bw[x/2]) x+=2;
+            }
             while (x < end && a[x] == b[x]) ++x;
             if (x == end) continue;
             while (a[end - 1] == b[end - 1]) --end;

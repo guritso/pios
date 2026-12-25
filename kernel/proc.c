@@ -2215,6 +2215,7 @@ static int wm_control(struct proc *p,unsigned op,uint32_t arg)
         return rc;
     }
     if(op==WMIO_FOCUS)return wm_focus(arg);
+    if(op==WMIO_DIRECT)return wm_direct(arg);
     if(op==WMIO_COPY) {
         struct wm_copy r;
         if(copy_from_user(p,arg,&r,sizeof r))return -EFAULT_;
