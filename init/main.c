@@ -1,6 +1,8 @@
 #ifdef PIOS_PAN
 #include "pan.h"
 #include "pios/service.h"
+#define PIOS_AUDIO_DRIVER
+#include "pios/audio.h"
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -130,6 +132,9 @@ int main(void)
     console_boot_status(0, "Initialized", "display");
     printf("PiOS: LCD started, entering proc_init\n");
     fflush(stdout);
+#ifdef PIOS_PAN
+    audio_boot_pmu_init();
+#endif
     proc_init();
     console_boot_status(0, "Initialized", "processes");
     printf("PiOS: proc_init returned, starting USB provisioning\n");
@@ -156,6 +161,9 @@ int main(void)
     unsigned start = sys_timer_ms();
     while (!shutdown_pending)
         schedule(sys_timer_ms() - start);
+#ifdef PIOS_PAN
+    audio_shutdown();
+#endif
     start = sys_timer_ms();
     while (sys_timer_ms() - start < 250)
         radio();

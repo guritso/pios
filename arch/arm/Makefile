@@ -24,14 +24,18 @@ APP_OBJS1 += arm/app/sh_elf.o arm/app/apps_elf.o
 ifeq ($(PAN),1)
 include ../net/pan/sources.mk
 APP_CFLAGS += -DPIOS_PAN -I../net/pan
-vpath %.c ../net/pan ../net/ssh
+vpath %.c ../net/pan ../net/ssh ../drivers/audio
 ifeq ($(PAN_TEST),1)
 vpath %.c ../tests
 APP_OBJS1 += arm/app/pan_loop.o
 arm/app/pan_loop.o: APP_CFLAGS += $(PAN_FLAGS)
 endif
 APP_OBJS1 += arm/app/service.o arm/app/pan_abi.o $(PAN_OBJS) arm/app/pan.o arm/app/config.o arm/app/server.o arm/app/sftp_fs.o arm/app/ip_requests.o arm/app/pan_repo.o arm/app/https.o
-APP_OBJS1 += arm/app/a2dp_audio.o
+APP_OBJS1 += arm/app/a2dp_audio.o arm/app/audio.o arm/app/local_audio.o
+arm/app/audio.o arm/app/local_audio.o: ../drivers/audio/local_audio.h ../include/pios/audio.h
+arm/app/audio.o: ../net/pan/a2dp_audio.h
+arm/app/local_audio.o: ../drivers/audio/sc6531e.h ../drivers/audio/boot_pmu_stock.h ../drivers/mtd/flash_ro.h ../drivers/mtd/nv.h
+arm/app/console.o arm/app/main.o arm/app/sched.o: ../include/pios/audio.h
 arm/app/a2dp_audio.o: APP_CFLAGS += $(PAN_FLAGS)
 arm/app/a2dp_audio.o arm/app/pan.o: ../net/pan/a2dp_audio.h ../include/pios/audio.h
 arm/app/fd.o arm/app/proc.o: ../include/pios/audio.h

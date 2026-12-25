@@ -110,7 +110,7 @@ int main(void)
     char out[MSG];uint8_t peer[6]={1}; static int16_t zeros[4096];
     assert(sbc_init(&decoder,0)==0);
     assert(bt_audio_init());
-    assert(audio_open(1)==-ENODEV_);
+    assert(bt_pcm_open(1)==-ENODEV_);
     assert(bt_audio_control(BT_OP_AUDIO_ON,0,out)==-ENETDOWN_);
     assert(bt_audio_control(BT_OP_AUDIO_ON,1,out)==0);
     bt_audio_poll(peer,1,1);assert(connect_count==1&&cid==7);
@@ -118,16 +118,16 @@ int main(void)
     emit(A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CONFIGURATION);
     assert(configured&&rate==44100&&frame_bytes==77&&block_frames==128);
     emit(A2DP_SUBEVENT_STREAM_ESTABLISHED);assert(opened&&!start_count);
-    assert(audio_open(1)==0&&audio_open(2)==-EBUSY_);
-    assert(audio_set_rate(2,16000)==-EBADF_);
-    assert(audio_write(zeros,1)==-EINVAL_);
+    assert(bt_pcm_open(1)==0&&bt_pcm_open(2)==-EBUSY_);
+    assert(bt_pcm_set_rate(2,16000)==-EBADF_);
+    assert(bt_pcm_write(zeros,1)==-EINVAL_);
     for(unsigned t=2;t<1000;t++)tick(t);
     assert(!start_count&&!sent&&!requests);
-    assert(audio_write(zeros,sizeof zeros)==4096);
+    assert(bt_pcm_write(zeros,sizeof zeros)==4096);
     bt_audio_poll(peer,1,2);assert(start_count==1);
     emit(A2DP_SUBEVENT_STREAM_STARTED);assert(streaming);
-    assert(audio_write(zeros,2)==-EAGAIN_);
-    assert(audio_set_channels(1,2)==-EBUSY_);
+    assert(bt_pcm_write(zeros,2)==-EAGAIN_);
+    assert(bt_pcm_set_channels(1,2)==-EBUSY_);
     for(unsigned now=10;now<=100;now++){
         bt_audio_poll(peer,1,now);
         if(pending)emit(A2DP_SUBEVENT_STREAMING_CAN_SEND_MEDIA_PACKET_NOW);
@@ -136,28 +136,28 @@ int main(void)
     assert(count<2048&&packets==(unsigned)sent&&underruns==0);
     assert(bt_audio_control(BT_OP_AUDIO_STATUS,1,out)==0);
     puts(out);
-    audio_close();assert(audio_open(2)==-EBUSY_);
+    bt_pcm_close();assert(bt_pcm_open(2)==-EBUSY_);
     unsigned now=101;
     while(count && now<400){
         bt_audio_poll(peer,1,now++);
         if(pending)emit(A2DP_SUBEVENT_STREAMING_CAN_SEND_MEDIA_PACKET_NOW);
     }
-    assert(!count&&audio_open(2)==0);
-    assert(audio_set_channels(2,2)==0&&audio_set_rate(2,48000)==0);
+    assert(!count&&bt_pcm_open(2)==0);
+    assert(bt_pcm_set_channels(2,2)==0&&bt_pcm_set_rate(2,48000)==0);
     for(;now<1000;now++)tick(now);
     assert(pause_count==0&&streaming&&gap_frames>=drain_frames);
     unsigned playing_packets=packets, playing_encodes=encoded_frames;
     for(;now<1120;now++)tick(now);
     assert(packets>playing_packets&&encoded_frames==playing_encodes);
-    assert(audio_write(zeros,512)==512);
+    assert(bt_pcm_write(zeros,512)==512);
     for(;now<1200;now++)tick(now);
     assert(!count&&start_count==1&&pause_count==0&&streaming);
-    audio_close();
+    bt_pcm_close();
     for(;now<1600;now++)tick(now);
     assert(pause_count==1&&pause_pending&&gap_frames>=drain_frames);
     unsigned quiet_packets=packets, quiet_encodes=encoded_frames, quiet_requests=requests;
-    assert(audio_open(2)==0&&audio_set_channels(2,2)==0&&audio_set_rate(2,48000)==0);
-    assert(audio_write(zeros,512)==512); /* write while suspend pending */
+    assert(bt_pcm_open(2)==0&&bt_pcm_set_channels(2,2)==0&&bt_pcm_set_rate(2,48000)==0);
+    assert(bt_pcm_write(zeros,512)==512); /* write while suspend pending */
     for(;now<1720;now++)tick(now);
     assert(count==128&&packets==quiet_packets&&encoded_frames==quiet_encodes);
     emit(A2DP_SUBEVENT_STREAM_SUSPENDED);
@@ -170,7 +170,7 @@ int main(void)
     assert(requests>quiet_requests);
     for(;now<2000;now++)tick(now);
     assert(pause_count==1&&streaming);
-    audio_close();
+    bt_pcm_close();
     for(;now<2350;now++)tick(now);
     assert(pause_count==2&&pause_pending);
     emit(A2DP_SUBEVENT_STREAM_SUSPENDED);
@@ -178,13 +178,23 @@ int main(void)
     for(;now<3000;now++)tick(now);
     assert(packets==quiet_packets&&encoded_frames==quiet_encodes&&requests==quiet_requests);
     puts("PASS continuous media clock for sparse PCM, exact cached silence, drain on close, restart, send retry, no traffic after close");
-    assert(audio_open(2)==0&&audio_set_channels(2,2)==0);
-    assert(audio_write(zeros,2)==-EINVAL_&&audio_write(zeros,4)==4);
+    assert(bt_pcm_open(2)==0&&bt_pcm_set_channels(2,2)==0);
+    assert(bt_pcm_write(zeros,2)==-EINVAL_&&bt_pcm_write(zeros,4)==4);
+    /* Mute discards stale unsent PCM, including retry packet data, and
+       keeps the negotiated session. Validate before any encoder call. */
+    assert(count==1 && bt_pcm_busy());
+    unsigned owner_before=owner, ts_before=timestamp;
+    bt_pcm_mute(1);
+    assert(muted && !count && !tx_frames && !phase && owner==owner_before && opened && timestamp==ts_before);
+    assert(bt_pcm_write(zeros,512)==512 && !count);
+    bt_pcm_mute(0);
+    assert(!muted && bt_pcm_write(zeros,4)==4 && count==1);
+    puts("PASS A2DP mute: queued input discarded without restarting connection or timestamp");
     assert(bt_audio_control(BT_OP_AUDIO_OFF,1,out)==0);
     bt_audio_poll(peer,1,now+1);assert(close_count==1);
     emit(A2DP_SUBEVENT_SIGNALING_CONNECTION_RELEASED);
-    assert(!bt_audio_active()&&audio_write(zeros,4)==-ENETDOWN_);
-    audio_close();assert(audio_open(3)==-ENODEV_);
+    assert(!bt_audio_active()&&bt_pcm_write(zeros,4)==-ENETDOWN_);
+    bt_pcm_close();assert(bt_pcm_open(3)==-ENODEV_);
     sbc_finish(&decoder);
     cache_equivalence();
     puts("PASS source state, PCM ownership/backpressure, real SBC decode, timestamps and release");

@@ -255,3 +255,12 @@ check-pan: pan-test-build build/hello.elf emu-arm-clock
 
 .PHONY: queue-pan
 queue-pan: queue-usb
+
+.PHONY: check-audio
+check-audio: arm
+	$(PY) tests/audio_pmu_boot_arm.py
+	$(PY) tests/audio_arm.py
+	$(CC) $(FLAGS) -Inet/pan tests/audio_route.c -o build/test-audio-route
+	build/test-audio-route
+	$(CC) -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections -DPIOS_PAN -I. -Iinclude -Inet/pan -Ibuild-pan-src/btstack/src -Ibuild-pan-src/btstack/3rd-party/bluedroid/encoder/include tests/a2dp_audio.c build-pan-src/btstack/src/btstack_util.c build-pan-src/btstack/src/classic/btstack_sbc_encoder_bluedroid.c build-pan-src/btstack/3rd-party/bluedroid/encoder/srce/*.c -lsbc -o build/test-a2dp
+	build/test-a2dp

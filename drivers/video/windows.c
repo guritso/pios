@@ -411,6 +411,11 @@ int wm_text(const struct uinput_text *text)
     return wm_send_key(&e);
 }
 
+int wm_input_target_pid(void)
+{
+    struct window *w=findwin(focused);
+    return w && w->input ? focused : input_owner;
+}
 unsigned wm_hash_routing(void)
 {
     struct window *w=findwin(focused);

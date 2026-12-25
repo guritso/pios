@@ -36,6 +36,7 @@ void proc_signal_group_member(int pid,int sig);
 void proc_wm_revoke(void);
 int wm_set_routes(int pid,unsigned flags);
 unsigned wm_hash_routing(void);
+int wm_input_target_pid(void);
 int wm_text_target(struct uinput_target *target);
 int wm_text(const struct uinput_text *text);
 int wm_get_geometry(int pid);

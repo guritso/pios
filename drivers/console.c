@@ -11,6 +11,10 @@
 #include "pios/keys.h"
 #include "pios/keymap.h"
 #include "pios/console_actions.h"
+#ifdef PIOS_PAN
+#define PIOS_AUDIO_DRIVER
+#include "pios/audio.h"
+#endif
 #include "drivers/video/lcd.h"
 #include "drivers/video/idle.h"
 #include "drivers/input/keypad.h"
@@ -1174,6 +1178,16 @@ static void handle_event(int k, int down)
         return;
     }
     if (active_input) {
+#ifdef PIOS_PAN
+        if (k == '#' && !(wm_hash_routing() & INPUT_ROUTE_HASH) &&
+            audio_owned_by(wm_owner==input_owner?wm_input_target_pid():input_owner)) {
+            if (down) {
+                intercepted[(unsigned)'#'] = 1;
+                audio_toggle_mute();
+            }
+            return;
+        }
+#endif
         if (!(input_routing & INPUT_ROUTE_INTERRUPT) && down && k == 0x103) interrupt_local();
         else if (!(input_routing & INPUT_ROUTE_INTERRUPT) && down && k == 0x11a) suspend_local();
         else {

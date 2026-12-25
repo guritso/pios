@@ -13,7 +13,9 @@ From a local hardware TTY or a terminal emulator descended from it:
     bt audio status
     bt audio off
 
-Wait for `A2DP ready` before opening a player. Playback uses the generic
+The default audio output is the internal speaker (see [audio.md](audio.md)).
+Wait for `A2DP ready` before opening a player. The open descriptor stays
+on its selected backend, even if the connection setting changes. Playback uses the generic
 `/dev/audio0` PCM interface, default mono signed 16-bit little-endian 8 kHz.
 The same scalar channel and rate ioctls as the previous experimental audio
 ABI are supported (mono/stereo, 8/16/22.05/32/44.1/48 kHz). A bounded
@@ -21,7 +23,7 @@ nonblocking queue resamples to negotiated 44.1 or 48 kHz stereo SBC. No
 application-specific kernel path. The first PCM write starts the media stream. It stays active while the
 player owns the descriptor, including gaps between sound effects, to
 maintain the sink media clock. After close it drains queued PCM and the
-receiver tail, then suspends. Explicit off releases AVDTP, not PAN.
+receiver tail, then suspends. Explicit off releases AVDTP, not PAN. System mute discards input and unsent packet data while preserving the negotiated stream.
 Silence reuse is bit-exact against the pinned encoder; up to two SBC
 frames are combined per RTP payload when the negotiated MTU permits.
 

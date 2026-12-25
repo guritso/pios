@@ -78,13 +78,13 @@ int main(int argc,char **argv)
     emit(A2DP_SUBEVENT_SIGNALING_CONNECTION_ESTABLISHED);
     emit(A2DP_SUBEVENT_SIGNALING_MEDIA_CODEC_SBC_CONFIGURATION);
     emit(A2DP_SUBEVENT_STREAM_ESTABLISHED);
-    assert(audio_open(1)==0);
+    assert(bt_pcm_open(1)==0);
     unsigned acknowledged_starts=0,acknowledged_pauses=0;
     clock_t begin=clock();
     for(unsigned now=2;now<140002;now++){
         if(continuous){
-            if((now-2)%40==0)assert(audio_write(zeros,640)==640);
-        }else if((now-2)%2692==0)assert(audio_write(zeros,1600)==1600);
+            if((now-2)%40==0)assert(bt_pcm_write(zeros,640)==640);
+        }else if((now-2)%2692==0)assert(bt_pcm_write(zeros,1600)==1600);
         bt_audio_poll(peer,1,now);
         if(start_count!=(int)acknowledged_starts){
             acknowledged_starts=start_count;emit(A2DP_SUBEVENT_STREAM_STARTED);

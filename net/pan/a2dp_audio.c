@@ -25,7 +25,7 @@
 #define SBC_FRAME_MAX 77u
 static int16_t queue[Q_FRAMES][2];
 static unsigned head, count, in_rate, in_channels, phase;
-static int owner, ready, wanted, configured, opened, streaming, pending;
+static int owner, ready, wanted, configured, opened, streaming, pending, muted;
 static int start_pending, pause_pending;
 static int disconnecting;
 static uint16_t cid;
@@ -64,8 +64,9 @@ static void clear_link(void)
     clear_pcm();
 }
 
-int audio_open(int pid)
+int bt_pcm_open(int pid)
 {
+    if (pid<=0) return -EINVAL_;
     if (owner || count || tx_frames) return -EBUSY_;
     if (!wanted || !opened) return -ENODEV_;
     owner=pid;
@@ -74,12 +75,12 @@ int audio_open(int pid)
     head=count=phase=0;
     return 0;
 }
-void audio_close(void)
+void bt_pcm_close(void)
 {
     owner=0;
     if(!wanted || !opened)clear_pcm();
 }
-int audio_set_rate(int pid, unsigned n)
+int bt_pcm_set_rate(int pid, unsigned n)
 {
     if (owner!=pid) return -EBADF_;
     if (count || tx_frames) return -EBUSY_;
@@ -89,7 +90,7 @@ int audio_set_rate(int pid, unsigned n)
     phase=0;
     return 0;
 }
-int audio_set_channels(int pid, unsigned n)
+int bt_pcm_set_channels(int pid, unsigned n)
 {
     if (owner!=pid) return -EBADF_;
     if (count || tx_frames) return -EBUSY_;
@@ -97,13 +98,15 @@ int audio_set_channels(int pid, unsigned n)
     in_channels=n;
     return 0;
 }
-long audio_write(const void *input, unsigned size)
+long bt_pcm_write(const void *input, unsigned size)
 {
     if (!owner) return -EBADF_;
     if (!wanted || !opened) return -ENETDOWN_;
     unsigned stride=in_channels*2;
     if (size%stride) return -EINVAL_;
     if (!size) return 0;
+    if (!input) return -EFAULT_;
+    if (muted) return size;
     unsigned n=size/stride;
     if (n>Q_FRAMES-count) n=Q_FRAMES-count;
     if (!n) return -EAGAIN_;
@@ -118,6 +121,17 @@ long audio_write(const void *input, unsigned size)
     return (long)(n*stride);
 }
 
+int bt_pcm_busy(void) { return owner || count || tx_frames; }
+void bt_pcm_mute(int on)
+{
+    muted=!!on;
+    if (muted) {
+        /* Drop only unsent PCM/packets, preserve AVDTP and its clock.
+           Already-sent samples cannot be withdrawn from the remote sink. */
+        head=count=phase=credit=tx_frames=0;
+        retry_at=0;
+    }
+}
 /* Integer first-order interpolation. Rates refer to samples per channel.
  * On underrun the timeline advances with silence instead of repeating data. */
 static int render(unsigned n)

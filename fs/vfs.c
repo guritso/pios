@@ -493,7 +493,11 @@ static const char *find_names(int tty, struct matches *m, char *parent, int dirs
     }
     if (!strcmp(full, "/proc")) {
         static const char *const nodes[] = {"version", "uptime", "meminfo", "tasks",
-                                            "net",     "kmsg", "console-actions", "battery", NULL};
+                                            "net",     "kmsg", "console-actions", "battery",
+#ifdef PIOS_PAN
+                                            "audio",
+#endif
+                                            NULL};
         for (unsigned i = 0; !dirs && nodes[i]; i++)
             candidate(m, nodes[i], 0);
         return NULL;

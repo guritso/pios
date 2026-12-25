@@ -8,6 +8,8 @@
 #include "pios/net.h"
 #ifdef PIOS_PAN
 #include "pios/service.h"
+#define PIOS_AUDIO_DRIVER
+#include "pios/audio.h"
 #include "pan.h"
 #endif
 
@@ -97,6 +99,7 @@ __attribute__((noinline, used)) void schedule(unsigned now)
     unsigned start = task_clock();
 #endif
 #ifdef PIOS_PAN
+    audio_poll();
     services_poll();
 #endif
     disk_scan_tick();

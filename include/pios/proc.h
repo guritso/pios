@@ -113,6 +113,7 @@ enum {
     INFO_KMSG,
     INFO_CONSOLE_ACTIONS,
     INFO_BATTERY,
+    INFO_AUDIO,
 };
 
 enum {

@@ -438,6 +438,10 @@ static int virtual_kind(const char *rooted)
         return INFO_CONSOLE_ACTIONS;
     if (!strcmp(rooted, "/proc/battery"))
         return INFO_BATTERY;
+#ifdef PIOS_PAN
+    if (!strcmp(rooted, "/proc/audio"))
+        return INFO_AUDIO;
+#endif
     return 0;
 }
 
@@ -761,17 +765,27 @@ int fd_open(struct proc *p, const char *path, int flags)
         if (fd < 0)
             return fd;
         memset(v, 0, sizeof *v);
-        if (kind == INFO_CONSOLE_ACTIONS || kind == INFO_BATTERY) {
+        if (kind == INFO_CONSOLE_ACTIONS || kind == INFO_BATTERY
+#ifdef PIOS_PAN
+            || kind == INFO_AUDIO
+#endif
+        ) {
             /* Render directly into this open file description. A local
                max-sized array would burden every open(), including device
                opens on a 4 KiB SVC stack. Duplicated FDs share this immutable
                result; separate opens never share mutable scratch storage. */
             unsigned cap = kind == INFO_BATTERY ? BATTERY_TEXT_CAP :
+#ifdef PIOS_PAN
+                           kind == INFO_AUDIO ? AUDIO_STATS_CAP :
+#endif
                            CONSOLE_SNAPSHOT_CAP;
             v->snapshot = malloc(cap);
             if (!v->snapshot)
                 return -ENOMEM_;
             v->snapshot_len = kind == INFO_BATTERY ? battery_snapshot(v->snapshot) :
+#ifdef PIOS_PAN
+                              kind == INFO_AUDIO ? audio_snapshot(v->snapshot, cap) :
+#endif
                                                    console_snapshot(v->snapshot);
         }
         v->used = 1;
@@ -1112,7 +1126,11 @@ static int fd_getdents_meta(struct proc *p, int fd, char *name, uint32_t cap, in
     if (d->kind != KDIR_FAT) {
         static const char *const root_names[] = {"tmp", "sd", "internal", "stock", "proc", "bin", "etc", "dev", "root"};
         static const char *const proc_names[] = {"version", "uptime", "meminfo",
-                                                 "tasks",   "net",    "kmsg", "console-actions", "battery"};
+                                                 "tasks",   "net",    "kmsg", "console-actions", "battery"
+#ifdef PIOS_PAN
+                                                 , "audio"
+#endif
+                                                 };
         const char *s;
         if (d->kind == KDIR_ROOT) {
             if (d->pos >= sizeof root_names / sizeof *root_names)
