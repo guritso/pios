@@ -1,4 +1,5 @@
 #include "pan.h"
+#include "a2dp_audio.h"
 #include "net/ssh/config.h"
 #include "pios/service.h"
 #include "pan_repo.h"
@@ -411,6 +412,10 @@ int pan_control(unsigned op, unsigned index, char *out)
 {
     char mac[18];
     switch (op) {
+    case BT_OP_AUDIO_ON:
+    case BT_OP_AUDIO_OFF:
+    case BT_OP_AUDIO_STATUS:
+        return bt_audio_control(op,working && selected && bonded && !scanning && !pairing && !connecting && !pending_op,out);
     case BT_OP_STATUS:
         pan_info(out);
         if (!scanning && *scan_result && strlen(out) + strlen(scan_result) + 2 <= MSG) {
@@ -462,7 +467,7 @@ int pan_control(unsigned op, unsigned index, char *out)
     case BT_OP_SAVED_CONNECT:
     case BT_OP_SAVED_FORGET:
         if (!bond_find(NULL, index)) return -ENOENT_;
-        if (connected || connecting) return -EBUSY_;
+        if (connected || connecting || bt_audio_active()) return -EBUSY_;
         break;
     case BT_OP_LIST: {
         if (!index || index > peer_count)
@@ -481,7 +486,7 @@ int pan_control(unsigned op, unsigned index, char *out)
     case BT_OP_CONNECT:
         if (!index || index > peer_count)
             return -ENOENT_;
-        if (connected || connecting)
+        if (connected || connecting || bt_audio_active())
             return -EBUSY_;
         break;
     case BT_OP_RESUME:
@@ -492,7 +497,7 @@ int pan_control(unsigned op, unsigned index, char *out)
             return -EBUSY_;
         break;
     case BT_OP_FORGET:
-        if (connected || connecting)
+        if (connected || connecting || bt_audio_active())
             return -EBUSY_;
         break;
     case BT_OP_SCAN_STOP:
@@ -508,7 +513,7 @@ int pan_control(unsigned op, unsigned index, char *out)
         strcpy(out, "Stopping scan");
         return 0;
     case BT_OP_SCAN:
-        if ((connected || connecting) && !paused)
+        if (((connected || connecting) && !paused) || bt_audio_active())
             return -EBUSY_;
         break;
     case BT_OP_PAUSE:
@@ -562,6 +567,8 @@ static void manage(void)
         return;
     }
     if (op == BT_OP_PAUSE) {
+        char reply[MSG];
+        bt_audio_control(BT_OP_AUDIO_OFF,0,reply);
         paused = 1;
         if (connected)
             bnep_disconnect(nap);
@@ -946,6 +953,7 @@ int pan_start(const uint8_t *secret)
     gap_ssp_set_io_capability(SSP_IO_CAPABILITY_NO_INPUT_NO_OUTPUT);
     gap_set_security_level(LEVEL_2);
     l2cap_init();
+    bt_audio_init();
     lwip_init();
     bnep_init();
     bnep_lwip_init();
@@ -1033,7 +1041,8 @@ void pan_poll(void)
     control_tick();
     manage();
     scan_tick(sys_now());
-    if (working && selected && !paused && !scanning && !pairing && !connected && !connecting &&
+    bt_audio_poll(nap,working && selected && bonded && !scanning && !pairing,sys_now());
+    if (working && selected && !paused && !scanning && !pairing && !connected && !connecting && !bt_audio_active() &&
         (int32_t)(sys_now() - retry) >= 0) {
         attempt_started = sys_now();
         retry = attempt_started + backoff_ms;

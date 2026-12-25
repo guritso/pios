@@ -9,3 +9,6 @@ PAN_FILES += lwip/src/core/ipv4/acd btstack/src/ad_parser btstack/src/btstack_ri
 PAN_FILES += lwip/src/apps/http/http_client
 PAN_FILES += wolfssh/src/wolfsftp
 PAN_FILES += $(addprefix wolfssl/src/,internal wolfio keys ssl tls) wolfssl/wolfcrypt/src/rsa
+PAN_FILES += $(addprefix btstack/src/classic/,a2dp a2dp_source avdtp avdtp_source avdtp_acceptor avdtp_initiator avdtp_util sdp_client sdp_server sdp_util btstack_sbc_encoder_bluedroid)
+PAN_FILES += $(addprefix btstack/3rd-party/bluedroid/encoder/srce/,sbc_analysis sbc_dct sbc_dct_coeffs sbc_enc_bit_alloc_mono sbc_enc_bit_alloc_ste sbc_enc_coeffs sbc_encoder sbc_packing)
+PAN_FLAGS += -I../build-pan-src/btstack/3rd-party/bluedroid/encoder/include

@@ -135,6 +135,10 @@ def run(folder):
             termout.extend(terminal.stdout.read() or b"")
             return s in termout
         pump(lambda:heard(b"~ $ "),"concurrent PTY login")
+        terminal.stdin.write(b"bt audio off\n")
+        terminal.stdin.flush()
+        pump(lambda:heard(b"EPERM: local console required"),"remote Bluetooth mutation refused")
+        print("SSH PTY cannot mutate local Bluetooth controls",flush=True)
         baseline=used_ram()
         sample=True
         listing=batch("pwd\nls /sd\nls /sd/pictures\nget /sd/pictures/screenshot/frame.png frame.png\nquit\n")

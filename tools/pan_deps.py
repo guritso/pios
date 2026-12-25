@@ -5,7 +5,7 @@ from pathlib import Path
 
 SOURCES = {
     "btstack": ("bluekitchen/btstack", "80847419689c627717684551d3dde0e8c47299cf",
-                ["src", "platform/embedded", "platform/lwip"]),
+                ["src", "platform/embedded", "platform/lwip", "3rd-party/bluedroid/encoder"]),
     "lwip": ("lwip-tcpip/lwip", "77dcd25a72509eb83f72b033d219b1d40cd8eb95", ["src"]),
     "wolfssl": ("wolfSSL/wolfssl", "e45c9bb894c69176b7c1b8c45aa04fbe258a3370",
                 ["wolfssl", "wolfcrypt/src", "src"]),
@@ -39,6 +39,9 @@ def main():
         if name == "wolfssl" and not (target / "src" / "ssl.c").is_file():
             subprocess.run(["git", "-C", str(target), "sparse-checkout", "add",
                             "src"], check=True)
+        if name == "btstack" and not (target / "3rd-party" / "bluedroid" / "encoder" / "srce" / "sbc_encoder.c").is_file():
+            subprocess.run(["git", "-C", str(target), "sparse-checkout", "add",
+                            "3rd-party/bluedroid/encoder"], check=True)
 
 
 if __name__ == "__main__":

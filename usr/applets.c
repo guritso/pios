@@ -631,7 +631,7 @@ static void service_call(const char *name, unsigned op)
     int rc = (int)svc4(SYS_SERVICE, op, (uint32_t)(uintptr_t)name,
                        (uint32_t)(uintptr_t)cbuf, sizeof cbuf);
     if (rc == -EPERM_) {
-        put("EPERM: local console required");
+        put("EPERM: use tty1");
         success = 0;
         return;
     }
@@ -680,7 +680,7 @@ static void cmd_service(int argc, char **argv)
         copy_str(req.name,argv[1]);
         rc=svc4(SYS_SERVICE,SERVICE_USER_QUEUE,(uintptr_t)&req,(uintptr_t)cbuf,sizeof cbuf);
     }
-    if(rc==-EPERM_){put("EPERM: local console required");success=0;return;}
+    if(rc==-EPERM_){put("EPERM: use tty1");success=0;return;}
     display(rc);
 }
 
@@ -762,7 +762,12 @@ static void cmd_bt(int argc, char **argv)
         return;
     }
 #endif
-    if (argc == 3 && str_eq(verb, "scan") && str_eq(argv[2], "stop"))
+    if (str_eq(verb,"audio") && argc<=3) {
+        if(argc==2 || str_eq(argv[2],"status"))op=BT_OP_AUDIO_STATUS;
+        else if(str_eq(argv[2],"on"))op=BT_OP_AUDIO_ON;
+        else if(str_eq(argv[2],"off"))op=BT_OP_AUDIO_OFF;
+        else {fail(-EINVAL_);return;}
+    } else if (argc == 3 && str_eq(verb, "scan") && str_eq(argv[2], "stop"))
         op = BT_OP_SCAN_STOP;
     else if (argc == 3 && (str_eq(verb, "connect") || str_eq(verb, "forget")) &&
              (argv[2][0] == 'p' || argv[2][0] == 'P')) {

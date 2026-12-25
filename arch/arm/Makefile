@@ -31,6 +31,10 @@ APP_OBJS1 += arm/app/pan_loop.o
 arm/app/pan_loop.o: APP_CFLAGS += $(PAN_FLAGS)
 endif
 APP_OBJS1 += arm/app/service.o arm/app/pan_abi.o $(PAN_OBJS) arm/app/pan.o arm/app/config.o arm/app/server.o arm/app/sftp_fs.o arm/app/ip_requests.o arm/app/pan_repo.o arm/app/https.o
+APP_OBJS1 += arm/app/a2dp_audio.o
+arm/app/a2dp_audio.o: APP_CFLAGS += $(PAN_FLAGS)
+arm/app/a2dp_audio.o arm/app/pan.o: ../net/pan/a2dp_audio.h ../include/pios/audio.h
+arm/app/fd.o arm/app/proc.o: ../include/pios/audio.h
 arm/app/pan.o: ../net/pan/bonds.h ../net/pan/radio.h ../net/pan/mail_irq.h ../drivers/bluetooth/mailbox.h ../net/pan/rx.h ../net/pan/tx.h
 arm/app/pan.o arm/app/config.o arm/app/server.o arm/app/sftp_fs.o arm/app/ip_requests.o arm/app/pan_repo.o arm/app/https.o: APP_CFLAGS += $(PAN_FLAGS)
 arm/app/https.o arm/app/ip_requests.o arm/app/server.o: ../net/pan/https.h

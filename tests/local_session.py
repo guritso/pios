@@ -172,6 +172,8 @@ def desktop_boot():
             boot.step(50)
             boot.command('echo PTYOK > /sd/session-pty')
             boot.step(60)
+            boot.command('bt audio off > /sd/session-bt')
+            boot.step(60)
             assert boot.u32('wm_owner') == owner
             # The graphical PTY must not recursively start another compositor.
             assert boot.u32('proc_count') == 4
@@ -204,6 +206,7 @@ def desktop_boot():
                 witness = fs.readbytes('/' + name)
                 assert witness == value, (name, witness)
             assert not fs.exists('/etc/pios/session.conf')
+            assert b'Audio disconnect requested' in fs.readbytes('/session-bt')
         boot = Boot(card, pub)
         try:
             boot.step(60)

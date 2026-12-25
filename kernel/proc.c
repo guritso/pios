@@ -7,6 +7,8 @@
 #ifdef PIOS_PAN
 #include "pan.h"
 #include "pios/service.h"
+#define PIOS_AUDIO_DRIVER
+#include "pios/audio.h"
 #endif
 #include <limits.h>
 #include <stdio.h>
@@ -2134,7 +2136,7 @@ static int bt_service(struct proc *p, unsigned op, uint32_t out_va, unsigned cap
 #ifdef PIOS_PAN
     if (op != BT_OP_STATUS && op != BT_OP_LIST && op != BT_OP_PAIRED &&
         op != BT_OP_STATS && op != BT_OP_RADIO && op != BT_OP_REGS && op != BT_OP_CM4 &&
-        op != BT_OP_HWREGS && !tty_local_control(p))
+        op != BT_OP_HWREGS && op != BT_OP_AUDIO_STATUS && !tty_local_control(p))
         return -EPERM_;
     char result[MSG];
     int rc = pan_control(op, index, result);
@@ -2648,6 +2650,13 @@ __attribute__((noinline)) static void handle_io_syscall(struct trapframe *tf)
                 tf->r[0] = overlay_get_owner();
             break;
         }
+#ifdef PIOS_PAN
+        if(fd<MAX_FDS && current->fds[fd].type==FD_AUDIO){
+            int rc=op==AUDIOIO_SET_RATE?audio_set_rate(current->pid,arg):
+                   op==AUDIOIO_SET_CHANNELS?audio_set_channels(current->pid,arg):-EINVAL_;
+            tf->r[0]=rc;break;
+        }
+#endif
         if (fd < MAX_FDS && op == INPUTIO_POLL && (current->fds[fd].type == FD_INPUT || current->fds[fd].type == FD_WINPUT)) {
             /* input_key(), input_read() and wm_read() stamp events with
              * scheduler uptime. The hardware CPU accounting timer starts
