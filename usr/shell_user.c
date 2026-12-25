@@ -284,6 +284,25 @@ static void help(int argc, char **argv)
     }
     int fd = sys_open("/bin", O_RDONLY | O_DIRECTORY);
     if (fd < 0) { shell_error(fd); return; }
+    /* A real VT, PTY or redirected stream must not inherit the old
+       one-message command-list limit. Legacy framed offsets remain. */
+    int type = svc3(SYS_FDTYPE,1,0,0);
+    if (tty_vt_number(sys_tty()) || sys_ioctl(1,TIOCGPTY,0)==1 ||
+        type==FD_PIPE || type==FD_FAT || one_shot) {
+        char name[PROC_NAME];
+        unsigned pos=0;
+        int kind,used=0;
+        if (!offset) { put("cd exit help run export unset . fg bg wait kill disown"); used=1; }
+        while ((kind=sys_getdents(fd,name,sizeof name))>0) {
+            if(kind!=1||pos++<offset)continue;
+            if(used)put(" ");
+            put(name);used=1;
+        }
+        int closed=sys_close(fd);
+        if(kind<0||closed<0)shell_error(kind<0?kind:closed);
+        else if(used)put("\n");
+        return;
+    }
     char out[OUT_CAP] = "", name[PROC_NAME];
     unsigned used = 0, pos = 0;
     if (!offset) append_text(out, &used, sizeof out, "cd exit help run export unset . fg bg wait kill disown");

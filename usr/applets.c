@@ -151,11 +151,13 @@ static void cmd_light(const char *arg)
 }
 
 static int write_bytes(const char *s, unsigned n);
+static int stream_copy(int fd);
 
 static int stream_output(void)
 {
     int fd = svc3(SYS_FDTYPE, 1, 0, 0);
-    return fd == FD_PIPE || fd == FD_FAT || sys_ioctl(1, TIOCGPTY, 0) == 1;
+    return fd == FD_PIPE || fd == FD_FAT || sys_ioctl(1, TIOCGPTY, 0) == 1 ||
+           (fd == FD_CONSOLE && tty_vt_number(sys_tty()));
 }
 
 static int print_dir_name(const char *name, unsigned len, int raw)
@@ -312,6 +314,13 @@ static void cmd_cat(int argc, char **argv)
         sys_close(fd);
         sys_fslog(FSLOG_CAT, (int)pos);
         fail((int)pos);
+        return;
+    }
+    if (stream_output()) {
+        int rc = stream_copy(fd);
+        int closed = sys_close(fd);
+        if (rc >= 0 && closed < 0) rc = closed;
+        if (rc < 0) { sys_fslog(FSLOG_CAT, rc); fail(rc); }
         return;
     }
     int n = sys_read(fd, cbuf, OUT_CAP - 24);
@@ -550,7 +559,7 @@ static void do_top(void)
 #include "applet_help.h"
 #include "filters.h"
 
-static void dmesg_all(void)
+static void dmesg_stream(unsigned skip)
 {
     unsigned serial, count, missed = 0;
     int rc = sys_klog("@snapshot", cbuf, sizeof cbuf);
@@ -560,7 +569,8 @@ static void dmesg_all(void)
     if (!*end) { fail(-EIO_); return; }
     *end++ = 0;
     if (!parse_u32(cbuf, &serial) || !parse_u32(end, &count)) { fail(-EIO_); return; }
-    for (unsigned i = 0; i < count; i++) {
+    if (skip > count) skip = count;
+    for (unsigned i = 0; i < count - skip; i++) {
         char arg[20] = "@record:";
         unsigned used = 8;
         append_uint(arg, &used, sizeof arg, serial + i);
@@ -972,16 +982,20 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
     }
     case APP_swapon: case APP_swapoff: cmd_swap(app, argc, argv); break;
     case APP_cat:
+        if (argc == 2 && str_eq(arg, "/proc/kmsg")) {
+            if (stream_output()) dmesg_stream(0);
+            else display(sys_klog("", cbuf, sizeof cbuf));
+            break;
+        }
         if (argc <= 2 && (argc == 1 || str_eq(arg, "-") ||
             stream_output() || sys_ioctl(0, TIOCGPTY, 0) == 1)) {
             int fd = argc == 1 || str_eq(arg, "-") ? 0 : sys_open(arg, O_RDONLY);
             int rc = fd < 0 ? fd : stream_copy(fd);
-            if (fd > 0) sys_close(fd);
-            if (rc < 0) fail(rc);
-            break;
-        }
-        if (argc == 2 && str_eq(arg, "/proc/kmsg")) {
-            display(sys_klog("", cbuf, sizeof cbuf));
+            if (fd > 0) {
+                int closed = sys_close(fd);
+                if (rc >= 0 && closed < 0) rc = closed;
+            }
+            if (rc < 0) { sys_fslog(FSLOG_CAT,rc); fail(rc); }
             break;
         }
         cmd_cat(argc, argv); break;
@@ -1097,11 +1111,15 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
                               app == APP_lsblk ? 2 : argc == 2));
         break;
     case APP_dmesg: case APP_logs:
-        if (argc == 2 && str_eq(arg, "--all")) dmesg_all();
+        if (argc == 2 && str_eq(arg, "--all")) dmesg_stream(0);
         else if (argc == 3 && str_eq(arg, "-b") && text_len(argv[2]) <= 2) {
             copy_str(pbuf, "-b");
             copy_str(pbuf + 2, argv[2]);
             display(sys_klog(pbuf, cbuf, sizeof cbuf));
+        } else if (argc <= 2 && stream_output() && !str_eq(arg, "-b")) {
+            unsigned skip;
+            if (!parse_u32(arg,&skip)) fail(-EINVAL_);
+            else dmesg_stream(skip);
         } else if (argc <= 2) display(sys_klog(arg, cbuf, sizeof cbuf));
         else fail(-EINVAL_);
         break;
@@ -1135,7 +1153,8 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
     case APP_mkdir: cmd_simple(FSLOG_MKDIR, 1, argc, arg); break;
     case APP_mount: cmd_mount(argc, arg, argc > 2 ? argv[2] : ""); break;
     case APP_procs:
-        if (argc == 1) display(sys_procs(cbuf, sizeof cbuf));
+        if (argc == 1 && stream_output()) process_table(0, 0);
+        else if (argc == 1) display(sys_procs(cbuf, sizeof cbuf));
         else {
             unsigned page;
             if (argc != 2 || !parse_u32(arg, &page) || page == 0xffffffffu)

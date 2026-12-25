@@ -40,5 +40,8 @@ login, terminal I/O, network requests and package staging.
 
 The ARM kernel provides a PTY to the SSH server. `tty` reports `tty1` on the
 LCD and `ptsN` over SSH. Foreground apps see Ctrl+C; `top` also exits on `q`.
-PTY `ls` streams entries and `dmesg --all` reads the current log ring. Read
+Local TTYs and remote PTYs stream complete `cat`, `ls`, `ps`, `procs`,
+`help` and `dmesg` output. `dmesg --all` remains an alias for all retained
+records; overwritten historical records cannot be recovered. Legacy framed
+command replies retain documented compact offset formats for compatibility. Read
 [the session ABI](sessions.md) for supported modes and limits.

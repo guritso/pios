@@ -48,6 +48,7 @@ check: all legacy-arm build/pios verify build/hello.elf build/bench.elf build/pk
 	$(LEGACY_PY) tests/job_control.py
 	$(LEGACY_PY) tests/pty_stream.py
 	$(LEGACY_PY) tests/listing_stream.py
+	PIOS_ARM_BUILD=build uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/lazy_ro/run_existing.py tests/local_output_stream.py
 	$(LEGACY_PY) tests/console_actions.py
 	$(MAKE) check-battery
 	$(MAKE) check-ptmx
