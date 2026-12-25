@@ -5,6 +5,13 @@
 #include <string.h>
 #include "drivers/audio/audio.c"
 
+unsigned uptime_ms;
+static char saved[32];
+static int save_fail;
+void klog(const char *a,const char *b,const char *c){(void)a;(void)b;(void)c;}
+const char *errno_text(int rc){(void)rc;return "error";}
+int sd_read_audio_policy(char *out,unsigned cap){unsigned n=strlen(saved);if(!n)return -ENOENT_;assert(n<=cap);memcpy(out,saved,n);return n;}
+int sd_write_audio_policy(const char *buf,unsigned n){if(save_fail)return save_fail;assert(n<sizeof saved);memcpy(saved,buf,n);saved[n]=0;return 0;}
 static int local_owner, local_drain, local_error, local_writes, local_muted;
 static int bt_owner, bt_drain, bt_requested, bt_ready, bt_writes, bt_muted;
 int local_pcm_busy(void){return local_owner || local_drain;}
@@ -37,6 +44,23 @@ int bt_audio_control(unsigned op,int available,char *out){
 }
 int main(void)
 {
+    assert(audio_control(AUDIO_CTL_VOLUME_GET,0,0)==100);
+    assert(audio_scale_pcm(-32768,32768)==-32768);
+    assert(audio_scale_pcm(32767,32768)==32767);
+    assert(!audio_control(AUDIO_CTL_VOLUME_SET,50,0));
+    assert(audio_scale_pcm(-32768,audio_pcm_gain)==-16384);
+    assert(audio_scale_pcm(32767,audio_pcm_gain)==16383);
+    assert(!strcmp(saved,"volume=50\nmute=0\n"));
+    assert(audio_control(AUDIO_CTL_VOLUME_SET,101,0)==-EINVAL_);
+    save_fail=-EIO_;
+    assert(audio_control(AUDIO_CTL_VOLUME_SET,70,0)==-EIO_);
+    assert(audio_control(AUDIO_CTL_VOLUME_GET,0,0)==50);
+    save_fail=0;
+    policy_loaded=0;apply_volume(100);load_policy();assert(volume==50);
+    assert(!audio_control(AUDIO_CTL_MUTE_SET,1,0));
+    assert(audio_control(AUDIO_CTL_MUTE_GET,0,0)==1);
+    assert(!audio_control(AUDIO_CTL_MUTE_SET,0,0));
+    assert(!audio_control(AUDIO_CTL_VOLUME_SET,100,0));
     uint16_t sentinel=0;
     char out[AUDIO_STATS_CAP];
     assert(audio_open(0)==-EINVAL_ && audio_write(&sentinel,2)==-EBADF_);

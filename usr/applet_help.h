@@ -48,6 +48,7 @@ static const char *const usage[APP_COUNT] = {
     [APP_get] = "get NAME\nFetch via the gateway.\n\n  get example",
     [APP_gsm] = "gsm status\nQuery the Arch modem.",
     [APP_jobs] = "jobs\nShow copy progress.",
+    [APP_audio] = "audio [status] | volume [0..100] | mute [on|off]\nSystem playback settings.",
     [APP_light] = "light [status|LEVEL]\nRead or set display brightness.\nlight keys [status]\nlight keys on|off|0..6\nSet keypad light.",
     [APP_logs] = "logs [OFFSET]\n  logs -b [INDEX]\nLast BT loss, newest first\n\n  logs 5",
     [APP_ls] = "ls [DIR [OFFSET]]\n  ls --all [DIR]\nList directory entries.\n\n  ls /bin 10",

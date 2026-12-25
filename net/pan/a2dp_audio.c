@@ -136,7 +136,7 @@ void bt_pcm_mute(int on)
  * On underrun the timeline advances with silence instead of repeating data. */
 static int render(unsigned n)
 {
-    unsigned nonzero=0;
+    unsigned nonzero=0,gain=audio_pcm_gain;
     if(in_rate==rate && !phase){
         /* Queue already stores native-rate interleaved stereo (including
          * duplicated mono). Copy contiguous ring spans without resampling. */
@@ -144,7 +144,10 @@ static int render(unsigned n)
         if(first>copied)first=copied;
         memcpy(pcm,queue+head,first*sizeof queue[0]);
         if(copied>first)memcpy(pcm+2*first,queue,(copied-first)*sizeof queue[0]);
-        for(unsigned i=0;i<2*copied;i++)nonzero|=(uint16_t)pcm[i];
+        for(unsigned i=0;i<2*copied;i++){
+            pcm[i]=audio_scale_pcm(pcm[i],gain);
+            nonzero|=(uint16_t)pcm[i];
+        }
         head=(head+copied)&(Q_FRAMES-1);count-=copied;
         if(copied)gap_frames=0;
         if(copied<n){
@@ -168,7 +171,7 @@ static int render(unsigned n)
         int32_t f=(int32_t)((phase*fraction_scale)>>16);
         for(unsigned c=0;c<in_channels;c++){
             int32_t a=queue[head][c], b=count>1?queue[next][c]:a;
-            pcm[2*i+c]=(int16_t)(a+((b-a)*f >> 15));
+            pcm[2*i+c]=audio_scale_pcm((int16_t)(a+((b-a)*f >> 15)),gain);
             nonzero|=(uint16_t)pcm[2*i+c];
         }
         if(in_channels==1)pcm[2*i+1]=pcm[2*i];

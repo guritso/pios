@@ -15,6 +15,8 @@ int tmp_mount_sd(void); /* 1 while a large directory is being scanned. */
 int tmp_mount_pending(void);
 int tmp_sd_reserved(const char *rooted);
 int sd_read_fstab(char *buf, unsigned capacity);
+int sd_read_audio_policy(char *buf, unsigned capacity);
+int sd_write_audio_policy(const char *buf, unsigned count);
 int sd_read_display_policy(char *buf, unsigned capacity);
 int sd_write_display_policy(const char *buf, unsigned count);
 void fstab_boot(void);

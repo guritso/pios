@@ -4,6 +4,7 @@
 #include <sbc/sbc.h>
 #include "net/pan/a2dp_audio.c"
 
+unsigned audio_pcm_gain=32768;
 static avdtp_stream_endpoint_t endpoint;
 static btstack_packet_handler_t callback;
 static int sent, requests, connect_count, close_count, start_count, pause_count, fail_send;
@@ -197,6 +198,17 @@ int main(void)
     bt_pcm_close();assert(bt_pcm_open(3)==-ENODEV_);
     sbc_finish(&decoder);
     cache_equivalence();
+    /* Output gain changes queued values at consumption, without changing
+     * sample count, channels, phase or RTP timing; numeric sentinels only. */
+    in_rate=rate=48000;in_channels=2;phase=0;head=Q_FRAMES-1;count=2;
+    queue[head][0]=-32768;queue[head][1]=32767;queue[0][0]=-1000;queue[0][1]=1000;
+    audio_pcm_gain=16384;
+    assert(render(2)&&!count&&head==1);
+    assert(pcm[0]==-16384&&pcm[1]==16383&&pcm[2]==-500&&pcm[3]==500);
+    head=0;count=1;queue[0][0]=1000;queue[0][1]=-1000;audio_pcm_gain=0;
+    assert(!render(1)&&!count&&pcm[0]==0&&pcm[1]==0);
+    audio_pcm_gain=32768;
+    puts("PASS output gain on queued PCM, exact rate, ring wrap and zero volume");
     puts("PASS source state, PCM ownership/backpressure, real SBC decode, timestamps and release");
     return 0;
 }

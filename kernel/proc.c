@@ -3282,6 +3282,11 @@ __attribute__((noinline)) static void handle_other_syscall(struct trapframe *tf)
 {
     uint32_t num = tf->r[7];
     switch (num) {
+#ifdef PIOS_PAN
+    case SYS_AUDIO_CONTROL:
+        tf->r[0]=(uint32_t)audio_control(tf->r[0],tf->r[1],tf->r[2]);
+        break;
+#endif
     case SYS_LIGHT: {
         unsigned n = tf->r[0];
         int rc = 0;

@@ -232,14 +232,14 @@ static int display_policy_read_file(const char *path, char *buf, unsigned cap)
     return rc ? rc : (int)count;
 }
 
-int sd_read_display_policy(char *buf, unsigned capacity)
+static int read_device_policy(const char *origin,const char *path,const char *bak,char *buf,unsigned capacity)
 {
-    int rc = sd_health("display");
+    int rc = sd_health(origin);
     if (rc) return rc;
-    policy_guard = "display";
-    rc = display_policy_read_file(display_policy_path, buf, capacity);
+    policy_guard = origin;
+    rc = display_policy_read_file(path, buf, capacity);
     if (rc == -ENOENT_)
-        rc = display_policy_read_file(display_policy_bak, buf, capacity);
+        rc = display_policy_read_file(bak, buf, capacity);
     policy_guard = NULL;
     return rc;
 }
@@ -259,7 +259,7 @@ static int display_policy_remove(const char *path)
     return fr == FR_NO_FILE || fr == FR_NO_PATH ? 0 : fs_errno(fr);
 }
 
-int sd_write_display_policy(const char *buf, unsigned count)
+static int write_device_policy(const char *origin,const char *path,const char *staged,const char *bak,const char *buf,unsigned count)
 {
     static FIL file;
     static FILINFO info;
@@ -267,17 +267,17 @@ int sd_write_display_policy(const char *buf, unsigned count)
     int moved_old = 0;
     if (!count || count > sizeof check) return -EINVAL_;
     if (copy_busy()) return -EBUSY_;
-    int rc = sd_health("display");
+    int rc = sd_health(origin);
     if (rc) return rc;
-    policy_guard = "display";
+    policy_guard = origin;
     rc = display_policy_dir("1:/etc");
     if (!rc) rc = display_policy_dir("1:/etc/pios");
     if (rc) goto done;
-    FRESULT fr = f_stat(display_policy_path, &info);
+    FRESULT fr = f_stat(path, &info);
     int had_old = fr == FR_OK;
     if (had_old && (info.fattrib & AM_DIR)) { rc = -EISDIR_; goto done; }
     if (!had_old && fr != FR_NO_FILE && fr != FR_NO_PATH) { rc = fs_errno(fr); goto done; }
-    fr = f_open(&file, display_policy_new, FA_CREATE_ALWAYS | FA_WRITE);
+    fr = f_open(&file, staged, FA_CREATE_ALWAYS | FA_WRITE);
     if (fr) { rc = fs_errno(fr); goto done; }
     UINT written = 0;
     fr = f_write(&file, buf, count, &written);
@@ -285,29 +285,39 @@ int sd_write_display_policy(const char *buf, unsigned count)
     fr = f_close(&file);
     if (!rc && fr) rc = fs_errno(fr);
     if (rc) goto done;
-    rc = display_policy_read_file(display_policy_new, check, sizeof check);
+    rc = display_policy_read_file(staged, check, sizeof check);
     if (rc != (int)count || memcmp(check, buf, count)) { rc = rc < 0 ? rc : -EIO_; goto done; }
     if (had_old) {
-        rc = display_policy_remove(display_policy_bak);
+        rc = display_policy_remove(bak);
         if (rc) goto done;
-        fr = f_rename(display_policy_path, display_policy_bak);
+        fr = f_rename(path, bak);
         if (fr) { rc = fs_errno(fr); goto done; }
         moved_old = 1;
     }
-    fr = f_rename(display_policy_new, display_policy_path);
+    fr = f_rename(staged, path);
     if (fr) {
         rc = fs_errno(fr);
-        if (moved_old) (void)f_rename(display_policy_bak, display_policy_path);
+        if (moved_old) (void)f_rename(bak, path);
         goto done;
     }
     rc = 0;
-    if (display_policy_remove(display_policy_bak))
-        klog("display", "idle policy", "backup cleanup failed");
+    if (display_policy_remove(bak))
+        klog(origin, "policy", "backup cleanup failed");
 done:
     policy_guard = NULL;
     return rc;
 }
 
+
+
+int sd_read_display_policy(char *buf,unsigned cap)
+{ return read_device_policy("display",display_policy_path,display_policy_bak,buf,cap); }
+int sd_write_display_policy(const char *buf,unsigned count)
+{ return write_device_policy("display",display_policy_path,display_policy_new,display_policy_bak,buf,count); }
+int sd_read_audio_policy(char *buf,unsigned cap)
+{ return read_device_policy("audio","1:/etc/pios/audio.conf","1:/etc/pios/audio.bak",buf,cap); }
+int sd_write_audio_policy(const char *buf,unsigned count)
+{ return write_device_policy("audio","1:/etc/pios/audio.conf","1:/etc/pios/audio.new","1:/etc/pios/audio.bak",buf,count); }
 
 static void sd_error(const char *operation, unsigned lba)
 {

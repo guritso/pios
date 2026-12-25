@@ -6,6 +6,7 @@
 #include "pios/light.h"
 #include "pios/tty.h"
 #include "pios/clock.h"
+#include "pios/audio.h"
 
 static char cbuf[OUT_CAP], pbuf[PROC_PATH], abuf[PROC_PATH];
 static char top_out[OUT_CAP], top_tmp[OUT_CAP];
@@ -991,6 +992,29 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
         else fail(-EINVAL_);
         break;
 #endif
+    case APP_audio: {
+        unsigned op,value=0;
+        if(argc==1||(argc==2&&str_eq(arg,"status"))){
+            int fd=sys_open("/proc/audio",O_RDONLY);
+            int rc=fd<0?fd:stream_copy(fd);
+            if(fd>=0)sys_close(fd);
+            if(rc<0)fail(rc);
+            break;
+        }
+        if(str_eq(arg,"volume")){
+            op=argc==2?AUDIO_CTL_VOLUME_GET:AUDIO_CTL_VOLUME_SET;
+            if(argc>3||(argc==3&&(!*argv[2]||!parse_u32(argv[2],&value)||value>100))){fail(-EINVAL_);break;}
+        }else if(str_eq(arg,"mute")){
+            op=argc==2?AUDIO_CTL_MUTE_GET:AUDIO_CTL_MUTE_SET;
+            if(argc>3||(argc==3&&!str_eq(argv[2],"on")&&!str_eq(argv[2],"off"))){fail(-EINVAL_);break;}
+            value=argc==3&&str_eq(argv[2],"on");
+        }else{fail(-EINVAL_);break;}
+        int rc=svc3(SYS_AUDIO_CONTROL,op,value,0);
+        if(rc<0)fail(rc);
+        else if(argc==2){if(op==AUDIO_CTL_MUTE_GET)put(rc?"on\n":"off\n");else{put_uint((unsigned)rc);put("\n");}}
+        else mutation_ok();
+        break;
+    }
     case APP_bt: cmd_bt(argc, argv); break;
     case APP_battery: {
         if (argc > 2 || (*arg && !str_eq(arg, "status"))) { fail(-EINVAL_); break; }

@@ -275,10 +275,11 @@ __attribute__((noinline,used)) void local_pcm_poll(void)
     unsigned stereo=stream_channels==2;
     unsigned n = count < BLOCK_SAMPLES ? count : BLOCK_SAMPLES;
     if (draining && !n) ++drain_zeros;
+    unsigned gain=audio_pcm_gain;
     for (unsigned i=0; i<n; ++i) {
-        samples[i] = ring[rd];
+        samples[i] = audio_scale_pcm(ring[rd],gain);
         rd = (rd + 1) & (QUEUE_SAMPLES - 1);
-        if(stereo) {right[i]=ring[rd]; rd=(rd+1)&(QUEUE_SAMPLES-1);}
+        if(stereo) {right[i]=audio_scale_pcm(ring[rd],gain); rd=(rd+1)&(QUEUE_SAMPLES-1);}
     }
     for (unsigned i=n; i<BLOCK_SAMPLES; ++i) {samples[i]=0;if(stereo) right[i]=0;}
     count -= n;

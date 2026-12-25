@@ -125,3 +125,35 @@ The local run submitted the same 103,863 samples, completed 657/657 paired
 DMA fragments, and reported no error or mute. PAN SSH and screenshot SFTP
 remained operational. The simulated SFTP test timed out; that is not a
 passing emulator result. Other sample rates remain fixture-validated only.
+
+
+### Playback settings
+
+The resident `audio` command reads and changes the device-wide playback
+settings independently of any PCM owner:
+
+    audio status
+    audio volume
+    audio volume 50
+    audio mute on
+    audio mute off
+
+The volume range is 0–100, with 100 preserving the previous PCM amplitude.
+Zero volume preserves playback timing and queue backpressure; explicit mute
+retains the existing discard semantics. Linear fixed-point scaling is applied
+once, as PCM is consumed, for the speaker or Bluetooth backend. The speaker's
+conservative hardware attenuation remains unchanged. Samples already delivered
+to an output cannot be withdrawn.
+
+Settings use the guarded FAT replacement protocol in
+`/etc/pios/audio.conf` (canonical `volume=N\nmute=N\n` text). Missing or
+invalid settings use 100% and unmuted. CLI changes are committed to storage
+before applying; failed writes return an error without changing the setting.
+The existing keyboard mute shortcut applies immediately and persists after a
+500 ms debounce; storage errors are logged.
+
+Applications can use `SYS_AUDIO_CONTROL` (84) with the operations defined in
+`include/pios/audio.h`, without opening `/dev/audio0`. GET operations require
+zero arguments; SET operations accept the value as the second argument and
+zero as the third. The selected output is reported independently of the active
+or draining route; Bluetooth connection control remains `bt audio`.
