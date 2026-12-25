@@ -2571,7 +2571,7 @@ __attribute__((noinline)) static void handle_io_syscall(struct trapframe *tf)
         }
         /* PCM is a nonblocking stream: a full sample queue must not
            suspend input/rendering while the DAC finishes an older block. */
-        if (rc == -EAGAIN_ && type != FD_PTM && type != FD_UINPUT) {
+        if (rc == -EAGAIN_ && type != FD_PTM && type != FD_UINPUT && type != FD_AUDIO) {
             block_current();
             return;
         }
