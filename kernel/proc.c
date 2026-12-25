@@ -63,15 +63,15 @@ struct cpu_sample {
 };
 static struct ttybuf *find_tty(int tty);
 static int ptm_owner_of(int tty, int session);
-/* Only terminal sessions admitted by the local console or bridge have
- * device access. A detached ELF cannot acquire it through its environment. */
-int tty_device_access(const struct proc *p)
+/* Resolve the actual login origin, including nested owned PTYs. Environment
+ * variables and a numeric pts ID never grant local-console authority. */
+static int tty_session_origin(const struct proc *p)
 {
-    if (!find_tty(p->tty)) return 0;
+    if (!p || !find_tty(p->tty)) return -1;
     int tty = p->tty;
     for (unsigned i = 0; p && i < proc_count; i++) {
-        if (p->tty != tty) return 0;
-        if (!p->ppid) return p->is_shell;
+        if (p->tty != tty) return -1;
+        if (!p->ppid) return p->is_shell ? tty : -1;
         int owner = ptm_owner_of(tty, p->pid);
         if (owner && owner == p->ppid) {
             p = proc_by_pid(owner);
@@ -80,8 +80,11 @@ int tty_device_access(const struct proc *p)
         }
         p = proc_by_pid(p->ppid);
     }
-    return 0;
+    return -1;
 }
+int tty_device_access(const struct proc *p) { return tty_session_origin(p)>=0; }
+static int tty_local_control(const struct proc *p)
+{ return tty_vt_number(tty_session_origin(p))!=0; }
 
 static struct cpu_sample *tty_sample(int tty);
 static unsigned resident_pages(const struct proc *p);
@@ -2131,7 +2134,7 @@ static int bt_service(struct proc *p, unsigned op, uint32_t out_va, unsigned cap
 #ifdef PIOS_PAN
     if (op != BT_OP_STATUS && op != BT_OP_LIST && op != BT_OP_PAIRED &&
         op != BT_OP_STATS && op != BT_OP_RADIO && op != BT_OP_REGS && op != BT_OP_CM4 &&
-        op != BT_OP_HWREGS && !tty_vt_number(p->tty))
+        op != BT_OP_HWREGS && !tty_local_control(p))
         return -EPERM_;
     char result[MSG];
     int rc = pan_control(op, index, result);
@@ -2142,7 +2145,7 @@ static int bt_service(struct proc *p, unsigned op, uint32_t out_va, unsigned cap
         return -EINVAL_;
     /* Observation is useful over the bridge, but remote clients must not
      * pause or reset the very link that carries their replies. */
-    if (op != BT_OP_STATUS && !tty_vt_number(p->tty))
+    if (op != BT_OP_STATUS && !tty_local_control(p))
         return -EPERM_;
     struct bt_menu_status s = channel_bt_status();
     if (op == BT_OP_STATUS) {
@@ -3251,7 +3254,7 @@ __attribute__((noinline)) static void handle_other_syscall(struct trapframe *tf)
             break;
         }
         int rc = copy_string_from_user(current, tf->r[1], name, sizeof name);
-        if (!rc && op != SERVICE_LIST && op != SERVICE_STATUS && service_is_builtin(name) && !tty_vt_number(current->tty))
+        if (!rc && op != SERVICE_LIST && op != SERVICE_STATUS && service_is_builtin(name) && !tty_local_control(current))
             rc = -EPERM_;
         if (!rc)
             rc = service_request(name, op, reply);

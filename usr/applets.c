@@ -631,7 +631,7 @@ static void service_call(const char *name, unsigned op)
     int rc = (int)svc4(SYS_SERVICE, op, (uint32_t)(uintptr_t)name,
                        (uint32_t)(uintptr_t)cbuf, sizeof cbuf);
     if (rc == -EPERM_) {
-        put("EPERM: use tty1");
+        put("EPERM: local console required");
         success = 0;
         return;
     }
@@ -680,7 +680,7 @@ static void cmd_service(int argc, char **argv)
         copy_str(req.name,argv[1]);
         rc=svc4(SYS_SERVICE,SERVICE_USER_QUEUE,(uintptr_t)&req,(uintptr_t)cbuf,sizeof cbuf);
     }
-    if(rc==-EPERM_){put("EPERM: use tty1");success=0;return;}
+    if(rc==-EPERM_){put("EPERM: local console required");success=0;return;}
     display(rc);
 }
 
@@ -798,7 +798,7 @@ static void cmd_bt(int argc, char **argv)
             if (index == 1) put("No devices. Use bt scan");
             return;
         }
-        if (rc == -EPERM_) { put("EPERM: use tty1"); success = 0; return; }
+        if (rc == -EPERM_) { put("EPERM: local console required"); success = 0; return; }
         if (rc == -EBUSY_) {
             put(op == BT_OP_SCAN ? "EBUSY: bt status\nIf linked: bt disconnect" : "EBUSY: check bt status");
             success = 0;
