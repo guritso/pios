@@ -7,7 +7,11 @@ enum { FB_WIDTH = 160, FB_HEIGHT = 128, FB_BYTES = FB_WIDTH * FB_HEIGHT * 2 };
  * New physical owners default to event-driven presentation; explicitly
  * selecting 0 keeps compatibility with the periodic physical writer. A
  * window's 1 request is honored by its visible compositor's presenter. */
-enum { FBIO_IMMEDIATE = 0x4601, FBIO_WAIT_WRITABLE, FBIO_SET_GEOMETRY, FBIO_GET_GEOMETRY };
+enum { FBIO_IMMEDIATE = 0x4601, FBIO_WAIT_WRITABLE, FBIO_SET_GEOMETRY, FBIO_GET_GEOMETRY,
+       FBIO_KEEP_AWAKE_SET, FBIO_KEEP_AWAKE_GET };
+/* SET 0 or 1; GET argument 0 returns the per-FD request. An enabled
+ * request inhibits inactivity only while this surface is actually focused.
+ * Close/exit/revoke drops the request; no persistent policy changes. */
 /* Explicit surface geometry is packed as width:height (16 bits each).
  * The legacy default is 160x128. The other supported surface is 128x160.
  * SET returns 0; GET returns the packed current geometry. Existing FDs
@@ -80,6 +84,8 @@ int fb_write(const void *buf, unsigned len);
 int fb_write_pages(const uintptr_t *pages, const uint32_t *rows,unsigned geometry);
 int fb_set_geometry(unsigned geometry);
 unsigned fb_get_geometry(void);
+int fb_keep_awake_set(unsigned enabled);
+unsigned fb_keep_awake_get(void);
 void fb_set_immediate(int enabled);
 int fb_writable(void);
 #endif

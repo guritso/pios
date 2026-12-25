@@ -2687,6 +2687,15 @@ __attribute__((noinline)) static void handle_io_syscall(struct trapframe *tf)
                 tf->r[0]=window ? wm_set_geometry(current->pid,arg) : fb_set_geometry(arg);
             break;
         }
+        if (fd < MAX_FDS && (op == FBIO_KEEP_AWAKE_SET || op == FBIO_KEEP_AWAKE_GET) &&
+            (current->fds[fd].type == FD_FB || current->fds[fd].type == FD_WFB)) {
+            int window=current->fds[fd].type==FD_WFB;
+            if(op==FBIO_KEEP_AWAKE_GET)
+                tf->r[0]=arg ? -EINVAL_ : window ? wm_keep_awake_get(current->pid) : (int)fb_keep_awake_get();
+            else
+                tf->r[0]=window ? wm_keep_awake_set(current->pid,arg) : fb_keep_awake_set(arg);
+            break;
+        }
         if (fd < MAX_FDS && op == FBIO_WAIT_WRITABLE && (current->fds[fd].type == FD_FB || current->fds[fd].type == FD_WFB)) {
             int ready = (current->fds[fd].type==FD_WFB ? wm_writable(current->pid) : fb_writable()) ? FB_READY_WRITE : 0;
             if ((arg & FB_WAIT_INPUT) && process_input_pending(current->pid))
@@ -3193,6 +3202,8 @@ __attribute__((noinline)) static void handle_other_syscall(struct trapframe *tf)
             rc = (int)light;
         else if (n >= LIGHT_IDLE_DIM_READ && n <= LIGHT_IDLE_STATE_READ)
             rc = display_idle_control(n, tf->r[1], tf->r[2]);
+        else if (n == LIGHT_IDLE_INHIBITOR_READ)
+            rc = tf->r[1] || tf->r[2] ? -EINVAL_ : display_idle_inhibitor();
         else if (n == LIGHT_DISPLAY_PULSE)
             rc = display_backlight_pulse(tf->r[1], tf->r[2]);
         else if (!n || n > 100)

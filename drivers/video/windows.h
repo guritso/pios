@@ -14,6 +14,9 @@ int wm_read(int pid,void *buf,unsigned len);
 int wm_writable(int pid);
 int wm_set_immediate(int pid,unsigned enabled);
 int wm_focus_immediate(void);
+int wm_keep_awake_set(int pid,unsigned enabled);
+int wm_keep_awake_get(int pid);
+int wm_idle_inhibitor(void); /* -1 if no mounted focused client, else PID or 0. */
 int wm_input_pending(int pid);
 int wm_next(struct wm_client *r);
 int wm_focus(uint32_t target);

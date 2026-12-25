@@ -39,3 +39,8 @@ static inline unsigned display_surface_geometry(int fd)
     if(rc>0)return (unsigned)rc;
     return DISPLAY_GEOMETRY(FB_WIDTH,FB_HEIGHT);
 }
+
+/* Optional foreground-scoped inactivity inhibition. There is no clock
+ * polling or persistent policy change in the application. */
+static inline int display_keep_awake(int fd,unsigned enabled)
+{ return svc3(SYS_IOCTL,fd,FBIO_KEEP_AWAKE_SET,enabled); }

@@ -16,7 +16,7 @@ struct window {
     struct window *next;
     int pid;
     unsigned geometry, frame_geometry, revision, first, end; /* dirty half-open row interval */
-    unsigned char video, input, tick, reset, head, count, routes, immediate;
+    unsigned char video, input, tick, reset, head, count, routes, immediate, keep_awake;
     struct input_event keys[NKEYS];
     uintptr_t pages[NPAGES];
     uint32_t rows[FB_ROW_WORDS];
@@ -120,7 +120,7 @@ int wm_open_client(struct proc *p,unsigned type)
                 return -ENOMEM_;
             }
         }
-        w->geometry=w->frame_geometry=DISPLAY_LEGACY_GEOMETRY; w->video=1; w->immediate=0; full_damage(w); w->revision++;
+        w->geometry=w->frame_geometry=DISPLAY_LEGACY_GEOMETRY; w->video=1; w->immediate=w->keep_awake=0; full_damage(w); w->revision++;
         notify(WM_CHANGE|WM_DAMAGE);
     } else if(type==FD_WINPUT) {
         if(w->input) return -EBUSY_;
@@ -135,7 +135,7 @@ void wm_close_client(int pid,unsigned type)
     if(!w) return;
     if(type==FD_WFB && w->video) {
         if(direct_pid==pid) direct_pid=0;
-        free_pages(w); w->video=0; w->immediate=0;
+        free_pages(w); w->video=0; w->immediate=w->keep_awake=0;
         if(focused==pid) {focused=0; ++text_generation;}
         notify(WM_CHANGE);
     } else if(type==FD_WINPUT) {
@@ -444,6 +444,28 @@ int wm_set_immediate(int pid,unsigned enabled)
     return 0;
 }
 
+int wm_keep_awake_set(int pid,unsigned enabled)
+{
+    struct window *w=findwin(pid);
+    if(!w || !w->video)return -EPIPE_;
+    if(enabled>1)return -EINVAL_;
+    w->keep_awake=(unsigned char)enabled;
+    return 0;
+}
+int wm_keep_awake_get(int pid)
+{
+    struct window *w=findwin(pid);
+    return w&&w->video ? w->keep_awake : -EPIPE_;
+}
+int wm_idle_inhibitor(void)
+{
+    struct window *w=findwin(focused);
+    if(!wm_owner || fb_owner!=wm_owner || !w || !w->video)return -1;
+    if(!w->keep_awake)return 0;
+    struct proc *p=proc_by_pid(w->pid);
+    return p && p->state!=PROC_STOPPED && p->state!=PROC_ZOMBIE &&
+           p->state!=PROC_UNUSED ? w->pid : 0;
+}
 int wm_focus_immediate(void)
 {
     struct window *w=findwin(focused);

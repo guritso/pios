@@ -238,6 +238,21 @@ static int paused_owner(int pid)
     return p && p->state == PROC_STOPPED;
 }
 
+/* A hold is effective only on the actually visible display owner. The
+ * compositor cannot hold the screen on behalf of a different focused app.
+ * Modal power/lock controls and stopped graphical jobs take precedence. */
+int display_idle_inhibitor(void)
+{
+    if(!fb_owner || power_menu || locked || pc_media)return 0;
+    int pid=wm_owner==fb_owner ? wm_idle_inhibitor() : -1;
+    if(pid<0)pid=fb_keep_awake_get() ? fb_owner : 0;
+    if(!pid)return 0;
+    struct proc *owner=proc_by_pid(fb_owner);
+    if(!owner || owner->state==PROC_STOPPED || owner->state==PROC_ZOMBIE ||
+       owner->state==PROC_UNUSED)return 0;
+    return pid;
+}
+
 /* Top half: one-shot ACK, then request the scheduler bottom half. */
 __attribute__((noinline, used)) int display_irq(void)
 {

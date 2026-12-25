@@ -1003,6 +1003,13 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
         static const char *const modes[DISP_MODES] = {
             "status", "pio", "pio-full", "lcdc", "dirty", "osd"
         };
+        if (argc == 2 && str_eq(arg, "awake")) {
+            int pid=svc3(SYS_LIGHT,LIGHT_IDLE_INHIBITOR_READ,0,0);
+            if(pid<0)fail(pid);
+            else if(pid){put("inhibitor pid ");put_uint((unsigned)pid);put("\n");}
+            else put("inhibitor none\n");
+            break;
+        }
         if (argc == 2 && str_eq(arg, "stats")) {
             struct display_traffic t;
             int result = svc3(SYS_DISPLAY_STATS, DISPLAY_STATS_TRAFFIC, (uintptr_t)&t, sizeof t);

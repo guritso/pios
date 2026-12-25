@@ -2,7 +2,8 @@
 
 The backlight can dim to approximately half its requested brightness and
 then switch off after independently configured elapsed physical inactivity.
-Both times are measured from the last physical input (not from each other).
+Both times are measured from the last physical input or the end of an
+active foreground keep-awake request (not from each other).
 Zero means **Never**. Both default to zero to preserve previous behaviour.
 When both stages are enabled, dim must occur strictly before off.
 
@@ -41,6 +42,9 @@ Use `SYS_LIGHT` with the operations in `include/pios/light.h`:
   Invalid ordering/range returns EINVAL; write or storage errors are returned
   without changing the runtime policy.
 - `LIGHT_IDLE_STATE_READ`: awake (0), dim (1), or backlight off (2).
+- `LIGHT_IDLE_INHIBITOR_READ`: PID of the currently effective foreground
+  keep-awake lease, or zero if none. Arguments must be zero.
+  `display awake` exposes this status without mutating it.
 - The existing `LIGHT_DISPLAY_READ` always reports the requested brightness,
   never the temporary dimmed or off output. A brightness request updates that
   requested level, and does not wake a blanked panel.
@@ -64,3 +68,28 @@ first physical press restores requested brightness; its entire gesture
 (press, releases, chord, or held red key) is consumed, so that a wake press
 cannot launch an app, insert a character, switch workspace, or initiate power
 off. Subsequent separate presses work normally.
+
+## Foreground keep-awake leases
+
+A graphical application may request temporary display inactivity inhibition
+on its existing writable framebuffer descriptor with
+`FBIO_KEEP_AWAKE_SET` (scalar 1 to enable, 0 to release).
+`FBIO_KEEP_AWAKE_GET` (argument 0) returns its individual request. The
+SDK helper `display_keep_awake(fd, enabled)` wraps the same ioctl.
+The default is off, including when opening a fresh framebuffer descriptor.
+Existing kernels reject the new ioctl; applications can gracefully continue
+without inhibition.
+
+Only the currently visible physical owner or focused window can inhibit.
+A compositor's own request does not override its focused client's policy.
+Hidden or stopped windows, revoked/closed descriptors, process exit,
+and local power/keypad-lock modal screens cannot maintain a hold.
+A focused request suppresses dim and off deadlines and restores a dim
+backlight; it intentionally does not wake an already blanked panel.
+The normal timeout restarts when the effective lease ends. No configuration
+file or requested brightness is modified. Games may default to a foreground
+hold and expose a command-line option to allow normal sleep; this is
+application policy, not special-cased in the kernel.
+
+Run `make check-keep-awake` to verify real ARM owner/focus/death,
+timeout transitions, no unsolicited wake, and unchanged persistent policy.

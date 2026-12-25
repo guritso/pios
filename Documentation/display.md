@@ -330,3 +330,7 @@ whether saturation preceded the loss of traffic.
 
 After reconnecting, three 1 MiB HTTP transfers without a game or HUD
 measured 173.7, 174.3 and 174.5 KiB/s over PAN to the local Arch server.
+
+A framebuffer descriptor's optional foreground keep-awake lease is described
+in [display inactivity policy](display-idle.md#foreground-keep-awake-leases).
+It does not alter presentation timing, dimensions, or global timeout settings.

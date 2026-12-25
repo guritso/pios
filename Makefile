@@ -82,6 +82,11 @@ build/wmprobe.elf: tests/wm_client.c usr/user_rt.c usr/user.h usr/env.h include/
 	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Iusr -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-n -Wl,--strip-all $< usr/user_rt.c -o $@
 check-wm: arm build/wmprobe.elf
 	PIOS_ARM_BUILD=build uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/lazy_ro/run_existing.py tests/wm_arm.py
+.PHONY: check-keep-awake
+build/idleprobe.elf: tests/idle_inhibit_client.c usr/user_rt.c usr/user.h usr/env.h include/pios/display.h include/pios/light.h include/pios/wm.h include/pios/input.h include/pios/proc.h | build
+	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Iusr -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-z,max-page-size=4096 -Wl,--strip-all $< usr/user_rt.c -o $@
+check-keep-awake: arm build/idleprobe.elf
+	PIOS_ARM_BUILD=build uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/lazy_ro/run_existing.py tests/idle_inhibit_arm.py
 .PHONY: check-uinput
 build/uinputprobe.elf: tests/uinput_probe.c usr/user_rt.c usr/user.h include/pios/input.h | build
 	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Iusr -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-n -Wl,--strip-all $< usr/user_rt.c -o $@

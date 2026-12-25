@@ -6,6 +6,15 @@
 
 int fb_owner;
 static int pending_frame, fb_has_frame, immediate_frame;
+static unsigned keep_awake;
+
+int fb_keep_awake_set(unsigned enabled)
+{
+    if(enabled>1)return -EINVAL_;
+    keep_awake=enabled;
+    return 0;
+}
+unsigned fb_keep_awake_get(void){return keep_awake;}
 static unsigned fb_geometry=DISPLAY_LEGACY_GEOMETRY;
 /* Cache only when the physical FD source would otherwise be lost: a
  * mismatched write, output rotation, VT pause, or entry to a direct WM
@@ -45,6 +54,7 @@ __attribute__((noinline, used)) int fb_open(int pid)
 {
     if (fb_owner) return -EBUSY_;
     fb_owner = pid;
+    keep_awake=0;
     fb_geometry=DISPLAY_LEGACY_GEOMETRY;
     fb_source_geometry=0;
     fb_source_cached=0;
@@ -59,6 +69,7 @@ __attribute__((noinline, used)) int fb_open(int pid)
 void fb_close(void)
 {
     fb_owner = 0;
+    keep_awake=0;
     fb_source_geometry=0;
     fb_source_cached=0;
     fb_has_frame = 0;

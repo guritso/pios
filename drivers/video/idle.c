@@ -155,6 +155,15 @@ void display_idle_init(void)
 void display_idle_tick(void)
 {
     display_idle_init();
+    /* The request follows focus and descriptor lifetime. Do not wake an
+       already blanked panel solely because a background/remote job opened
+       a window. Begin the normal timeout again after the last active tick. */
+    if(display_idle_inhibitor()>0){
+        last_activity=uptime_ms;
+        if(state==LIGHT_IDLE_DIM)apply_state(LIGHT_IDLE_AWAKE);
+        expire_pulse();
+        return;
+    }
     /* Never brighten on timer wrap. State is monotonic until real input
        or an explicit successful reconfiguration resets the interval. */
     unsigned elapsed = uptime_ms - last_activity;
