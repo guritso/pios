@@ -1046,7 +1046,7 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
         }
         if (argc >= 2 && str_eq(arg, "rotation")) {
             unsigned degrees = 0;
-            if (argc > 3 || (argc == 3 && (!parse_u32(argv[2], &degrees) || (degrees != 90 && degrees != 270)))) {
+            if (argc > 3 || (argc == 3 && (!parse_u32(argv[2], &degrees) || (degrees != 0 && degrees != 90 && degrees != 180 && degrees != 270)))) {
                 fail(-EINVAL_); break;
             }
             if (argc == 3) {

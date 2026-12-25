@@ -8,6 +8,14 @@ from time import monotonic
 from diagnostics import LOGGER
 
 
+def preview_rotation(vita):
+    """Active quarter-turn of the last submitted physical scanout."""
+    addr=getattr(vita,"addr",{}).get("rotation")
+    if addr is None:return 1
+    r=int.from_bytes(vita.cpu.mem_read(addr,4),"little")
+    return r if r in range(4) else 1
+
+
 @dataclass(frozen=True)
 class PreviewFrame:
     generation: int
@@ -17,6 +25,7 @@ class PreviewFrame:
     cursor: int = -1
     light: int = 55
     graphics: bool = False
+    rotation: int = 1
     port: int = 0
     online: bool = False
     off: bool = False
@@ -78,7 +87,8 @@ class PreviewWorker:
         if vita.frames != frame.number:
             flags.update(number=vita.frames, pixels=bytes(vita.display_pixels()),
                          lines=tuple(vita.lines), cursor=vita.cursor_x,
-                         graphics=any(vita.cpu.mem_read(vita.addr["fb_owner"], 4)))
+                         graphics=any(vita.cpu.mem_read(vita.addr["fb_owner"], 4)),
+                         rotation=preview_rotation(vita))
         if any(getattr(frame, k) != value for k, value in flags.items()):
             return replace(frame, **flags)
         return frame

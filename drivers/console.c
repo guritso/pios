@@ -17,15 +17,15 @@
 #include "drivers/input/keylight.h"
 #include "drivers/power/power.h"
 
-enum { COMMANDS = 16, SCROLLBACK = 64, LOCAL_VTS = 4 };
+enum { COMMANDS=16, SCROLLBACK=64, LOCAL_VTS=4, HISTORY_BYTES=2048 };
 enum { OVERLAY_NONE, OVERLAY_TEXT, OVERLAY_TOP };
 struct console_view {
     int tty, initialized, raw_pending, selecting, overlay, repeat_ping, reading, input_overflow, nav, ctrl;
-    char history[ROWS][COLS + 1], input[LINE], commands[COMMANDS][LINE], draft[LINE];
-    char past[SCROLLBACK][COLS + 1], live_ticket[NET_TICKET + 1], live[LINE];
-    char snapshot[ROWS][COLS + 1], overlay_text[MSG], live_progress[64];
+    char history[HISTORY_BYTES], input[LINE], commands[COMMANDS][LINE], draft[LINE];
+    char live_ticket[NET_TICKET + 1], live[LINE];
+    char snapshot[MAX_ROWS][MAX_COLS + 1], overlay_text[MSG], live_progress[64];
     uint8_t text_start[MSG], text_len[MSG];
-    unsigned next_cmd, count, depth, next_row, saved_rows, offset, filled;
+    unsigned next_cmd, count, depth, history_head, history_used, saved_rows, offset;
     unsigned last_refresh, view_offset, view_rows, used, cursor, draft_cursor;
     unsigned last_key, when, edited_at, tap_mode, tap_pos, symbol;
     struct local_prompt prompt;
@@ -83,11 +83,49 @@ static void remember(void)
     vt->depth = 0;
 }
 
-static const char *visible_row(unsigned row)
+/* Keep hard line boundaries and rewrap on display changes. Storing text
+ * rather than prior screen rows prevents truncation and cumulative wraps
+ * when moving between portrait and landscape. */
+static unsigned history_scan(const struct console_view *view,char (*out)[MAX_COLS+1],int first,unsigned rows)
 {
-    if (row >= vt->offset)
-        return vt->history[row - vt->offset];
-    return vt->past[(vt->next_row + SCROLLBACK - vt->offset + row) % SCROLLBACK];
+    char line[MAX_COLS+1];
+    unsigned col=0,index=0,cols=COLS;
+    for(unsigned i=0;i<view->history_used;i++){
+        char c=view->history[(view->history_head+i)&(HISTORY_BYTES-1)];
+        if(c=='\n' || col==cols){
+            int dst=(int)index-first;
+            if(out && dst>=0 && (unsigned)dst<rows){
+                memcpy(out[dst],line,col);
+                out[dst][col]=0;
+            }
+            ++index;col=0;
+        }
+        if(c!='\n')line[col++]=c;
+    }
+    /* append_output stores a terminal newline; a partially evicted head
+     * can still be displayed using exactly the same visual-row iterator. */
+    if(col){
+        int dst=(int)index-first;
+        if(out && dst>=0 && (unsigned)dst<rows){memcpy(out[dst],line,col);out[dst][col]=0;}
+        ++index;
+    }
+    return index;
+}
+static unsigned history_update(struct console_view *view)
+{
+    unsigned total=history_scan(view,NULL,0,0);
+    unsigned extra=total>ROWS ? total-ROWS : 0;
+    view->saved_rows=extra>SCROLLBACK?SCROLLBACK:extra;
+    if(view->offset>view->saved_rows)view->offset=view->saved_rows;
+    return total;
+}
+static void history_byte(struct console_view *view,char c)
+{
+    if(view->history_used>=HISTORY_BYTES){
+        view->history_head=(view->history_head+1)&(HISTORY_BYTES-1);
+        --view->history_used;
+    }
+    view->history[(view->history_head+view->history_used++)&(HISTORY_BYTES-1)]=c;
 }
 
 void lcd_appinit(void)
@@ -98,37 +136,27 @@ void lcd_appinit(void)
 void keytrn_init(void) { keypad_init(); }
 __attribute__((noinline, used)) void brightness(unsigned n) { sys_brightness(n); }
 
-static void append_output(struct console_view *view, const char *s)
+static void append_output(struct console_view *view,const char *s)
 {
+    unsigned col=0,added=0,cols=COLS;
+    int final_newline=0;
     do {
-        if (view->filled < ROWS)
-            ++view->filled;
-        else {
-            strcpy(view->past[view->next_row], view->history[0]);
-            view->next_row = (view->next_row + 1) % SCROLLBACK;
-            if (view->saved_rows < SCROLLBACK)
-                ++view->saved_rows;
-            if (view->reading && view->offset < view->saved_rows)
-                ++view->offset;
-        }
-        for (int i = 0; i < ROWS - 1; i++)
-            strcpy(view->history[i], view->history[i + 1]);
-        int k = 0;
-        while (*s && *s != '\n' && k < COLS) {
-            view->history[ROWS - 1][k++] = (*s >= 32 && *s <= 126) ? *s : '?';
-            s++;
-        }
-        view->history[ROWS - 1][k] = 0;
-        if (*s == '\n')
-            s++;
-    } while (*s);
-    if (view == vt) dirty = 1;
+        char c=*s;
+        if(!c)break;
+        final_newline=c=='\n';
+        if(final_newline || col==cols){++added;col=0;}
+        if(!final_newline){c=(c>=32 && c<=126)?c:'?';++col;}
+        history_byte(view,c);++s;
+    }while(*s);
+    if(!final_newline){history_byte(view,'\n');++added;}
+    if(view->reading){view->offset+=added;history_update(view);}
+    if(view==vt)dirty=1;
 }
 /* Pre-login output has its own small viewport. It cannot enter a user's
  * scrollback, acquire a cursor, or replace output on another terminal. */
-enum { BOOT_ROWS = WIDTH / CELL_H };
+enum { BOOT_ROWS = MAX_ROWS+1 };
 struct boot_row {
-    char text[COLS + 1];
+    char text[MAX_COLS + 1];
     unsigned char marker;
     uint16_t color;
 };
@@ -165,20 +193,34 @@ void console_boot_clear(void)
 
 static void draw_boot_rows(int left)
 {
-    unsigned at = (boot_head + BOOT_ROWS - boot_count) % BOOT_ROWS;
-    for (unsigned i = 0; i < boot_count; i++, at = (at + 1) % BOOT_ROWS) {
-        const struct boot_row *r = &boot_rows[at];
-        unsigned n = r->marker;
-        int y = 2 + (int)i * CELL_H;
-        if (!n || r->color == 0xffff) {
-            line_at(left, y, r->text, 0xffff);
-        } else {
-            char marker[COLS + 1];
-            memcpy(marker, r->text, n);
-            marker[n] = 0;
-            line_at(left, y, marker, r->color);
-            if (r->text[n]) line_at(left + (int)n * CELL_W, y, r->text + n, 0xffff);
-        }
+    unsigned count=0,cols=COLS,max=output_height()/CELL_H;
+    unsigned start=(boot_head+BOOT_ROWS-boot_count)%BOOT_ROWS;
+    for(unsigned i=0;i<boot_count;i++){
+        unsigned n=strlen(boot_rows[(start+i)%BOOT_ROWS].text);
+        count+=n?(n+cols-1)/cols:1;
+    }
+    unsigned skip=count>max?count-max:0,index=0;
+    for(unsigned i=0;i<boot_count;i++){
+        const struct boot_row *r=&boot_rows[(start+i)%BOOT_ROWS];
+        unsigned off=0,len=strlen(r->text);
+        do{
+            unsigned n=len-off;
+            if(n>cols)n=cols;
+            if(index>=skip){
+                char line[MAX_COLS+1];
+                memcpy(line,r->text+off,n);line[n]=0;
+                unsigned colored=r->marker>off?r->marker-off:0;
+                if(colored>n)colored=n;
+                int y=2+(int)(index-skip)*CELL_H;
+                if(colored&&r->color!=0xffff){
+                    char marker[MAX_COLS+1];
+                    memcpy(marker,line,colored);marker[colored]=0;
+                    line_at(left,y,marker,r->color);
+                    line_at(left+(int)colored*CELL_W,y,line+colored,0xffff);
+                }else line_at(left,y,line,0xffff);
+            }
+            ++index;off+=n;
+        }while(off<len);
     }
 }
 
@@ -204,15 +246,8 @@ __attribute__((noinline, used)) int display_irq(void)
     return !tasks[TASK_LCD].paused;
 }
 
-/* The two landscape orientations preserve the same user ABI. The
- * physical transform is a reversal of the retained row-major pixels.
- * Never change either surface or overlay while LCDC owns it. */
-static void reverse_pixels(uint16_t *p,unsigned count)
-{
-    for (unsigned i=0,j=count?count-1:0; i<j; ++i,--j) {
-        uint16_t t=p[i]; p[i]=p[j]; p[j]=t;
-    }
-}
+static void redraw_overlay(void);
+static void reflow_overlay(void);
 
 void refresh(void)
 {
@@ -259,43 +294,40 @@ void refresh(void)
     }
     /* A stopped graphics job keeps exclusive descriptors, but tty1 needs
      * the physical screen and keypad back to run fg. */
-    static uint16_t *saved;
     static int saved_owner;
-    if (rotation!=requested_rotation) {
+    if(rotation!=requested_rotation){
+        /* No LCDC source is live here. Invalidate the previous physical
+         * image before remapping retained logical sources to the new output.
+         * A direct client's pages are its canonical source, not the desktop. */
         restore_base();
-        reverse_pixels(back,FRAME_BYTES/2);
-        if (saved) reverse_pixels(saved,FRAME_BYTES/2);
-        if (app_overlay.pixels) {
-            reverse_pixels(overlay_pixels,app_overlay.w*app_overlay.h);
-            app_overlay.x=WIDTH-app_overlay.x-app_overlay.w;
-            app_overlay.y=HEIGHT-app_overlay.y-app_overlay.h;
-        }
-        /* The physical last frame is now obsolete; a full redraw cannot
-         * confuse an old overlay patch with the rotated base. */
+        fb_cache_source();
+        rotation=requested_rotation;
         last_plane.pixels=NULL;
         previous_valid=0;
+        overlay_render();
         overlay_pending=1;
-        rotation=requested_rotation;
+        wm_output_changed();
         dirty=1;
-        if (fb_owner && !paused) pending_frame=1;
-    }
-    if (saved_owner && (!paused || saved_owner != fb_owner)) {
-        if (saved && !pending_frame && saved_owner == fb_owner) {
-            base_on_front = 0;
-            memcpy(back, saved, FRAME_BYTES);
-            pending_frame = 1;
+        if(vt->overlay==OVERLAY_TEXT)reflow_overlay();
+        else if(vt->overlay)redraw_overlay();
+        if(fb_owner && !paused){
+            if(wm_direct_active())fb_consume_pending();
+            else {fb_render_source();pending_frame=1;}
         }
-        free(saved);
-        saved = NULL;
-        saved_owner = 0;
-        dirty = 1;
     }
-    if (paused && !saved_owner) {
-        saved_owner = fb_owner;
-        saved = malloc(FRAME_BYTES);
-        if (saved) copy_base(saved);
+    if(saved_owner && (!paused || saved_owner!=fb_owner)){
+        if(saved_owner==fb_owner && fb_owner){
+            if(wm_direct_active()){wm_output_changed();fb_consume_pending();}
+            else {fb_render_source();pending_frame=1;}
+        }
+        saved_owner=0;
+        dirty=1;
+    }
+    if(paused && !saved_owner){
+        fb_cache_source();
+        saved_owner=fb_owner;
         fb_consume_pending();
-        dirty = 1;
+        dirty=1;
     }
     int overlay_paused=app_overlay.pixels && paused_owner(overlay_owner);
     display_stats_tick(paused ? 0 : fb_owner);
@@ -343,16 +375,21 @@ void refresh(void)
     base_on_front = 0;
     frame = back;
     memset(frame, 0, FRAME_BYTES);
-    const int left = (HEIGHT - COLS * CELL_W) / 2;
-    const int prompt = WIDTH - CELL_H - 2;
+    const int left=(output_width()-COLS*CELL_W)/2;
+    const int prompt=output_height()-CELL_H-2;
     cursor_x = -1;
     if (console_boot_active()) {
         draw_boot_rows(left);
         present(1);
         return;
     }
-    for (int i = 0; i < ROWS; i++) {
-        const char *row = vt->overlay ? vt->snapshot[i] : visible_row(i);
+    char visible_text[MAX_ROWS][MAX_COLS+1]={{0}};
+    if(!vt->overlay){
+        unsigned total=history_update(vt);
+        history_scan(vt,visible_text,(int)total-(int)ROWS-(int)vt->offset,ROWS);
+    }
+    for(unsigned i=0;i<ROWS;i++){
+        const char *row=vt->overlay ? vt->snapshot[i] : visible_text[i];
         uint16_t color = 0xffff;
         if (vt->overlay == OVERLAY_TOP) {
             if (!strncmp(row, "top ", 4) || !strncmp(row, "  PID", 5) ||
@@ -371,7 +408,7 @@ void refresh(void)
         return;
     }
     if (vt->selecting) {
-        char choice[COLS + 1];
+        char choice[MAX_COLS + 1];
         snprintf(choice, sizeof choice, "Symbol %u/%u: %c   OK/Back", vt->symbol + 1,
                  (unsigned)sizeof terminal_symbols - 1, terminal_symbols[vt->symbol]);
         line_at(left, prompt, choice, 0xffff);
@@ -412,7 +449,7 @@ static void navigate(int key)
     int up = key == VITA_UP;
     vt->last_key = 0;
     if (vt->reading) {
-        if (up && vt->offset < vt->saved_rows)
+        if (up && (history_update(vt),vt->offset < vt->saved_rows))
             ++vt->offset;
         else if (key == VITA_DOWN && vt->offset)
             --vt->offset;
@@ -483,7 +520,7 @@ static void erase_to_cursor(unsigned from)
 static void clear_screen(void)
 {
     memset(vt->history, 0, sizeof vt->history);
-    vt->saved_rows = vt->offset = vt->next_row = vt->filled = 0;
+    vt->saved_rows=vt->offset=vt->history_head=vt->history_used=0;
 }
 
 static void clear_line(void)
@@ -516,7 +553,14 @@ static void stop_live(void)
 static void redraw_overlay(void)
 {
     if (vt->overlay == OVERLAY_TOP) {
-        vt->view_rows = proc_top_page(&vt->view_offset, &vt->snapshot[0][0], ROWS, sizeof vt->snapshot[0]);
+        if(COLS==MAX_COLS)
+            vt->view_rows=proc_top_page(&vt->view_offset,&vt->snapshot[0][0],ROWS,sizeof vt->snapshot[0]);
+        else{
+            char compact[MAX_ROWS*(MAX_COLS+1)];
+            unsigned stride=COLS+1;
+            vt->view_rows=proc_top_page(&vt->view_offset,compact,ROWS,stride);
+            for(unsigned i=0;i<ROWS;i++)memcpy(vt->snapshot[i],compact+i*stride,stride);
+        }
     } else {
         if (vt->view_offset > (vt->view_rows > ROWS ? vt->view_rows - ROWS : 0))
             vt->view_offset = vt->view_rows > ROWS ? vt->view_rows - ROWS : 0;
@@ -529,9 +573,8 @@ static void redraw_overlay(void)
     dirty = 1;
 }
 
-static void show_overlay(const char *text)
+static void reflow_overlay(void)
 {
-    snprintf(vt->overlay_text, sizeof vt->overlay_text, "%s", text);
     vt->view_rows = 0;
     for (unsigned i = 0; vt->overlay_text[i];) {
         unsigned start = i;
@@ -540,8 +583,13 @@ static void show_overlay(const char *text)
         vt->text_len[vt->view_rows++] = (uint8_t)(i - start);
         if (vt->overlay_text[i] == '\n') ++i;
     }
-    vt->overlay = OVERLAY_TEXT;
+    vt->overlay=OVERLAY_TEXT;
     redraw_overlay();
+}
+static void show_overlay(const char *text)
+{
+    snprintf(vt->overlay_text,sizeof vt->overlay_text,"%s",text);
+    reflow_overlay();
 }
 
 static void scroll_overlay(int up)
@@ -807,6 +855,8 @@ static void select_vt(unsigned slot)
     struct console_view *old = vt;
     int fresh = !next->initialized && next != &tty1;
     vt = next;
+    if(vt->overlay==OVERLAY_TEXT)reflow_overlay();
+    else if(vt->overlay)redraw_overlay();
     int login = tty_vt_login(vt->tty);
     if (login < 0) output(errno_text(login));
     if (fresh) { vt->initialized = 1; console_motd(); }
@@ -904,6 +954,7 @@ static void scroll_by(int up, unsigned lines)
     if (vt->overlay) {
         while (lines--) scroll_overlay(up);
     } else {
+        history_update(vt);
         if (up) {
             unsigned room = vt->saved_rows - vt->offset;
             vt->offset += lines > room ? room : lines;

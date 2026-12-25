@@ -70,4 +70,23 @@ lg = gui.EmulatorLayout.for_window((1200, 1400), True)
 assert lg.terminal.width >= 506
 assert lg.phone.width > small.phone.width
 
-print("Phone, LCD and all keypad hit regions scale; SSH viewport and click focus remain correct")
+# Render synthetic physical RGB565 corner markers in a portrait preview.
+# This validates the frontend transform, independent of ARM render tests.
+import struct
+from emulator_worker import PreviewFrame
+raw=bytearray(b"\xe0\x07"*20480)
+struct.pack_into("<H",raw,0,0xf800)
+struct.pack_into("<H",raw,2*(20480-1),0x001f)
+gui.screen=pg.display.set_mode(gui.MIN_WINDOW)
+for quarter,expected in ((0,(255,0,0)),(2,(0,0,255))):
+    gui.frame=PreviewFrame(7,number=quarter,pixels=bytes(raw),graphics=True,rotation=quarter,light=100)
+    gui.last=-1
+    gui.display()
+    assert gui.lcd.get_size()==(256,320)
+    red,green,blue=gui.lcd.get_at((0,0))[:3]
+    assert all(abs(a-b)<8 for a,b in zip((red,green,blue),expected))
+    target=pg.Rect(0,0,128,160).fit(gui.PHONE_LCD)
+    assert target.width<gui.PHONE_LCD.width and target.height==gui.PHONE_LCD.height
+    assert gui.screen.get_at(target.center)[1]>200
+gui.frame=None
+print("Phone, LCD, all keypad hit regions scale; portrait viewport, true rotation, SSH viewport and click focus remain correct")

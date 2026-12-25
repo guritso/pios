@@ -3,6 +3,7 @@
 
 enum {
     PIOS_OVERLAY_VERSION = 1,
+    PIOS_OVERLAY_NATIVE_VERSION = 2,
     PIOS_OVERLAY_RGB565 = 1,
     PIOS_OVERLAY_HEADER_BYTES = 16,
     PIOS_OVERLAY_MAX_PIXELS = 2560,
@@ -10,8 +11,11 @@ enum {
 
 /* /dev/overlay0 accepts one complete packet per write: this 16-byte
  * little-endian header, then width*height tightly packed little-endian
- * RGB565 pixels in row order. Coordinates are logical 160x128 pixels;
- * reserved must be zero. A valid header with x/y/width/height all zero
+ * RGB565 pixels in row order. Version 1 uses logical 160x128 pixels and
+ * reserved must be zero; version 2 uses output-native
+ * coordinates and reserved = 1 + expected output rotation/90 (EAGAIN
+ * if the output changed before this write). A valid header with all four
+ * x/y/width/height fields zero
  * and no pixel data hides the overlay, while a zero-byte write is a no-op. */
 struct pios_overlay_frame {
     uint16_t version, format, x, y, width, height;

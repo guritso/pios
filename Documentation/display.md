@@ -1,8 +1,7 @@
 # Drawing from an ARM app
 
 The Linux [framebuffer device](https://docs.kernel.org/fb/framebuffer.html)
-inspired the device path and descriptor operations. PiOS has a fixed screen
-format and a separate PiOS event ABI. See [display.h](../include/pios/display.h)
+inspired the device path and descriptor operations. PiOS uses RGB565 and a separate PiOS event ABI. The physical panel size is fixed, but the logical output and each application surface can use landscape or portrait dimensions. See [display.h](../include/pios/display.h)
 and the complete [sky app](../usr/app_sky.c).
 
 Run `make app-catalog` on Arch to build and replace the local demo catalog.
@@ -17,7 +16,7 @@ invocation use `DISPLAY=:0 sky`. For the current shell and its children use
 `export DISPLAY=:0`, then `sky`. Clear it with `unset DISPLAY` or `DISPLAY=`.
 The [graphics helper](../usr/graphics.h) checks the process environment
 before opening the device. Both sky and breakout use it. There is one
-physical display, no display server and no network display forwarding.
+physical display with an optional local compositor session; no network display forwarding.
 
 The kernel permits the local shell and authenticated remote sessions
 and their descendants to open these devices. A detached process gets
@@ -34,7 +33,7 @@ the owning shell to resume. See [sessions](sessions.md).
 #include "graphics.h"
 #include "pios/input.h"
 
-static uint16_t surface[FB_HEIGHT][FB_WIDTH];
+static uint16_t surface[FB_BYTES / 2];
 
 __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
 {
@@ -44,8 +43,11 @@ __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
     if (fb < 0) sys_exit(1);
     int keys = sys_open("/dev/input0", O_RDONLY);
     if (keys < 0) sys_exit(1);
-    for (int x = 0; x < FB_WIDTH; ++x)
-        surface[64][x] = 0x07e0;
+    unsigned g = display_surface_geometry(fb);
+    unsigned width = DISPLAY_GEOMETRY_WIDTH(g);
+    unsigned height = DISPLAY_GEOMETRY_HEIGHT(g);
+    for (unsigned x = 0; x < width; ++x)
+        surface[(height / 2) * width + x] = 0x07e0;
     if (sys_write(fb, surface, sizeof surface) != FB_BYTES) sys_exit(1);
     struct input_event e;
     while (sys_read(keys, &e, sizeof e) == sizeof e)
@@ -54,12 +56,51 @@ __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
 }
 ```
 
-Each write submits one 40,960-byte RGB565 little-endian frame. Rows run
-left to right from the top left with a 320-byte stride. The kernel rotates
-the image for the 128×160 panel and schedules the latest complete frame as soon
-as the presentation slot is free. Writes can replace an unpresented frame. Closing immediately can discard the last frame.
-Nonzero partial or oversized writes return EINVAL. There is no mmap,
-mode switching, window server or Linux ioctl compatibility.
+Each write submits one 40,960-byte RGB565 little-endian frame, with
+tightly packed rows from the top left. For a 160×128 landscape surface the
+stride is 320 bytes; for 128×160 portrait it is 256 bytes. Both sizes contain
+20,480 pixels. The output rotation is a real transform of the fixed 128×160
+panel, not a larger physical mode. Writes can replace an unpresented
+frame. Closing immediately can discard the last frame. Nonzero partial or
+oversized writes return EINVAL. There is no mmap or Linux ioctl compatibility.
+
+The compatibility default for each framebuffer descriptor remains 160×128.
+Use `SYS_DISPLAY_STATS` with `DISPLAY_STATS_INFO`, or SDK
+`display_output_geometry()`, to query the active output. Configure an
+explicit surface with:
+
+    svc3(SYS_IOCTL, fb, FBIO_SET_GEOMETRY, DISPLAY_GEOMETRY(width, height))
+
+`FBIO_GET_GEOMETRY` with argument 0 returns the packed width and height
+of that descriptor; `FBIO_SET_GEOMETRY` returns 0 on success. Only
+160×128 and 128×160 are accepted, other dimensions fail EINVAL. The SDK
+`display_surface_geometry(fb)` negotiates the native output geometry and
+returns it; it safely retains the old landscape ABI on older kernels.
+Applications should check output dimensions after relevant input/wake
+events, resize their layout when needed and render using their negotiated
+stride. The resident TTY reflows retained text, scrollback, boot rows and
+console overlays to the current output columns and rows. Its symbol picker
+label can still truncate the last part of “OK/Back” at 21 portrait columns;
+those keys continue to work normally. An output rotation never silently changes an open descriptor's
+geometry or reinterprets its previous pixels. When the surface and output
+differ, the kernel centers it with an aspect-preserving nearest-neighbor
+fit (black bars as needed). Changing orientation repeatedly is lossless
+relative to the retained source.
+
+Within a compositor session, `WMIO_GEOMETRY` accepts the client PID and
+returns the packed geometry of its currently published surface;
+`WMIO_NEXT` damage coordinates and `WMIO_COPY` source rectangle bounds
+use that geometry. `FBIO_GET_GEOMETRY` reports the negotiated geometry
+for the next write; a client publishes the new pixels and their geometry
+atomically on its next complete write, without an intermediate black frame. A change of output
+rotation notifies the compositor through `WM_CHANGE`. For fullscreen
+`WMIO_DIRECT`, matching native surfaces keep the exact dirty-row fast
+path, without waking a compositor or copying a complete userspace frame.
+Mismatched surfaces are fitted without cropping or stretching; the
+original client backing pages remain untouched. A physical framebuffer
+writer that matches the output retains the fast transform without an
+extra full-frame copy; its original source is cached only before a
+potentially lossy transition, a console switch or a direct client takeover.
 
 Event-driven presentation is the default for a new physical owner. The
 PiOS-specific `sys_ioctl(fb, FBIO_IMMEDIATE, (void *)1)` explicitly requests
@@ -103,11 +144,17 @@ attached sessions as the framebuffer.
 A single write is one complete update: a 16-byte little-endian
 [`pios_overlay_frame`](../include/pios/overlay.h) header followed by exactly
 `width * height * 2` bytes of RGB565 pixels, in tightly packed logical
-row order. Coordinates start at the upper-left of the 160×128 display.
-The rectangle must fit on the screen and contain at most 2,560 pixels.
-Version 1 supports the two landscape rotations. Use version 1, format 1,
-and reserved 0. To hide without releasing the
-descriptor, write only the header with all four geometry fields zero.
+row order. The rectangle must contain at most 2,560 pixels and fit in its
+declared coordinate space. Version 1 uses the legacy 160×128 canvas,
+format 1 and reserved 0; in portrait it follows the same centered fit as
+a legacy framebuffer. Version 2 (`PIOS_OVERLAY_NATIVE_VERSION`) uses the
+true output logical width and height and `reserved =
+DISPLAY_CAPTURE_NATIVE(info.rotation)` (1 plus the expected quarter turn).
+A stale rotation returns EAGAIN without publishing improperly positioned
+pixels. A committed rotation hides a stale native overlay until its owner
+submits a new one; legacy overlays are remapped from their retained
+logical source. To hide without releasing the descriptor, write only the
+header with all four geometry fields zero and valid version/rotation.
 A zero-byte write is a no-op; malformed updates leave the previous image
 unchanged. Updates can be coalesced before the next presentation.
 
@@ -116,8 +163,7 @@ descriptor is not duplicated or inherited and closes on exec. Closing or
 exiting hides the overlay; stopping the owner hides it until it runs again.
 An attached session may open the same device with `O_RDONLY` and query the
 owner with `OVERLAYIO_GET_OWNER` (PID, or zero if free). The read-only
-descriptor never reserves or alters the overlay. There is no alpha blending
-in v1. Screenshots include the displayed overlay.
+descriptor never reserves or alters the overlay. There is no alpha blending in either version. Screenshots include the displayed overlay.
 See overlay-demo (source: `pios-repository/apps/overlay-demo`) for a standalone package
 that draws over another app without opening its framebuffer. Run
 `make check-overlay` to exercise that interaction in the ARM emulator.
@@ -131,7 +177,13 @@ are different measurements. The HUD package (source: `pios-repository/apps/hud`)
 those measurements and draws through `/dev/overlay0`. The kernel contains
 no HUD renderer or HUD on/off state. The screenshot app (source: `pios-repository/apps/screenshot`)
 snapshots the last submitted image, including any overlay, without opening
-the exclusive framebuffer.
+the exclusive framebuffer. `SYS_DISPLAY_CAPTURE` takes destination,
+40,960 bytes and flags. Flags 0 preserve the 160×128 legacy ABI (portrait
+output fitted into that landscape canvas). Native clients query
+`display_info` and pass `DISPLAY_CAPTURE_NATIVE(info.rotation)` with
+flags 1 through 4 for 0°, 90°, 180°, 270° respectively. Native capture
+returns the precise output logical dimensions and EAGAIN if rotation
+changed before capture or a new frame has not been submitted yet.
 
 The physical panel reported ID `0x7c89f0`. The SDK selects the profile
 labelled Sitronix ST7735S BOE, 128×160. PiOS uses RGB565, two bytes per pixel
@@ -157,8 +209,11 @@ volatile; `display mode MODE` stores a requested mode for subsequent boots.
 refresh only if physically verified, and the configured FPS limit.
 `display fps 0` (or `unlimited`) removes the software cap; values 1–1000
 set a conservative minimum interval between physical graphics submissions.
-`display rotation 90` and `display rotation 270` select the landscape
-orientation without changing the application surface. These settings persist
+`display rotation 0` and `display rotation 180` choose portrait
+128×160; `display rotation 90` and `display rotation 270` choose
+landscape 160×128. The current output remains until the busy LCDC transfer
+retires. Open application surfaces keep their existing geometry until
+they negotiate a different one. All four settings persist
 in the existing [display policy](display-idle.md) file; unsupported modes are
 rejected. A physical scan refresh in Hz is separate from completed LCDC
 transfers. VSync is reported unverified unless real TE/FMARK evidence exists.

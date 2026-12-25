@@ -27,8 +27,9 @@ def scenes():
     v.call("display_status_read",v.buffer)
     return struct.unpack("<7I",c.mem_read(v.buffer,28))[2]
 def queue(p):
-    target=field("back");c.mem_write(target,bytes(p))
-    v.put(v.addr["base_on_front"],0);v.put(v.addr["pending_frame"],1)
+    target=field("back")
+    c.mem_write(writebuf,bytes(p))
+    assert v.call("fb_write",writebuf,40960)==40960
     v.call("refresh")
     return target
 def retire():
@@ -40,13 +41,13 @@ try:
     ms(0);v.call("refresh");v.call("refresh")
     assert word(base)&8
     ms(10);retire()
-    v.put(v.addr["fb_owner"],900)
-    if "fb_has_frame" in v.addr:v.put(v.addr["fb_has_frame"],1)
+    assert v.call("fb_open",900)==0
+    writebuf=v.call("malloc",40960);assert writebuf
     if "console_boot" in v.addr:v.put(v.addr["console_boot"],0)
     v.call("display_set_fps",20)
     a=bytearray(b"\x00\xf8"*20480)
     b=bytearray(b"\xe0\x07"*20480)
-    struct.pack_into("<H",b,2*255,0x001f)
+    struct.pack_into("<H",b,2,0x001f)
     start=timing();ms(100);src=queue(a)
     assert timing()[2]==start[2]+1 and timing()[3]==start[3]
     assert word(base+0x24)<<2==src and scenes()==0
@@ -79,7 +80,27 @@ try:
     assert v.call("display_capture",capture)==0
     logical=bytes(c.mem_read(capture,40960))
     assert at(logical,1)==0x001f and at(logical,11*160+8)==0xffff
+    # Switch from landscape to portrait while an old transfer owns the
+    # immutable front. The new native surface must retain exact pixels.
+    v.put(lcm,2);ms(155)
+    assert v.call("fb_set_geometry",(128<<16)|160)==0
+    portrait=bytearray(b"\x34\x12"*20480)
+    struct.pack_into("<H",portrait,2*20479,0xf800)
+    nextbuf=queue(portrait)
+    v.call("display_rotation_request",0)
+    v.call("overlay_close")
+    v.put(raw,1);v.call("refresh")
+    assert field("rotation")==3 and nextbuf!=front
+    assert bytes(c.mem_read(front,40960))==physical
     ms(160);retire()
-    assert timing()[3]==start[3]+2 and scenes()==2
-    print("ARM LCDC: busy DMA preserved old front/rotation, retirement counted exactly, 20fps delay deferred 2nd frame, rotated overlay and logical capture correct")
+    assert field("rotation")==0 and timing()[3]==start[3]+2 and scenes()==2
+    assert timing()[2]==start[2]+2
+    ms(199);v.call("refresh");assert timing()[2]==start[2]+2
+    ms(200);v.call("refresh")
+    assert timing()[2]==start[2]+3
+    assert bytes(c.mem_read(word(base+0x24)<<2,40960))==bytes(portrait)
+    assert v.call("display_capture_native",capture,1)==0
+    assert bytes(c.mem_read(capture,40960))==bytes(portrait)
+    ms(210);retire();assert timing()[3]==start[3]+3 and scenes()==3
+    print("ARM LCDC: busy DMA preserved old front/rotation, retirement counted exactly, FPS pacing, rotated overlay, cross-aspect native portrait and captures correct")
 finally:v.close()

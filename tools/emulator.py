@@ -15,7 +15,7 @@ from bridge import NetPump, clock_request
 from diagnostics import LOGGER, configure
 from emu_socket import Console
 from emulator_ssh import EmulatorSSH
-from emulator_worker import PreviewWorker
+from emulator_worker import PreviewWorker,preview_rotation
 from storage import default_image
 from term_sessions import OPENED
 from tty_wire import foreground_id, foreground_output, pending_status
@@ -523,11 +523,17 @@ def display_phone(layout):
     paint_box = partial(box, target=phone_surface)
     phone_surface.fill(bg, PHONE)
     paint_box(PHONE, panel, 18)
-    paint_label(48, 86, "LCD    160 × 128", muted, 13, True)
+    number=(frame.generation,frame.number) if frame else getattr(vita,"frames",-1)
+    rotation=frame.rotation if frame else preview_rotation(vita)
+    if last==number and lcd is not None:
+        width,height=lcd.get_width()//2,lcd.get_height()//2
+    else:
+        width,height=(160,128) if rotation&1 else (128,160)
+    paint_label(48,86,f"LCD    {width} × {height}",muted,13,True)
+    lcd_target=pg.Rect(0,0,width,height).fit(PHONE_LCD)
     paint_label(243, 86, "F2  " + ("RGB565" if native else "Smooth"), blue, 13, True)
     paint_box((44, 114, 328, 264), "#03070b")
     if not off and (frame is None or frame.number >= 0):
-        number = (frame.generation, frame.number) if frame else vita.frames
         if last != number:
             last = number
             graphics = frame.graphics if frame else any(vita.cpu.mem_read(vita.addr["fb_owner"], 4))
@@ -535,10 +541,10 @@ def display_phone(layout):
                 raw = pg.Surface((128, 160), depth=16, masks=(0xF800, 0x7E0, 0x1F, 0))
                 raw.get_buffer().write(frame.pixels if frame else bytes(vita.display_pixels()))
                 lcd = pg.transform.scale(
-                    pg.transform.rotate(raw, 90), (320, 256)
+                    pg.transform.rotate(raw,90*rotation), (2*width,2*height)
                 ).convert()
             else:
-                lcd = pg.Surface((320, 256))
+                lcd = pg.Surface((2*width,2*height))
                 face = font(18, True, False)
                 for x, y, text, rgb in (frame.lines if frame else vita.lines):
                     color = (
@@ -551,11 +557,11 @@ def display_phone(layout):
                         lcd.blit(glyph, (2 * x + 12 * i, 2 * y - 1))
                 cursor = frame.cursor if frame else vita.cursor_x
                 if cursor >= 0:
-                    pg.draw.rect(lcd, (255, 255, 255), (2 * cursor, 230, 2, 20))
+                    pg.draw.rect(lcd, (255, 255, 255), (2*cursor,2*(height-14)+2,2,20))
         light = frame.light if frame else vita.light
         lcd.set_alpha(36 + int(219 * (light / 100) ** 0.4))
         if not native or layout.phone.size == PHONE.size:
-            phone_surface.blit(lcd, PHONE_LCD.topleft)
+            phone_surface.blit(pg.transform.scale(lcd,lcd_target.size) if native else pg.transform.smoothscale(lcd,lcd_target.size),lcd_target)
     else:
         paint_label(135, 225, "Powered off" if off else "Starting…", muted, 20)
     buttons = []
@@ -631,7 +637,7 @@ def display_phone(layout):
     else:
         pg.transform.smoothscale(phone_crop, layout.phone.size, screen.subsurface(layout.phone))
         if native and not off and lcd is not None:
-            lcd_rect = layout.phone_rect(PHONE_LCD)
+            lcd_rect=layout.phone_rect(lcd_target)
             screen.blit(pg.transform.scale(lcd, lcd_rect.size), lcd_rect)
     return buttons
 
@@ -758,7 +764,7 @@ def run_window():
             native = True
             last = -1
             display()
-            pg.image.save(pg.transform.scale(lcd, (160, 128)), "build/lcd.png")
+            pg.image.save(pg.transform.scale(lcd,(lcd.get_width()//2,lcd.get_height()//2)),"build/lcd.png")
             break
         for event in pg.event.get():
             tab = active_tab()

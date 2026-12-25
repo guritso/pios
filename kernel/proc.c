@@ -271,7 +271,7 @@ __attribute__((noinline, used)) unsigned proc_top_page(unsigned *offset, char *o
             else if (sw[4] && row == (unsigned)!!sw[2])
                 snprintf(line, stride, "Swap SD %u/%u KiB", sw[3], sw[4]);
             else
-                snprintf(line, stride, "  PID NAME       S CPU");
+                snprintf(line,stride,"%s",stride>=27?"  PID NAME       S CPU":" PID NAME    S CPU");
             break;
         }
         }
@@ -281,10 +281,11 @@ __attribute__((noinline, used)) unsigned proc_top_page(unsigned *offset, char *o
         if (n < start) continue;
         char *line = out + (n - start) * stride;
         char name[11], percent[6];
-        memset(name, ' ', 10);
-        name[10] = 0;
-        unsigned len = strlen(p->name);
-        memcpy(name, p->name, len < 10 ? len : 10);
+        unsigned name_width=stride>14?stride-14:0;
+        if(name_width>10)name_width=10;
+        memset(name,' ',name_width);name[name_width]=0;
+        unsigned len=strlen(p->name);
+        memcpy(name,p->name,len<name_width?len:name_width);
         char state = p->state == PROC_ZOMBIE ? 'Z' : p->state == PROC_STOPPED ? 'T' :
                      p->state == PROC_BLOCKED ? 'S' : 'R';
         if (p->top_pct >= 0) snprintf(percent, sizeof percent, "%3u%%", (unsigned)(p->top_pct + 5) / 10);
@@ -2216,9 +2217,11 @@ static int wm_control(struct proc *p,unsigned op,uint32_t arg)
     }
     if(op==WMIO_FOCUS)return wm_focus(arg);
     if(op==WMIO_DIRECT)return wm_direct(arg);
+    if(op==WMIO_GEOMETRY)return wm_published_geometry((int)arg);
     if(op==WMIO_COPY) {
         struct wm_copy r;
         if(copy_from_user(p,arg,&r,sizeof r))return -EFAULT_;
+        if(wm_published_geometry((int)r.pid)<0)return -ENOENT_;
         unsigned bytes=wm_copy_bytes(&r);
         if(!bytes)return -EINVAL_;
         if(!user_range_ok(p,(uintptr_t)r.pixels,bytes,1))return -EFAULT_;
@@ -2673,6 +2676,15 @@ __attribute__((noinline)) static void handle_io_syscall(struct trapframe *tf)
             else if (rc == sizeof poll.event) rc = 1;
             if (rc >= 0 && copy_to_user(current, arg, &poll, sizeof poll)) rc = -EFAULT_;
             tf->r[0] = rc;
+            break;
+        }
+        if (fd < MAX_FDS && (op == FBIO_SET_GEOMETRY || op == FBIO_GET_GEOMETRY) &&
+            (current->fds[fd].type == FD_FB || current->fds[fd].type == FD_WFB)) {
+            int window=current->fds[fd].type==FD_WFB;
+            if(op==FBIO_GET_GEOMETRY)
+                tf->r[0]=arg ? -EINVAL_ : window ? wm_get_geometry(current->pid) : (int)fb_get_geometry();
+            else
+                tf->r[0]=window ? wm_set_geometry(current->pid,arg) : fb_set_geometry(arg);
             break;
         }
         if (fd < MAX_FDS && op == FBIO_WAIT_WRITABLE && (current->fds[fd].type == FD_FB || current->fds[fd].type == FD_WFB)) {
@@ -3387,14 +3399,14 @@ __attribute__((noinline)) static void handle_other_syscall(struct trapframe *tf)
     case SYS_DISPLAY_CAPTURE: {
         unsigned address = tf->r[0];
         int rc;
-        if (tf->r[1] != FB_BYTES || tf->r[2])
+        if (tf->r[1] != FB_BYTES || tf->r[2]>4)
             rc = -EINVAL_;
         else if (!tty_device_access(current))
             rc = -EPERM_;
         else if (!user_range_ok(current, address, FB_BYTES, 1))
             rc = -EFAULT_;
         else
-            rc = display_capture((uint8_t *)(uintptr_t)address);
+            rc = tf->r[2] ? display_capture_native((uint8_t *)(uintptr_t)address,tf->r[2]) : display_capture((uint8_t *)(uintptr_t)address);
         tf->r[0] = rc;
         break;
     }

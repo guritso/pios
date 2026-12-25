@@ -35,9 +35,9 @@ int wm_set_routes(int pid,unsigned flags);
 unsigned wm_hash_routing(void);
 int wm_text_target(struct uinput_target *target);
 int wm_text(const struct uinput_text *text);
-static inline unsigned wm_copy_bytes(const struct wm_copy *r)
-{
-    if(!r->w || !r->h || r->x>=FB_WIDTH || r->y>=FB_HEIGHT ||
-       r->w>FB_WIDTH-r->x || r->h>FB_HEIGHT-r->y || r->stride<r->w || r->stride>FB_WIDTH)return 0;
-    return ((r->h-1)*r->stride+r->w)*2;
-}
+int wm_get_geometry(int pid);
+int wm_published_geometry(int pid);
+int wm_set_geometry(int pid,unsigned geometry);
+unsigned wm_copy_bytes(const struct wm_copy *r);
+void wm_output_changed(void);
+int wm_direct_active(void);

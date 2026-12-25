@@ -65,8 +65,9 @@ with tempfile.TemporaryDirectory(dir="build") as td:
         assert owner and owner==symbol("wm_owner"),(owner,v.lines[-10:],v.fix_count if hasattr(v,"fix_count") else None)
         tap(ord("6"));tap(13);pump(1000)
         assert symbol("focused") and symbol("focused")!=owner,(v.lines[-10:],symbol("focused"),now)
-        direct="direct_pid" in v.addr
-        if direct: assert symbol("direct_pid")==symbol("focused")
+        direct="direct_pid" in v.addr and symbol("direct_pid")==symbol("focused")
+        if old:assert not direct,"expected COPY fallback"
+        elif "direct_pid" in v.addr:assert direct,"expected direct lease"
         stats={"desktop_copy":0,"desktop_write":0,"desktop_io":0,"kernel_words":0,"user_words":0}
         def io(cpu,pc,size,data):
             p=symbol("current")

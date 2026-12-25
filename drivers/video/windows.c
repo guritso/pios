@@ -9,16 +9,17 @@
 #define PIOS_INPUT_DRIVER
 #include "pios/input.h"
 #include "drivers/video/windows.h"
+#include "drivers/video/geometry.h"
 
-enum { NPAGES = (FB_BYTES+PAGE_SIZE-1)/PAGE_SIZE, NKEYS=32, ROW=FB_WIDTH*2 };
+enum { NPAGES = (FB_BYTES+PAGE_SIZE-1)/PAGE_SIZE, NKEYS=32 };
 struct window {
     struct window *next;
     int pid;
-    unsigned revision, first, end; /* dirty half-open row interval */
+    unsigned geometry, frame_geometry, revision, first, end; /* dirty half-open row interval */
     unsigned char video, input, tick, reset, head, count, routes, immediate;
     struct input_event keys[NKEYS];
     uintptr_t pages[NPAGES];
-    uint32_t rows[FB_HEIGHT/32];
+    uint32_t rows[FB_ROW_WORDS];
 };
 static struct window *windows;
 int wm_owner;
@@ -34,7 +35,7 @@ static struct window *findwin(int pid)
 
 static void full_damage(struct window *w)
 {
-    w->first=0; w->end=FB_HEIGHT;
+    w->first=0; w->end=DISPLAY_GEOMETRY_HEIGHT(w->frame_geometry);
     memset(w->rows,0xff,sizeof w->rows);
 }
 
@@ -119,7 +120,7 @@ int wm_open_client(struct proc *p,unsigned type)
                 return -ENOMEM_;
             }
         }
-        w->video=1; w->immediate=0; full_damage(w); w->revision++;
+        w->geometry=w->frame_geometry=DISPLAY_LEGACY_GEOMETRY; w->video=1; w->immediate=0; full_damage(w); w->revision++;
         notify(WM_CHANGE|WM_DAMAGE);
     } else if(type==FD_WINPUT) {
         if(w->input) return -EBUSY_;
@@ -178,21 +179,32 @@ int wm_write(int pid,const void *buf,unsigned len)
     if(!len) return 0;
     if(len!=FB_BYTES) return -EINVAL_;
     const unsigned char *s=buf;
-    unsigned first=FB_HEIGHT,end=0;
+    unsigned width=DISPLAY_GEOMETRY_WIDTH(w->geometry),height=DISPLAY_GEOMETRY_HEIGHT(w->geometry);
+    unsigned stride=2*width,first=height,end=0;
+    int resized=w->geometry!=w->frame_geometry;
     /* Compare by row, splitting at page boundaries. No linear 40 KiB allocation,
      * scratch copy, rotation, or physical DMA for a client paint. */
-    for(unsigned row=0;row<FB_HEIGHT;row++) {
-        unsigned off=row*ROW, left=ROW;
+    for(unsigned row=0;row<height;row++) {
+        unsigned off=row*stride, left=stride;
         while(left) {
             unsigned pg=off/PAGE_SIZE, po=off%PAGE_SIZE, n=PAGE_SIZE-po;
             if(n>left)n=left;
             unsigned char *d=(unsigned char *)w->pages[pg]+po;
-            if(row_diff(d,s+off,n)) {
+            if(resized || row_diff(d,s+off,n)) {
                 w->rows[row>>5] |= 1u<<(row&31);
                 memcpy(d,s+off,n); if(first>row)first=row; end=row+1;
             }
             off+=n; left-=n;
         }
+    }
+    if(resized){
+        /* Publish geometry and full pixels together. Until this write the
+         * retained frame, COPY and direct presenter use the prior layout. */
+        w->frame_geometry=w->geometry;
+        full_damage(w);++w->revision;
+        notify(WM_CHANGE|WM_DAMAGE);
+        if(direct_pid==pid)fb_present_kick();
+        return (int)len;
     }
     if(end) {
         int was_clean=w->first>=w->end;
@@ -217,8 +229,39 @@ int wm_next(struct wm_client *r)
     memset(r,0,sizeof *r); r->after=after; r->pid=p->pid; r->pgid=p->pgid;
     r->revision=best->revision;
     memcpy(r->name,p->name,sizeof p->name); r->name[sizeof p->name]=0;
-    if(best->end>best->first) { r->dy=best->first; r->dw=FB_WIDTH; r->dh=best->end-best->first; }
+    if(best->end>best->first) { r->dy=best->first; r->dw=DISPLAY_GEOMETRY_WIDTH(best->frame_geometry); r->dh=best->end-best->first; }
     return 1;
+}
+
+int wm_get_geometry(int pid)
+{
+    struct window *w=findwin(pid);
+    return w && w->video ? (int)w->geometry : -ENOENT_;
+}
+
+int wm_set_geometry(int pid,unsigned geometry)
+{
+    struct window *w=findwin(pid);
+    if(!w || !w->video)return -EPIPE_;
+    if(!geometry_valid(geometry))return -EINVAL_;
+    w->geometry=geometry;
+    return 0;
+}
+
+int wm_published_geometry(int pid)
+{
+    struct window *w=findwin(pid);
+    return w && w->video ? (int)w->frame_geometry : -ENOENT_;
+}
+
+unsigned wm_copy_bytes(const struct wm_copy *r)
+{
+    int g=wm_published_geometry((int)r->pid);
+    if(g<0)return 0;
+    unsigned width=DISPLAY_GEOMETRY_WIDTH(g),height=DISPLAY_GEOMETRY_HEIGHT(g);
+    if(!r->w || !r->h || r->x>=width || r->y>=height ||
+       r->w>width-r->x || r->h>height-r->y || r->stride<r->w || r->stride>HEIGHT)return 0;
+    return ((r->h-1)*r->stride+r->w)*2;
 }
 
 int wm_copy(const struct wm_copy *r)
@@ -227,9 +270,10 @@ int wm_copy(const struct wm_copy *r)
     if(!w || !w->video) return -ENOENT_;
     if(direct_pid==w->pid) return -EBUSY_;
     if(!wm_copy_bytes(r)) return -EINVAL_;
+    unsigned width=DISPLAY_GEOMETRY_WIDTH(w->frame_geometry);
     unsigned char *out=(void *)r->pixels;
     for(unsigned row=0;row<r->h;row++) {
-        unsigned off=((r->y+row)*FB_WIDTH+r->x)*2, left=r->w*2;
+        unsigned off=((r->y+row)*width+r->x)*2, left=r->w*2;
         unsigned char *d=out+row*r->stride*2;
         while(left) {
             unsigned po=off%PAGE_SIZE,n=PAGE_SIZE-po;
@@ -239,7 +283,7 @@ int wm_copy(const struct wm_copy *r)
         }
     }
     if(w->first<w->end) {
-        if(!r->x && r->w==FB_WIDTH && r->y<=w->first && r->y+r->h>=w->end) {
+        if(!r->x && r->w==width && r->y<=w->first && r->y+r->h>=w->end) {
             ack_damage(w);
         } else notify(WM_DAMAGE);
     }
@@ -277,6 +321,18 @@ int wm_direct(unsigned pid)
     return 0;
 }
 
+int wm_direct_active(void)
+{
+    struct window *w=direct_pid==focused?findwin(direct_pid):NULL;
+    return wm_owner && fb_owner==wm_owner && w && w->video;
+}
+
+void wm_output_changed(void)
+{
+    if(wm_direct_active()) { full_damage(findwin(direct_pid)); fb_present_kick(); }
+    if(wm_owner)notify(WM_CHANGE);
+}
+
 int wm_direct_pending(void)
 {
     struct window *w=direct_pid==focused?findwin(direct_pid):NULL;
@@ -287,7 +343,7 @@ int wm_direct_prepare(void)
 {
     if(!wm_direct_pending()) return 0;
     struct window *w=findwin(direct_pid);
-    int rc=fb_write_pages(w->pages,w->rows);
+    int rc=fb_write_pages(w->pages,w->rows,w->frame_geometry);
     if(!rc) ack_damage(w);
     return rc;
 }

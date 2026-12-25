@@ -7,7 +7,18 @@ enum { FB_WIDTH = 160, FB_HEIGHT = 128, FB_BYTES = FB_WIDTH * FB_HEIGHT * 2 };
  * New physical owners default to event-driven presentation; explicitly
  * selecting 0 keeps compatibility with the periodic physical writer. A
  * window's 1 request is honored by its visible compositor's presenter. */
-enum { FBIO_IMMEDIATE = 0x4601, FBIO_WAIT_WRITABLE };
+enum { FBIO_IMMEDIATE = 0x4601, FBIO_WAIT_WRITABLE, FBIO_SET_GEOMETRY, FBIO_GET_GEOMETRY };
+/* Explicit surface geometry is packed as width:height (16 bits each).
+ * The legacy default is 160x128. The other supported surface is 128x160.
+ * SET returns 0; GET returns the packed current geometry. Existing FDs
+ * retain their geometry across output rotation until explicitly changed.
+ * SET describes the next complete write, not the last submitted pixels. */
+#define DISPLAY_GEOMETRY(w,h) (((uint32_t)(w)<<16)|(uint32_t)(h))
+#define DISPLAY_GEOMETRY_WIDTH(g) ((unsigned)(g)>>16)
+#define DISPLAY_GEOMETRY_HEIGHT(g) ((unsigned)(g)&0xffffu)
+/* Native capture flags: 1 + expected output rotation/90. A mismatched
+ * rotation returns EAGAIN, whereas flag zero preserves the legacy ABI. */
+#define DISPLAY_CAPTURE_NATIVE(degrees) (1u+(unsigned)(degrees)/90u)
 /* /dev/fb0 wait: low 31 bits are the timeout in ms (0 to poll).
  * The optional high bit also watches the caller's owned /dev/input0 for
  * keys, not synthetic ticks. Returns a positive mask or a negative errno.
@@ -15,8 +26,9 @@ enum { FBIO_IMMEDIATE = 0x4601, FBIO_WAIT_WRITABLE };
  * even if a different frame is still in flight. It is not panel VSYNC. */
 #define FB_WAIT_INPUT UINT32_C(0x80000000)
 enum { FB_READY_WRITE = 1, FB_READY_INPUT = 2 };
-/* SYS_DISPLAY_CAPTURE: dest, FB_BYTES, flags=0. Snapshot of the last
- * submitted image, logical 160×128 rows of little-endian RGB565. */
+/* SYS_DISPLAY_CAPTURE: dest, FB_BYTES, flags=0 preserves legacy 160x128
+ * size (portrait output fitted without crop). Native flags capture exact
+ * logical output dimensions. Both include the last submitted overlay. */
 /* Read-only display statistics. ABI slots 1–3 formerly selected renderer
  * state; they are invalid. The two status layouts retain their wire format. */
 enum display_stats_op { DISPLAY_STATS_STATUS = 0, DISPLAY_STATS_TIMING = 4, DISPLAY_STATS_TRAFFIC = 5, DISPLAY_STATS_INFO = 6 };
@@ -55,6 +67,7 @@ void display_info_read(struct display_info *out);
 void fb_present_kick(void);
 void display_traffic_read(struct display_traffic *out);
 int display_capture(uint8_t *out);
+int display_capture_native(uint8_t *out,unsigned flags);
 void display_status_read(struct display_status *out);
 void display_timing_read(struct display_timing *out);
 int display_owner_cpu(int pid, unsigned *ms);
@@ -64,7 +77,9 @@ void fb_close(void);
 int fb_write(const void *buf, unsigned len);
 /* Internal scheduler-only path: page-backed logical RGB565 surface,
  * immutable during this call. LCDC never sees these pages. */
-int fb_write_pages(const uintptr_t *pages, const uint32_t *rows);
+int fb_write_pages(const uintptr_t *pages, const uint32_t *rows,unsigned geometry);
+int fb_set_geometry(unsigned geometry);
+unsigned fb_get_geometry(void);
 void fb_set_immediate(int enabled);
 int fb_writable(void);
 #endif

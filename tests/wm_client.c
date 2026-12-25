@@ -35,6 +35,18 @@ static void client(void) {
         struct input_event e;
         ASSERT(sys_read(in,&e,sizeof e)==sizeof e);
         if(e.type!=INPUT_PRESS)continue;
+        if(e.key=='g'){
+            ASSERT(ioctlv(fb,FBIO_SET_GEOMETRY,DISPLAY_GEOMETRY(128,160))==0);
+            ASSERT(ioctlv(fb,FBIO_GET_GEOMETRY,0)==DISPLAY_GEOMETRY(128,160));
+            int ready=sys_open("/sd/wmgeometryready",O_WRONLY|O_CREAT|O_TRUNC);
+            ASSERT(ready>=0 && sys_close(ready)==0);
+            continue;
+        }
+        if(e.key=='w'){
+            for(unsigned i=0;i<FB_WIDTH*FB_HEIGHT;i++)pixels[i]=0x4000+(i&0x3fff);
+            ASSERT(sys_write(fb,pixels,FB_BYTES)==FB_BYTES);
+            continue;
+        }
         pixels[13*FB_WIDTH+17]=e.key;
         if(e.key==0x5a && e.ms!=123)sys_exit(98);
         ASSERT(sys_write(fb,pixels,FB_BYTES)==FB_BYTES);
@@ -120,6 +132,43 @@ __attribute__((noreturn)) void _start(int argc,char **argv,char **envp) {
     while(sys_ioctl(in,INPUTIO_POLL,&p)==1){}
     ASSERT(ioctlv(wm,WMIO_WAIT,123)==0);
     note("focus isolation, partial stride, cumulative damage and idle wait OK\n");
+    unsigned id=clients[0],left=DISPLAY_GEOMETRY(FB_WIDTH,FB_HEIGHT),portrait=DISPLAY_GEOMETRY(128,160);
+    ASSERT((unsigned)ioctlv(wm,WMIO_GEOMETRY,id)==left);
+    ASSERT(ioctlv(wm,WMIO_DIRECT,id)==0);
+    pause_ms(100);
+    ASSERT(svc3(SYS_DISPLAY_CAPTURE,(uintptr_t)pixels,FB_BYTES,0)==0);
+    for(unsigned i=0;i<FB_WIDTH*FB_HEIGHT;i++)
+        ASSERT(pixels[i]==(i==13*FB_WIDTH+17?0x5a:(unsigned short)(id+i)));
+    ASSERT(get(id,&info));rev=info.revision;
+    key.key='g';
+    ASSERT(sys_ioctl(wm,WMIO_KEY,&key)==0);
+    int ready=-1;
+    for(unsigned i=0;i<480;i++){
+        ready=sys_open("/sd/wmgeometryready",O_RDONLY);
+        if(ready>=0)break;
+        pause_ms(10);
+    }
+    ASSERT(ready>=0 && sys_close(ready)==0);
+    pause_ms(100);
+    ASSERT((unsigned)ioctlv(wm,WMIO_GEOMETRY,id)==left && get(id,&info) && info.revision==rev);
+    ASSERT(svc3(SYS_DISPLAY_CAPTURE,(uintptr_t)pixels,FB_BYTES,0)==0);
+    for(unsigned i=0;i<FB_WIDTH*FB_HEIGHT;i++)
+        ASSERT(pixels[i]==(i==13*FB_WIDTH+17?0x5a:(unsigned short)(id+i)));
+    key.key='w';
+    ASSERT(sys_ioctl(wm,WMIO_KEY,&key)==0);changed(id,rev);
+    ASSERT((unsigned)ioctlv(wm,WMIO_GEOMETRY,id)==portrait);
+    pause_ms(100);
+    ASSERT(svc3(SYS_DISPLAY_CAPTURE,(uintptr_t)pixels,FB_BYTES,0)==0);
+    /* The newly published portrait is now fitted in the landscape output;
+     * exactly the committed pixels, not the zeroed former backing. */
+    for(unsigned y=0;y<128;y++)for(unsigned x=0;x<160;x++){
+        unsigned want=x>=29 && x<131?0x4000+(((y*160/128)*128+(x-29)*128/102)&0x3fff):0;
+        ASSERT(pixels[y*160+x]==want);
+    }
+    ASSERT(ioctlv(wm,WMIO_DIRECT,0)==0);
+    copy(id,0,0,128,160,128);
+    for(unsigned i=0;i<FB_WIDTH*FB_HEIGHT;i++)ASSERT(pixels[i]==0x4000+(i&0x3fff));
+    note("atomic SET/GET and published WM geometry, retained direct scene, portrait COPY and fit OK\n");
     lifecycle(clients[0],SIGTERM);
     ASSERT(sys_wait(clients[0],&status)==clients[0] && status==128+SIGTERM);
     ASSERT(!get(clients[0],&info) && get(clients[1],&info));

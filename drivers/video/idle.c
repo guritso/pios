@@ -63,7 +63,7 @@ static int parse_policy(const char *s, unsigned *dim, unsigned *off,
         else if (*s) return 0;
     }
     return (seen&3)==3 && valid_policy(*dim,*off) && *fps<=DISP_FPS_MAX &&
-        (*degrees==90 || *degrees==270) && *mode<DISP_MODES;
+        (*degrees==0 || *degrees==90 || *degrees==180 || *degrees==270) && *mode<DISP_MODES;
 }
 
 /* Preserve the original byte layout for the default display policy. The
@@ -219,7 +219,7 @@ int display_control(unsigned op,unsigned value)
         if (value>DISP_FPS_MAX) return -EINVAL_;
         fps=value; break;
     case DISP_ROTATION_SET:
-        if (value!=90 && value!=270) return -EINVAL_;
+        if (value!=0 && value!=90 && value!=180 && value!=270) return -EINVAL_;
         degrees=value; break;
     case DISP_MODE_SET_CONFIG: {
         if (value>=DISP_MODES) return -EINVAL_;

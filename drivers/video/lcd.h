@@ -44,7 +44,7 @@ void display_set_fps(unsigned fps)
     tasks[TASK_LCD].next=uptime_ms;
 }
 
-void display_rotation_request(unsigned degrees)
+__attribute__((noinline, used)) void display_rotation_request(unsigned degrees)
 {
     requested_rotation=degrees/90;
     tasks[TASK_LCD].next=uptime_ms;
@@ -58,7 +58,10 @@ static int base_on_front;
 static int previous_valid;
 #include "drivers/video/font.h"
 
-enum { CELL_W = 6, CELL_H = 12, COLS = HEIGHT / CELL_W, ROWS = WIDTH / CELL_H - 1 };
+enum { CELL_W = 6, CELL_H = 12, MAX_COLS = HEIGHT / CELL_W, MAX_ROWS = HEIGHT / CELL_H - 1 };
+#define COLS (output_width()/CELL_W)
+#define ROWS (output_height()/CELL_H-1)
+
 
 __attribute__((noinline, used)) static void line_at(int x, int y, const char *text, uint16_t color)
 {
@@ -71,7 +74,7 @@ __attribute__((noinline, used)) static void line_at(int x, int y, const char *te
         unsigned b = ((color & 31) * i + 7) / 15;
         palette[i] = (r << 11) | (g << 5) | b;
     }
-    for (; *text && x + CELL_W <= HEIGHT; x += CELL_W, ++text) {
+    for (; *text && x + CELL_W <= (int)output_width(); x += CELL_W, ++text) {
         unsigned ch = (unsigned char)*text;
         const uint8_t *glyph = glyphs[(ch >= 32 && ch <= 126 ? ch : '?') - 32];
         for (int row=0;row<CELL_H;row++)
@@ -105,9 +108,9 @@ static void presentation_started(unsigned now)
     present_valid=1;
 }
 
-void display_info_read(struct display_info *out)
+__attribute__((noinline, used)) void display_info_read(struct display_info *out)
 {
-    *out=(struct display_info){DISPLAY_INFO_VERSION,WIDTH,HEIGHT,FB_WIDTH,FB_HEIGHT,
+    *out=(struct display_info){DISPLAY_INFO_VERSION,WIDTH,HEIGHT,output_width(),output_height(),
         rotation*90,DISPLAY_FORMAT_RGB565,0,0,max_fps};
 }
 
@@ -334,21 +337,45 @@ static void present(int base_changed)
     }
 }
 
-__attribute__((noinline, used)) int display_capture(uint8_t *out)
+static uint16_t captured_pixel(unsigned x,unsigned y)
 {
-    if (!previous_valid) return -EAGAIN_;
-    if ((rotation & 1u) == 0) return -ENODEV_;
-    /* The compositor runs on this same kernel thread. While this syscall
-     * copies the previous submission, neither base nor overlay can change. */
-    for (int y = 0; y < FB_HEIGHT; ++y)
-        for (int x = 0; x < FB_WIDTH; ++x) {
-            unsigned i = position(x, y);
-            unsigned px = (i % WIDTH) - last_plane.x;
-            unsigned py = (i / WIDTH) - last_plane.y;
-            uint16_t rgb = !front_patched && last_plane.pixels && px < last_plane.w && py < last_plane.h
-                ? last_plane.pixels[py * last_plane.w + px] : previous_frame[i];
-            *out++ = rgb & 255;
-            *out++ = rgb >> 8;
+    unsigned i=position(x,y);
+    unsigned px=(i%WIDTH)-last_plane.x,py=(i/WIDTH)-last_plane.y;
+    return !front_patched && last_plane.pixels && px<last_plane.w && py<last_plane.h
+        ? last_plane.pixels[py*last_plane.w+px] : previous_frame[i];
+}
+
+__attribute__((noinline, used)) int display_capture_native(uint8_t *out,unsigned flags)
+{
+    if(flags>4)return -EINVAL_;
+    if(flags && flags!=1+rotation)return -EAGAIN_;
+    if(!previous_valid)return -EAGAIN_;
+    unsigned sw=output_width(),sh=output_height();
+    unsigned dw=flags?sw:FB_WIDTH,dh=flags?sh:FB_HEIGHT;
+    /* Native dimensions require no interpolation or division. */
+    if(sw==dw && sh==dh){
+        for(unsigned y=0;y<dh;y++)for(unsigned x=0;x<dw;x++){
+            uint16_t rgb=captured_pixel(x,y);
+            *out++=rgb&255;*out++=rgb>>8;
         }
+    }else{
+        struct display_viewport v=viewport_fit(sw,sh,dw,dh);
+        uint16_t columns[HEIGHT];viewport_samples(columns,sw,v.w);
+        unsigned sy=0,error=0;
+        memset(out,0,FB_BYTES);
+        for(unsigned y=0;y<v.h;y++){
+            uint8_t *row=out+((v.y+y)*dw+v.x)*2;
+            for(unsigned x=0;x<v.w;x++){
+                uint16_t rgb=captured_pixel(columns[x],sy);
+                *row++=rgb&255;*row++=rgb>>8;
+            }
+            error+=sh;
+            while(error>=v.h){error-=v.h;++sy;}
+        }
+    }
     return 0;
 }
+
+/* Public legacy fixture and kernel ABI, retained without an extra argument. */
+__attribute__((noinline, used)) int display_capture(uint8_t *out)
+{ return display_capture_native(out,0); }
