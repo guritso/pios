@@ -5,6 +5,7 @@ vpath %.s ../arch/arm
 vpath battery.c ../drivers/power
 vpath vibrator.c ../drivers/power
 vpath windows.c ../drivers/video
+vpath %.c ../drivers/sim
 vpath idle.c ../drivers/video
 TWO_STAGE = 0
 ifneq ($(PAN),1)
@@ -15,6 +16,9 @@ APP_OBJS1 = $(addprefix arm/app/,main.o heap.o page.o oom_kill.o proc.o proc_sta
 SH_ELF = arm/sh_user.elf
 APP_OBJS1 += arm/app/battery.o arm/app/vibrator.o
 arm/app/vibrator.o arm/app/main.o arm/app/sched.o arm/app/proc.o: ../drivers/power/vibrator.h ../include/pios/vibrator.h
+APP_OBJS1 += arm/app/sim_engine.o arm/app/sc6531e_sim.o
+arm/app/sim_engine.o arm/app/sc6531e_sim.o: ../drivers/sim/sim_engine.h ../include/pios/sim.h
+arm/app/proc.o arm/app/sched.o: ../include/pios/sim.h
 APP_OBJS1 += arm/app/keylight.o
 APP_OBJS1 += arm/app/windows.o arm/app/idle.o
 arm/app/idle.o arm/app/console.o arm/app/proc.o: ../drivers/video/idle.h ../include/pios/light.h ../include/pios/display.h
@@ -93,7 +97,7 @@ USER_DEPS = ../include/pios/termios.h ../include/pios/tty.h ../usr/env.h ../arch
 $(SH_ELF): ../usr/shell_user.c ../usr/line_edit.h ../usr/cli.h ../usr/env.h ../include/pios/keymap.h ../include/pios/multitap.h ../include/pios/keys.h $(USER_DEPS) | objdir
 	$(CC) $(USER_FLAGS) $< ../usr/user_rt.c -o $@
 
-$(APP_ELF): ../usr/applets.c ../usr/service_user.h ../include/pios/service.h ../usr/date_cli.h ../include/pios/clock.h ../include/pios/display.h ../usr/filters.h ../usr/monitor.h ../usr/pkg_cli.h ../usr/file_cli.h ../usr/applet_help.h ../usr/cli.h ../include/pios/applets.def $(USER_DEPS) | objdir
+$(APP_ELF): ../usr/applets.c ../include/pios/sim.h ../usr/service_user.h ../include/pios/service.h ../usr/date_cli.h ../include/pios/clock.h ../include/pios/display.h ../usr/filters.h ../usr/monitor.h ../usr/pkg_cli.h ../usr/file_cli.h ../usr/applet_help.h ../usr/cli.h ../include/pios/applets.def $(USER_DEPS) | objdir
 	$(CC) $(USER_FLAGS) $< ../usr/user_rt.c -o $@
 
 arm/app/sh_elf.o: $(SH_ELF) ../tools/embed.py | objdir

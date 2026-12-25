@@ -279,3 +279,9 @@ check-all:
 	$(MAKE) check-storage
 	$(MAKE) check-pan
 	$(MAKE) check-audio check-wm
+
+.PHONY: check-sim
+check-sim: legacy-arm
+	$(CC) $(FLAGS) tests/sim_engine.c drivers/sim/sim_engine.c -o build/test-sim-engine
+	build/test-sim-engine
+	uv run --offline --no-project --with unicorn --with pynacl python -B tests/sim_arm.py

@@ -16,6 +16,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include "pios.h"
+#define PIOS_SIM_DRIVER
+#include "pios/sim.h"
 #include "pios/light.h"
 #include "drivers/input/keylight.h"
 #include "drivers/power/vibrator.h"
@@ -3505,6 +3507,24 @@ __attribute__((noinline)) static void handle_other_syscall(struct trapframe *tf)
         char out[MSG];
         copy_status(out);
         tf->r[0] = (uint32_t)copy_reply(current, out, tf->r[0], tf->r[1]);
+        break;
+    }
+    case SYS_SIM: {
+        struct pios_sim_status status;
+        unsigned op=tf->r[0],addr=tf->r[1],size=tf->r[2];
+        int rc=-EINVAL_;
+        if((op==SIM_STATUS||op==SIM_PROBE)&&size==sizeof status){
+            if(!tty_device_access(current))
+                rc=-EPERM_;
+            else if(!user_range_ok(current,addr,size,1))
+                rc=-EFAULT_;
+            else{
+                if(op==SIM_PROBE)sim_start();
+                sim_status_read(&status);
+                rc=copy_to_user(current,addr,&status,size);
+            }
+        }
+        tf->r[0]=(uint32_t)rc;
         break;
     }
     case SYS_DISPLAY_CAPTURE: {

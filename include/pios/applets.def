@@ -43,6 +43,7 @@ APP(serviced)
 APP(sshd)
 #endif
 APP(shutdown)
+APP(sim)
 APP(start)
 APP(stop)
 APP(swapoff)

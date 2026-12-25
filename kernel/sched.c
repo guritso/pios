@@ -7,6 +7,10 @@
 #include "drivers/power/vibrator.h"
 #include "pios.h"
 #include "pios/net.h"
+#ifdef __arm__
+#define PIOS_SIM_DRIVER
+#include "pios/sim.h"
+#endif
 #ifdef PIOS_PAN
 #include "pios/service.h"
 #define PIOS_AUDIO_DRIVER
@@ -104,6 +108,9 @@ __attribute__((noinline, used)) void schedule(unsigned now)
     audio_poll();
     services_poll();
 #endif
+    #ifdef __arm__
+    sim_poll();
+    #endif
     disk_scan_tick();
 #if defined(PIOS_PAN) && defined(__arm__)
     if (platform == VITA_BOARD && online && !tasks[TASK_BT].paused)

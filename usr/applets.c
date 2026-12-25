@@ -8,6 +8,7 @@
 #include "pios/tty.h"
 #include "pios/clock.h"
 #include "pios/audio.h"
+#include "pios/sim.h"
 
 static char cbuf[OUT_CAP], pbuf[PROC_PATH], abuf[PROC_PATH];
 static char top_out[OUT_CAP], top_tmp[OUT_CAP];
@@ -1014,6 +1015,40 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
         if(rc<0)fail(rc);
         else if(argc==2){if(op==AUDIO_CTL_MUTE_GET)put(rc?"on\n":"off\n");else{put_uint((unsigned)rc);put("\n");}}
         else mutation_ok();
+        break;
+    }
+    case APP_sim: {
+        if(argc>2 || (*arg && !str_eq(arg,"status"))){fail(-EINVAL_);break;}
+        struct pios_sim_status st;
+        int rc=svc3(SYS_SIM,SIM_PROBE,(uintptr_t)&st,sizeof st);
+        for(unsigned t=0;rc>=0&&st.state==SIM_PROBING&&t<1100;t++){
+            svc3(SYS_SLEEP_MS,20,0,0);
+            rc=svc3(SYS_SIM,SIM_STATUS,(uintptr_t)&st,sizeof st);
+        }
+        if(rc<0){fail(rc);break;}
+        if(st.version!=SIM_STATUS_VERSION||st.slot!=1){fail(-EIO_);break;}
+        static const char *const states[]={
+            "not probed","probing","unsupported here","no answer",
+            "invalid ATR","card present (files not confirmed)","card read",
+            "I/O error","controller or card supply busy"
+        };
+        put("SIM 1: ");
+        put(st.state<sizeof states/sizeof states[0]?states[st.state]:"unknown");
+        put("\n");
+        if(st.flags&SIM_VALID_ATR){
+            put("ATR ");put_uint(st.atr_length);
+            put(st.convention==1?" bytes direct, ":" bytes inverse, ");
+            put_uint(st.voltage_mv);put(" mV\n");
+        }
+        if(st.flags&SIM_VALID_ICCID){put("ICCID ****");put(st.iccid_suffix);put("\n");}
+        if(st.pin_state!=SIM_PIN_UNKNOWN){
+            put("PIN ");
+            put(st.pin_state==SIM_PIN_DISABLED?"disabled":st.pin_state==SIM_PIN_REQUIRED?"required":"blocked");
+            put("\n");
+        }
+        if(st.flags&SIM_CLEANUP_FAILED)put("SIM power-down failed; stop probing\n");
+        else if(st.flags&SIM_POWER_OFF)put("SIM power off confirmed\n");
+        if(st.state==SIM_IO_ERROR||st.state==SIM_PROBING||st.state==SIM_BUSY)success=0;
         break;
     }
     case APP_bt: cmd_bt(argc, argv); break;
