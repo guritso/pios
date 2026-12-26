@@ -40,3 +40,6 @@ const char *errno_text(int);
 const char *copy_start(const char *, const char *, int);
 int copy_begin(const char *, const char *, int);
 void copy_status(char *);
+
+int sd_swap_submit(FIL *, FSIZE_t, const BYTE *, BYTE *, int *);
+int sd_swap_poll(int *, int);

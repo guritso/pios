@@ -957,10 +957,19 @@ static __attribute__((noinline)) int oom_kill(unsigned needed)
     return 1;
 }
 
+/* A translation fault resumes at the faulting instruction, never via
+ * the blocked syscall restart path. Ignore unrelated TTY/pipe wakes. */
+static int waiting_swap(const struct proc *p)
+{
+    if (p->state!=PROC_BLOCKED || !p->tf) return 0;
+    if (p->blocked) return p->tf->r[7]==SYS_ALLOC_PAGE;
+    return p->tf->kind==TRAP_DABT || p->tf->kind==TRAP_PABT;
+}
+
 void proc_wake_blocked(void)
 {
     for (struct proc *p = procs; p; p = p->next)
-        if (p->state == PROC_BLOCKED) p->state = PROC_READY;
+        if (p->state == PROC_BLOCKED && !waiting_swap(p)) p->state = PROC_READY;
 }
 
 void proc_storage_wake(void)
@@ -2982,6 +2991,10 @@ __attribute__((noinline)) static void handle_process_syscall(struct trapframe *t
         current->state = PROC_READY;
         break;
     case SYS_ALLOC_PAGE: {
+        if (page_free_count()<=SWAP_RESERVE_PAGES && swap_busy()) {
+            block_current();
+            return;
+        }
         /* Anonymous, zero-filled process page. Fork, swap, exec and exit
          * use the same page table and lifetime as writable ELF pages. */
         tf->r[0] = (uint32_t)-ENOMEM_;
@@ -3904,6 +3917,10 @@ struct trapframe *trap_dispatch(struct trapframe *tf)
                 for (unsigned i = 0; i < current->n_pages; ++i) {
                     struct user_page *u=&current->user_pages[i];
                     if (u->va==va && ((u->pa & SWAPPED) || (!u->pa && u->file_ref))) {
+                        if ((u->pa & SWAPPED) && swap_prefetch((unsigned)(u->pa>>1))) {
+                            current->state=PROC_BLOCKED;
+                            goto dispatch;
+                        }
                         int rc=page_in_internal(current,i,1,1);
                         if (rc == -ENOMEM_) {
                             /* A mandatory fault cannot return errno. Use the
@@ -3981,6 +3998,11 @@ static void proc_dispatch(void)
 {
     if (reap_ptms) collect_ptms();
     reap_orphans();
+    if (!swap_busy()) {
+        for (struct proc *p=procs;p;p=p->next)
+            if (waiting_swap(p))
+                p->state=PROC_READY;
+    }
     for (;;) {
         struct proc *next = pick_next();
         if (!next) {

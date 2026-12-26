@@ -349,6 +349,67 @@ static unsigned store_ram(const uint8_t *page, unsigned len, uint32_t sum)
     return 0;
 }
 
+#if defined(__arm__) || defined(PIOS_TEST_DMA)
+/* One serialized card, two stable pages. A fault may itself reclaim a
+ * frame, so a completed read must survive a subsequent write submission.
+ * No DMA request owns a pointer into a process or an evictable frame. */
+static struct {
+    unsigned reading, writing;
+    int status, active;
+    uint8_t in[PAGE_SIZE], out[PAGE_SIZE];
+} io;
+
+struct swap_dma_stats swap_dma;
+
+static int finish_io(int wait)
+{
+    if (!io.active) return 0;
+    if (wait && io.status>0) ++swap_dma.waits;
+    int result=sd_swap_poll(&io.status,wait);
+    if (result>0) return 1;
+    io.active=0;
+    if (result<0) {
+        ++swap_dma.failures;
+        sd->io_error=1;
+        if (!io.writing) io.reading=0;
+        klog("swap","DMA",io.writing ? "write failed; retained" : "read failed");
+    } else if (io.writing) io.writing=0;
+    return 0;
+}
+
+int swap_busy(void) { return finish_io(0); }
+
+/* Called before allocating a frame for a user translation fault. Retry
+ * the same instruction after the scheduler has serviced the controller. */
+int swap_prefetch(unsigned h)
+{
+    if (!sd || h<SD_TAG || h-SD_TAG>=sd->slots ||
+        !getbit(sd->data,h-SD_TAG) || sd->io_error || io.writing==h) return 0;
+    if (finish_io(0)) return 1;
+    if (io.reading || sd->io_error) return 0;
+    int rc=sd_swap_submit(&sd->file,HDR_BYTES+(h-SD_TAG)*PAGE_SIZE,NULL,io.in,&io.status);
+    if (rc<0) sd->io_error=1;
+    if (rc<=0) return 0;
+    ++swap_dma.reads;
+    io.reading=h;
+    io.active=1;
+    return 1;
+}
+
+static int writeback(unsigned slot, FSIZE_t at, const void *page)
+{
+    if (at+PAGE_SIZE>f_size(&sd->file) || platform!=VITA_BOARD) return 0;
+    memcpy(io.out,page,PAGE_SIZE);
+    int rc=sd_swap_submit(&sd->file,at,io.out,NULL,&io.status);
+    if (rc>0) {
+        io.active=1;
+        ++swap_dma.writes;
+        io.writing=SD_TAG+slot;
+    }
+    return rc;
+}
+#endif
+
 SWAP_ENTRY unsigned swap_store(const void *page)
 {
     if (!page || (!ram && (!sd || sd->io_error))) return 0;
@@ -358,11 +419,23 @@ SWAP_ENTRY unsigned swap_store(const void *page)
         unsigned id=store_ram(page,len,sum);
         if (id) return id;
     }
+#if defined(__arm__) || defined(PIOS_TEST_DMA)
+    finish_io(1);
+#endif
     if (!sd || sd->io_error) return 0;
     unsigned slot=0;
     while (slot<sd->write_limit && getbit(sd->data,slot)) ++slot;
     if (slot == sd->write_limit) return 0;
     FSIZE_t at=HDR_BYTES+slot*PAGE_SIZE;
+#if defined(__arm__) || defined(PIOS_TEST_DMA)
+    int queued=writeback(slot,at,page);
+    if (queued<0) {
+        sd->io_error=1;
+        klog("swap","SD submit","failed");
+        return 0;
+    }
+    if (queued) goto publish;
+#endif
     FSIZE_t oldsize=f_size(&sd->file);
     UINT n=0;
     FRESULT rc=f_lseek(&sd->file,at);
@@ -383,6 +456,9 @@ SWAP_ENTRY unsigned swap_store(const void *page)
         else { sd->io_error=1; klog("swap","SD write",fs_error(rc)); }
         return 0;
     }
+#if defined(__arm__) || defined(PIOS_TEST_DMA)
+publish:
+#endif
     setbit(sd->data,slot,1);
     sd->data[sd->bitwords+slot]=sum; ++sd->pages;
     return SD_TAG+slot;
@@ -401,6 +477,21 @@ SWAP_ENTRY int swap_load(unsigned h, void *page)
     if (!page) return -EINVAL_;
     if (sd && h >= SD_TAG && h-SD_TAG < sd->slots && getbit(sd->data,h-SD_TAG)) {
         unsigned slot=h-SD_TAG;
+#if defined(__arm__) || defined(PIOS_TEST_DMA)
+        if (io.writing==h || io.reading==h) {
+            if (io.writing==h) memcpy(page,io.out,PAGE_SIZE);
+            else {
+                finish_io(1);
+                if (io.reading!=h) return -EIO_;
+                memcpy(page,io.in,PAGE_SIZE);
+                io.reading=0;
+            }
+            if (checksum(page)==sd->data[sd->bitwords+slot]) return 0;
+            sd->io_error=1;
+            klog("swap","DMA","checksum");
+            return -EIO_;
+        }
+#endif
         FSIZE_t at=HDR_BYTES+slot*PAGE_SIZE;
         UINT n=0;
         FRESULT rc=f_lseek(&sd->file,at);
@@ -428,6 +519,13 @@ SWAP_ENTRY void swap_drop(unsigned h)
 {
     if (sd && h >= SD_TAG && h-SD_TAG < sd->slots && getbit(sd->data,h-SD_TAG)) {
         unsigned slot=h-SD_TAG;
+#if defined(__arm__) || defined(PIOS_TEST_DMA)
+        if (h==io.writing || h==io.reading) {
+            finish_io(1);
+            if (h==io.writing) io.writing=0;
+            if (h==io.reading) io.reading=0;
+        }
+#endif
         setbit(sd->data,slot,0); sd->data[sd->bitwords+slot]=0; --sd->pages;
         return;
     }

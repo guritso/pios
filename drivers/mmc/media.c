@@ -13,6 +13,13 @@ static uint8_t verification[512];
 struct sd_latency sd_latency[2];
 static unsigned started, blocks, writing;
 static int pending, completion;
+static int *ticket;
+
+void media_track(int *status)
+{
+    *status=pending ? SD_RO_PENDING : completion;
+    if (pending) ticket=status;
+}
 
 static unsigned clock_ms(void)
 {
@@ -32,6 +39,10 @@ static int complete(int rc)
         ++s->errors;
         sectors=0;
         sd_ro_close();
+    }
+    if (ticket) {
+        *ticket=rc;
+        ticket=0;
     }
     pending=0;
     return completion=rc;

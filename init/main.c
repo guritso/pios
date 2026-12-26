@@ -10,6 +10,7 @@
 #include "syscode.h"
 #include "pios.h"
 #include "pios/storage.h"
+#include "pios/swap.h"
 #include "pios/layout.h"
 #include "pios/proc.h"
 #include "drivers/power/vibrator.h"
@@ -168,6 +169,8 @@ int main(void)
     audio_shutdown();
 #endif
     vibrator_shutdown();
+    /* Finish SD programming and readback before releasing the rails. */
+    while (swap_busy()) {}
     start = sys_timer_ms();
     while (sys_timer_ms() - start < 250)
         radio();

@@ -4217,6 +4217,46 @@ FRESULT f_write (
 
 
 
+/* PiOS: map an existing aligned span of an exclusively held, synced
+ * swap file. Never extend a chain or follow a guessed physical extent.
+ * A zero sector indicates that the caller must use ordinary FatFs I/O. */
+FRESULT f_swap_extent (FIL* fp, FSIZE_t offset, UINT count, LBA_t* sector)
+{
+	FATFS *fs;
+	FRESULT res = validate(&fp->obj, &fs);
+	if (res != FR_OK) return res;
+	*sector = 0;
+	if (fp->err || !(fp->flag & FA_WRITE) || (fp->flag & (FA_MODIFIED | FA_DIRTY)))
+		LEAVE_FF(fs, FR_INVALID_OBJECT);
+	if (offset % SS(fs) || !count || offset > fp->obj.objsize ||
+	    count > (fp->obj.objsize - offset) / SS(fs))
+		LEAVE_FF(fs, FR_OK);
+	DWORD bcs = (DWORD)fs->csize * SS(fs);
+	DWORD first = offset / bcs, last = (offset + count * SS(fs) - 1) / bcs;
+	DWORD idx = 0, cl = fp->obj.sclust;
+	if (fp->fptr && (fp->fptr - 1) / bcs <= first) {
+		idx = (fp->fptr - 1) / bcs;
+		cl = fp->clust;
+	}
+	LBA_t start = 0;
+	for (;;) {
+		if (cl < 2 || cl >= fs->n_fatent) LEAVE_FF(fs, FR_INT_ERR);
+		if (idx == first) start = clst2sect(fs, cl) + offset % bcs / SS(fs);
+		if (idx == last) break;
+		DWORD next = get_fat(&fp->obj, cl);
+		if (next == 0xFFFFFFFF) LEAVE_FF(fs, FR_DISK_ERR);
+		if (next < 2 || next >= fs->n_fatent) LEAVE_FF(fs, FR_INT_ERR);
+		if (idx >= first && next != cl + 1) LEAVE_FF(fs, FR_OK);
+		cl = next;
+		idx++;
+	}
+	fp->fptr = offset + count * SS(fs);
+	fp->clust = cl;
+	fp->sect = 0; /* No dirty private window may overlap external DMA. */
+	*sector = start;
+	LEAVE_FF(fs, FR_OK);
+}
+
 /*-----------------------------------------------------------------------*/
 /* API: Synchronize the File                                             */
 /*-----------------------------------------------------------------------*/

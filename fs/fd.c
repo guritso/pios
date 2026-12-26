@@ -17,6 +17,7 @@
 #include "pios/proc.h"
 #include "pios/storage.h"
 #include "drivers/mmc/sd_ro.h"
+#include "pios/swap.h"
 #ifdef PIOS_PAN
 #define PIOS_AUDIO_DRIVER
 #include "pios/audio.h"
@@ -817,9 +818,11 @@ int fd_open(struct proc *p, const char *path, int flags)
                 const struct sd_latency *r=&sd_latency[0], *w=&sd_latency[1];
                 v->snapshot_len=snprintf(v->snapshot,cap,
                     "op requests sectors multi total_ms max_ms errors\n"
-                    "read %u %u %u %u %u %u\nwrite %u %u %u %u %u %u\n",
+                    "read %u %u %u %u %u %u\nwrite %u %u %u %u %u %u\n"
+                    "swap_dma read %u write %u errors %u waits %u\n",
                     r->requests,r->sectors,r->batches,r->total_ms,r->max_ms,r->errors,
-                    w->requests,w->sectors,w->batches,w->total_ms,w->max_ms,w->errors);
+                    w->requests,w->sectors,w->batches,w->total_ms,w->max_ms,w->errors,
+                    swap_dma.reads,swap_dma.writes,swap_dma.failures,swap_dma.waits);
             } else if (kind == INFO_MEMSTAT) {
                 int len = memory_report(v->snapshot, cap);
                 if (len < 0) {

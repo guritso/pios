@@ -17,3 +17,11 @@ void swap_drop(unsigned handle);
  * configured RAM ceiling, occupied SD slots, configured SD ceiling.
  * A disabled tier reports zeros. */
 void swap_stats(unsigned out[5]);
+
+int swap_busy(void);
+int swap_prefetch(unsigned handle);
+
+struct swap_dma_stats {
+    unsigned reads, writes, failures, waits;
+};
+extern struct swap_dma_stats swap_dma;

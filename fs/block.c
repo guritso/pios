@@ -3,7 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "pios.h"
-#ifdef __arm__
+#if defined(__arm__) || defined(PIOS_TEST_DMA)
 #include "drivers/mmc/sd_ro.h"
 #endif
 #include "pios/storage.h"
@@ -511,7 +511,7 @@ static DRESULT nv_overlay_write(unsigned sector, const BYTE *buf)
     return RES_OK;
 }
 
-#ifdef __arm__
+#if defined(__arm__) || defined(PIOS_TEST_DMA)
 /* Restrict batching to the cluster data area. FAT mirrors, reserved
  * sectors and the fixed FAT12/16 root retain single-sector semantics. */
 static int sd_data_range(LBA_t sector,unsigned count)
@@ -532,6 +532,36 @@ static int submit_data(LBA_t sector,unsigned count,const BYTE *src,BYTE *dst)
     return media_submit(sector,count,src,dst);
 }
 
+/* No concurrent allocation is permitted on this open swap file. The
+ * same mirror checks and media failure latch protect both access paths. */
+int sd_swap_submit(FIL *file, FSIZE_t at, const BYTE *src, BYTE *dst, int *status)
+{
+    LBA_t sector;
+    if (platform!=VITA_BOARD || !swap_sd_pinned()) return 0;
+    if (file->obj.fs!=&volumes[SD] || sd_failed) return -1;
+    if (f_swap_extent(file,at,PAGE_SECTORS,&sector)!=FR_OK) return -1;
+    if (!sector) return 0;
+    if (!sd_data_range(sector,PAGE_SECTORS)) return -1;
+    if (submit_data(sector,PAGE_SECTORS,src,dst)!=SD_RO_PENDING) {
+        sd_failed=1;
+        return -1;
+    }
+    media_track(status);
+    return 1;
+}
+
+int sd_swap_poll(int *status, int wait)
+{
+    if (*status==SD_RO_PENDING) {
+        if (wait) media_wait();
+        else media_poll();
+    }
+    if (*status<0) sd_failed=1;
+    return *status;
+}
+#endif
+
+#ifdef __arm__
 static DRESULT data_io(LBA_t sector,unsigned count,const BYTE *src,BYTE *dst)
 {
     int result=submit_data(sector,count,src,dst);

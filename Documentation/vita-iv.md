@@ -241,7 +241,11 @@ Data-only pages are reclaimed when all their FAT entries become free.
 The virtual root stays protected whichever backend is active.
 
 On the device, `drivers/mmc/media.c` verifies each sector write by reading it
-back. The controller uses an aligned 512-byte DMA buffer. An error stops access
+back. The controller uses a 4 KiB aligned DMA buffer. Cluster data can
+use two through eight sectors per CMD18/CMD25 transfer, with a block
+count, Auto CMD12 and CMD13 programming check. Single sectors and FAT
+metadata retain CMD17/CMD24. A failed write is never replayed.
+An error stops access
 until the volume is unmounted. Copies use a temporary file and publish via
 rename. FAT is not transactional; a reset or power loss during a write can
 leave a temporary file or inconsistencies. Process descriptors use the same
@@ -408,6 +412,24 @@ page is restored before userspace or a kernel copy touches it. The kernel,
 LCD and Bluetooth reservations are not pageable. Swap limits are not extra
 physical RAM, and do not lift the per-process address space/page limit.
 Heavy use of the microSD can hurt responsiveness.
+
+The ARM board can submit an entire swap page asynchronously when its
+eight sectors are already allocated and contiguous. FatFs follows the
+pinned file chain without extending it. The block layer still checks FAT
+mirrors. One read buffer and one write buffer (4 KiB each) keep DMA
+independent of process lifetime. A verified write releases its staging
+buffer. On failure, the pending page remains readable in RAM and new
+SD eviction stops. The scheduler polls completion and wakes blocked
+allocators and faulting tasks. File growth, fragmented pages, kernel
+copies and contention for the single controller can still block.
+
+Use `cat /proc/sdio` for cumulative request counts, sectors, multi-block
+requests, elapsed milliseconds, worst latency and errors since boot.
+Write time includes readback. Time includes scheduler delay until the
+driver observes completion. The swap line counts asynchronous read
+and write submissions, completion failures and forced waits. Ordinary
+Unicorn disk images bypass the hardware driver. Their SDIO counts are
+zero unless a test explicitly models the controller.
 
 Use `swapoff` before removing or exporting the card. It can return
 `ENOMEM` when not enough physical frames are free; close apps and retry.

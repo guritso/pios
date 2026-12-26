@@ -45,3 +45,4 @@ struct sd_latency {
     unsigned requests, sectors, total_ms, max_ms, errors, batches;
 };
 extern struct sd_latency sd_latency[2];
+void media_track(int *status);

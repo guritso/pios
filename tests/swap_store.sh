@@ -4,13 +4,13 @@ set -eu
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 cc=${CC:-clang}
-"$cc" -I. -Iinclude -std=c11 -O1 -g -Wall -Wextra -Werror \
+"$cc" -DPIOS_TEST_DMA -I. -Iinclude -std=c11 -O1 -g -Wall -Wextra -Werror \
     -ffunction-sections -fdata-sections -fsanitize=address,undefined \
     tests/swap_store.c kernel/swap.c fs/block.c fs/vfs.c tools/media.c \
     vendor/fatfs/ff.c vendor/fatfs/ffunicode.c \
     -Wl,--gc-sections -Wl,--wrap=media_write -Wl,--wrap=media_read -Wl,--wrap=media_open -o "$tmp/test"
 PIOS_SD_IMAGE="$tmp/no-card.img" "$tmp/test" ram
-for test in ok collision full sd; do
+for test in async ok collision full sd; do
     mkfs.fat -C -F 16 "$tmp/$test.img" 16384 >/dev/null
     PIOS_SD_IMAGE="$tmp/$test.img" "$tmp/test" "$test"
     fsck.fat -n "$tmp/$test.img" >/dev/null
@@ -20,6 +20,7 @@ for fmt in 12 32; do
     test "$fmt" = 12 || size=65536
     img="$tmp/fat$fmt.img"
     mkfs.fat -C -F "$fmt" "$img" "$size" >/dev/null
+    PIOS_SD_IMAGE="$img" "$tmp/test" async
     PIOS_SD_IMAGE="$img" "$tmp/test" sd
     fsck.fat -n "$img" >/dev/null
 done

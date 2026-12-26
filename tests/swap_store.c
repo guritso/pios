@@ -298,9 +298,97 @@ static void reject_late(int existing)
                   : "new file: late FAT mismatch before allocation/data write");
 }
 
+#ifdef PIOS_TEST_DMA
+#include "drivers/mmc/sd_ro.h"
+/* Model delayed card completion, using the real image sectors selected by
+ * FatFs. The independent MMIO suite exercises the ARM controller itself. */
+static struct {
+    unsigned lba, delay;
+    int *status, fail;
+    const uint8_t *src;
+    uint8_t *dst;
+} dma;
+int media_submit(unsigned lba,unsigned count,const uint8_t *src,uint8_t *dst)
+{
+    assert(!dma.status && count==8 && !src!=!dst);
+    dma.lba=lba; dma.src=src; dma.dst=dst; dma.delay=2;
+    return SD_RO_PENDING;
+}
+void media_track(int *status)
+{
+    dma.status=status;
+    *status=SD_RO_PENDING;
+}
+int media_poll(void)
+{
+    if (!dma.status) return 0;
+    if (dma.delay) { --dma.delay; return SD_RO_PENDING; }
+    int rc=dma.fail ? SD_RO_IO : 0;
+    for (unsigned i=0;i<8 && !rc;i++)
+        rc=dma.src ? media_write(dma.lba+i,dma.src+i*512)
+                   : media_read(dma.lba+i,dma.dst+i*512);
+    *dma.status=rc;
+    dma.status=NULL;
+    return rc;
+}
+int media_wait(void)
+{
+    int rc;
+    do rc=media_poll(); while(rc==SD_RO_PENDING);
+    return rc;
+}
+static void async_test(void)
+{
+    platform=VITA_BOARD;
+    assert(!swap_enable_sd(default_path,8192));
+    unsigned slots[8];
+    for(unsigned i=0;i<8;i++) {
+        pattern(i,sizeof in);
+        slots[i]=swap_store(in);
+        assert(slots[i] && !dma.status); /* growth via FatFs */
+    }
+    for(unsigned i=0;i<8;i++) swap_drop(slots[i]);
+    for(unsigned i=0;i<8;i++) {
+        pattern(20+i,sizeof in);
+        slots[i]=swap_store(in);
+        assert(slots[i] && dma.status && swap_busy());
+        memset(in,0,sizeof in); /* original frame may be reused immediately */
+        assert(!swap_load(slots[i],out));
+        pattern(20+i,sizeof in);
+        assert(!memcmp(in,out,sizeof in));
+        assert(swap_busy() && !swap_busy());
+    }
+    for(unsigned i=8;i--;) {
+        assert(swap_prefetch(slots[i]));
+        assert(swap_busy() && swap_busy() && !swap_busy());
+        assert(!swap_prefetch(slots[i]));
+        pattern(20+i,sizeof in);
+        assert(!swap_load(slots[i],out) && !memcmp(in,out,sizeof in));
+        memset(out,0,sizeof out);
+        assert(!swap_load(slots[i],out) && !memcmp(in,out,sizeof in));
+        swap_drop(slots[i]);
+    }
+    unsigned h=swap_store(in);
+    assert(h && dma.status);
+    swap_drop(h);
+    assert(!dma.status);
+    dma.fail=1;
+    assert(swap_store(in)==h && dma.status);
+    assert(media_wait()<0 && !swap_busy());
+    assert(!swap_store(in));
+    assert(!swap_load(h,out) && !memcmp(in,out,sizeof in));
+    swap_drop(h);
+    (void)swap_disable();
+    puts("Delayed swap DMA, frame reuse, readback, cancellation and failure retention PASS");
+}
+#endif
+
 int main(int argc,char **argv)
 {
     assert(argc==2);
+#ifdef PIOS_TEST_DMA
+    if (!strcmp(argv[1],"async")) { async_test(); return 0; }
+#endif
     if (!strcmp(argv[1],"mirror")) mirror_error();
     else if (!strcmp(argv[1],"ok")) roundtrip();
     else if (!strcmp(argv[1],"collision")) collision();
