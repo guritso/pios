@@ -264,3 +264,17 @@ check-audio: arm
 	build/test-audio-route
 	$(CC) -O2 -ffunction-sections -fdata-sections -Wl,--gc-sections -DPIOS_PAN -I. -Iinclude -Inet/pan -Ibuild-pan-src/btstack/src -Ibuild-pan-src/btstack/3rd-party/bluedroid/encoder/include tests/a2dp_audio.c build-pan-src/btstack/src/btstack_util.c build-pan-src/btstack/src/classic/btstack_sbc_encoder_bluedroid.c build-pan-src/btstack/3rd-party/bluedroid/encoder/srce/*.c -lsbc -o build/test-a2dp
 	build/test-a2dp
+
+.PHONY: check-core check-security check-mm check-all
+check-core: check-proc
+check-security: legacy-arm
+	$(LEGACY_PY) tests/proc.py ProcTests.test_fd_fat_spawn_and_tmp_elf ProcTests.test_mmu_isolation_data_abort_and_efault
+check-mm: legacy-arm
+	$(LEGACY_PY) tests/proc.py ProcTests.test_heap_exhaustion
+	$(LEGACY_PY) tests/anon_reclaim.py
+check-all:
+	$(MAKE) check-core check-mm
+	$(MAKE) check
+	$(MAKE) check-storage
+	$(MAKE) check-pan
+	$(MAKE) check-audio check-wm

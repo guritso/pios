@@ -36,7 +36,7 @@ USER_BASE = 0x00400000
 
 
 class Vita:
-    def __init__(self, sd_path=None, *, auto_tmp=False, direct=False, build=None, block_clock=False, native_clock=True):
+    def __init__(self, sd_path=None, *, auto_tmp=False, direct=False, build=None, block_clock=False, native_clock=True, legacy_session=True):
         build = Path(build if build is not None else os.environ.get("PIOS_ARM_BUILD", "build"))
         self.card = Card(sd_path)
         self.flash = 0
@@ -115,7 +115,7 @@ class Vita:
             pc = self.addr[name]
             cpu.hook_add(UC_HOOK_CODE, self.device, name, pc, pc)
         self.session = None
-        if "loop_start" not in self.addr and {"remote_init", "remote_send"} <= self.addr.keys():
+        if legacy_session and "loop_start" not in self.addr and {"remote_init", "remote_send"} <= self.addr.keys():
             pc = self.addr["remote_send"]
             cpu.hook_add(UC_HOOK_CODE, self.device, "remote_send", pc, pc)
             self.session = Session(os.urandom(32))

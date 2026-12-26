@@ -1,0 +1,13 @@
+name: ARM core
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  unicorn:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: sudo apt-get update && sudo apt-get install -y clang llvm lld dosfstools
+      - run: make check-core check-mm

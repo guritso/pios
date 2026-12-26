@@ -69,7 +69,7 @@ class AnonymousReclaim(unittest.TestCase):
             subprocess.run(["mkfs.fat","-C","-F","16",str(card),"16384"],
                            check=True, capture_output=True)
             v = Vita(card, build=os.environ.get("PIOS_ARM_BUILD", "build"),
-                     block_clock=True, native_clock=False)
+                     block_clock=True, native_clock=False, legacy_session=False)
             self.addCleanup(v.close)
             v.irq_every = 0
             mem = v.call("malloc", 8192)
