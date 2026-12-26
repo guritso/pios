@@ -154,3 +154,12 @@ default is now lane 1. MICIO_SET_LANE on the local capture descriptor
 accepts 0 or 1 before the first read, allowing comparisons without
 another USB boot. This is a serial input selector, independent of the
 mono channel count. Each open resets the selection.
+
+### Physical VITA IV, 2026-12-26, build 70e22c9
+
+With the stock-derived power profile, default PGA 7 and I2S lane 1,
+the local t5 probe at 8 kHz reported 16,000 quiet samples (peak 111,
+mean absolute 5) and 40,000 speech-window samples (peak 14,859,
+mean absolute 581). Drops=0, active=0 after close. Screenshot taken
+after exit. This confirms level response only. No waveform was saved
+to assess intelligibility. Lane 0 had given zero peaks in the prior run.
