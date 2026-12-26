@@ -30,6 +30,10 @@ See the [physical terminal keymap](Documentation/keypad-console.md) for
 navigation, four local VTs, power, locking, and optional PC actions. Boot
 shows [init status and the MOTD](Documentation/terminal-boot.md).
 Configure your terminal using [shell startup files](Documentation/shell-profiles.md).
+System → Sound & haptics controls [PCM playback](Documentation/audio.md),
+[local opt-in microphone capture](Documentation/microphone.md), and
+[vibration](Documentation/vibrator.md). The microphone is disabled at boot;
+enabling permission alone does not start capture.
 
 ## SSH over a shared Bluetooth internet connection
 

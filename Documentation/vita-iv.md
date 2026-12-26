@@ -44,8 +44,10 @@ keys, and `0x01` for call. The photo guides the emulator's keypad layout.
 The physical function of `0x2b` remains unconfirmed. In PiOS, a short
 press of the red key cancels editing. Holding it for three seconds and
 releasing it requests shutdown. Read [battery telemetry](battery.md) with
-`battery` or `cat /proc/battery`. PiOS does not yet offer audio, FM, camera,
-or standalone boot. The phone's FM receiver does not
+`battery` or `cat /proc/battery`. PiOS supports [PCM playback](audio.md)
+and [local opt-in microphone capture](microphone.md), without simultaneous
+local analog playback/capture. It does not yet offer FM, camera, or standalone
+boot. The phone's FM receiver does not
 provide a bidirectional IP link.
 
 ## Terminal path

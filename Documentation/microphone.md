@@ -20,16 +20,30 @@ The mic operations and fixed-width 32-byte `struct pios_mic_info` are in
 | --- | --- | --- | --- |
 | 0x4120 MICIO_GET | output pointer | 32 | read-only versioned status |
 | 0x4121 MICIO_ENABLE | 0 / 1 | 0 | stop/revoke, or permit local opens |
-| 0x4122 MICIO_GAIN | 0..7 | 0 | factory PGA step; default 4 |
+| 0x4122 MICIO_GAIN | 0..7 | 0 | factory PGA step; default 7 |
 
 Version 1 fields are `version, enabled, active, rate, gain, owner,
 error, overruns`. All are uint32_t except signed error. Error is zero or
 negative errno. The getter never reads microphone samples. It reports
 unavailable hardware as ENODEV, failed PMU/route as EIO. Settings can
-read this struct without opening the mic. `overruns` counts observed
+read this struct without opening the mic. `owner` is the PID holding the
+capture descriptor (zero if unowned); `active` reports actual capture,
+not permission or descriptor ownership. `overruns` counts observed
 discontinuities: each block with dropped queue data or a late hardware
 completion counts once; exact lost samples during delayed polling are
 not inferred from wall time.
+
+## System settings
+
+On a compatible kernel, open **System → Sound & haptics → Microphone** on
+the local handset. Enable access explicitly only when needed; turning
+access off revokes any outstanding capture. The input gain control sets
+PGA steps 0–7. Capture details report the kernel's active state, rate,
+owner PID, error and discontinuities. An unsupported or failed capture
+backend is not shown as working hardware. System does not open or read
+the microphone and does not create recordings. Settings do not persist
+permission across reboot. The diagnostic I2S selector described below
+is specific to an open capture descriptor, not a global setting.
 
 ## Privacy and ownership
 
@@ -75,8 +89,10 @@ SC6531E/SC6531M datasheet §6.7.5.2.3, .7, .8 (printed pp.617,
 619–620) defines the sole physical VBC ADC0 FIFO at 0x82003008 and
 enable 0x82003018 bit 11 / VBC run bit 15. ADC1 FIFO is reserved.
 §6.7.5.2.30–31 (pp.635–636) documents input mapping 0x82003080
-and ADC gain 0x82003084; select the codec's first I2S channel with
-path 0, disable the DAC loopback and use unity 0x1818.
+and ADC gain 0x82003084. The stock snapshot used selector 0; the PiOS
+physical comparison established a level response with selector 1, now
+the per-open default (see below). DAC loopback is disabled and ADC
+digital gain uses unity 0x1818.
 §11.5.2.7 (pp.847–848) gives the 4 kHz ADC SRC unit.
 §11.5.2.1/.3 (pp.842,844–845) provides analog ADC input selection,
 ADC enable bits, IIS 24-bit format.
@@ -84,7 +100,7 @@ ADC enable bits, IIS 24-bit format.
 The VITA recording assert on 2026-12-26 showed AUD_TOP_CTRL=0xf,
 DIG=0x3e, B=0xbf80, B+0x10=0x3d8d, B+0x14=0xc8c0,
 B+0x18=0x1d2 (gain 7), B+0x1c=0x1800, B+0x20=0x1002,
-B+0x24=0x2f00. The experimental driver powers both codec halves,
+B+0x24=0x2f00. The current capture driver powers both codec halves,
 clears DAC banks and keeps speaker switches disconnected. It checks
 the shared power fields before enabling bias and restores them on stop.
 The assert is a snapshot, not an initialization trace. The original
@@ -116,7 +132,8 @@ calibration/no-completion timeout and DMA stop quarantine.
 Speaker/A2DP regressions remain separate. The synthetic ADC sentinels
 never reach audio hardware. Successful physical microphone capture on
 another SC6531E board is evidence of the register mapping, not acoustic
-proof on this Vita; physical validation is still necessary.
+proof on this Vita. The handset results below independently verify level
+response and a saved PCM waveform; they do not establish intelligibility.
 
 For a physical check, execute the opt-in local `micprobe.elf` helper
 (`make build/micprobe.elf`). Press OK locally to confirm. If access was off, the probe enables it
@@ -131,16 +148,18 @@ the summarized state rather than claiming sound is captured. Close
 returns active=0. Disable mic in System after the check. Do not run
 the probe unattended or via a remote session.
 
-### Recovery experiment on the current kernel
+### Historical recovery experiments
 
 The previous physical lane and shared-power runs delivered 40,000 samples
 per phase with almost no variation during speech. DMA completion alone
-does not establish microphone reception. The current test starts both ADC
+does not establish microphone reception. An earlier candidate raised both ADC
 gates (APB + 0x1c4 bits 4:3) after reset and common calibration, following
-the ordering in LoS-OS fm::connect. It also preserves the Normal low mixer
+the ordering in LoS-OS fm::connect. It also preserved the Normal low mixer
 setting (0x12 at 0x82001398 bits 5:0) alongside the microphone PGA.
-These are candidate changes. Neither has established acoustic benefit.
-That first profile left DAC power off and failed the physical speech test. If a signal appears, isolate the two changes in follow-up runs.
+That profile left DAC power off and failed the physical speech test.
+The later stock-derived power profile and I2S lane 1 gave the level
+response below. The individual contribution of each profile change
+has not been isolated.
 
 Use a System build with microphone controls compiled against current headers.
 The older stand-alone probe used syscall 84, now GETUID. Rebuild it too.
@@ -149,11 +168,12 @@ The older stand-alone probe used syscall 84, now GETUID. Rebuild it too.
 
 The stock snapshot had VBC+0x80 set to zero. With PiOS ADC0 DMA this
 setting returned zero peak for 16,000 quiet and 40,000 speech samples
-on the handset, with 23 reported discontinuities. The experimental
-default is now lane 1. MICIO_SET_LANE on the local capture descriptor
-accepts 0 or 1 before the first read, allowing comparisons without
-another USB boot. This is a serial input selector, independent of the
-mono channel count. Each open resets the selection.
+on the handset, with 23 reported discontinuities. The current driver
+default is lane 1. The `MICIO_SET_LANE` (0x4123) ioctl on the local capture
+descriptor accepts 0 or 1 before the first nonempty read, allowing
+comparisons without another USB boot. This is a serial input selector,
+independent of the mono channel count. Each open resets the selection to 1; no global lane
+setter is provided.
 
 ### Physical VITA IV, 2026-12-26, build 70e22c9
 
@@ -161,5 +181,17 @@ With the stock-derived power profile, default PGA 7 and I2S lane 1,
 the local t5 probe at 8 kHz reported 16,000 quiet samples (peak 111,
 mean absolute 5) and 40,000 speech-window samples (peak 14,859,
 mean absolute 581). Drops=0, active=0 after close. Screenshot taken
-after exit. This confirms level response only. No waveform was saved
-to assess intelligibility. Lane 0 had given zero peaks in the prior run.
+after exit. This confirms level response only. The probe itself did not
+save a waveform to assess intelligibility. Lane 0 had given zero peaks
+in the prior run.
+
+### Separate SD capture, 2026-12-26
+
+A separate local capture through `/dev/audioin0` saved
+`/sd/m06be44/voice1.pcm` on the card. File length was 80,000 bytes
+(40,000 samples of signed 16-bit little-endian mono PCM, 8,000 Hz,
+5 seconds). Offline sample analysis found a peak of −7.88 dBFS,
+RMS of −27.21 dBFS and no digitally clipped samples. This is evidence
+of recorded PCM with varying sample values, not an assessment of
+intelligibility, noise, or acoustic quality. The sample is private;
+only summary measurements are documented and no audio is committed.

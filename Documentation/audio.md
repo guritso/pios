@@ -7,6 +7,11 @@ Before the first PCM frame, select one or two channels with
 `AUDIOIO_SET_RATE` (0x4103). Writes are nonblocking; a full queue returns
 `EAGAIN`, and a successful short write consumes only the reported bytes.
 The same descriptor works for applications, games, and media players.
+Microphone capture uses the separate local opt-in, read-only
+`/dev/audioin0` device; see [microphone capture](microphone.md) for its
+privacy controls, format, limitations and physical validation. Configure
+playback and capture policy from System → Sound & haptics; local analog
+playback and capture cannot use the codec concurrently.
 
 With Bluetooth audio off, opening the descriptor selects the internal
 speaker. With a Bluetooth audio connection requested or connected it selects
