@@ -13,6 +13,7 @@ from pyfatfs.PyFatFS import PyFatFS
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from arm import Vita
+from tty_wire import foreground_id, foreground_output, pending_status
 
 
 def compile_elf(source):
@@ -175,7 +176,14 @@ class Disks(unittest.TestCase):
         used = self.v.call("ramdisk_bytes")
         self.assertTrue(8192 < used < 128 * 1024, used)
         for i in range(20):
-            self.assertEqual(self.cmd(f"cat /tmp/a{i}"), "content")
+            reply = self.cmd(f"cat /tmp/a{i}")
+            ticket = foreground_id(reply)
+            if ticket:
+                for _ in range(100):
+                    reply = self.cmd("@wait " + ticket)
+                    if pending_status(reply) is None:
+                        break
+            self.assertEqual(foreground_output(reply), "content")
             self.ok(f"rm /tmp/a{i}")
         self.assertLessEqual(self.v.call("ramdisk_bytes"), 8192)
 
@@ -442,9 +450,21 @@ class Disks(unittest.TestCase):
         self.assertRegex(self.cmd("top"), r"swap 0 0 0 0 0")
         self.assertEqual(self.cmd("umount /sd"), "OK")
 
+    def test_sdio_snapshot(self):
+        self.format_image()
+        self.boot()
+        self.v.cpu.mem_write(self.v.addr["sd_latency"], struct.pack("<12I", *range(1,13)))
+        report = self.cmd("cat /proc/sdio")
+        self.assertIn("read 1 2 6 3 4 5", report)
+        self.assertIn("write 7 8 12 9 10 11", report)
+        self.assertIn("swap_dma read 0 write 0 errors 0 waits 0", report)
+
     def test_disk_report(self):
         self.format_image()
         self.boot()
+        # The first shell creates /root on a healthy card. Establish the
+        # unmounted baseline explicitly before testing read-only reporting.
+        self.ok("umount /sd")
         before = self.path.read_bytes()
         self.assertIn("mmcblk0 64M -", self.cmd("lsblk"))
         self.assertTrue(self.cmd("df -h").startswith("SD scan "))
@@ -503,7 +523,7 @@ class Disks(unittest.TestCase):
             "rm /sd/a",
         )
         self.boot()
-        self.assertEqual(self.cmd("ls /sd"), "..")
+        self.assertEqual(self.cmd("ls /sd"), "root/")
 
     def test_nv_overlay(self):
         self.format_image(16)
@@ -579,8 +599,9 @@ class Disks(unittest.TestCase):
             "umount /sd",
         )
         with PyFatFS(str(self.path), read_only=True) as fs:
-            self.assertEqual(fs.readbytes("/" + fs.listdir("/")[0]), b"hello")
-            entry = fs.fs.root_dir.get_entry(fs.listdir("/")[0])
+            name = next(n for n in fs.listdir("/") if n.lower() == "stamp.txt")
+            self.assertEqual(fs.readbytes("/" + name), b"hello")
+            entry = fs.fs.root_dir.get_entry(name)
             self.assertEqual(entry.wrtdate, (44 << 9) | (2 << 5) | 29)
             self.assertEqual(entry.wrttime, (12 << 11) | (34 << 5) | 28)
 
@@ -616,7 +637,7 @@ class Disks(unittest.TestCase):
         )
         with PyFatFS(str(self.path)) as fs:
             fs.writebytes("app.elf", elf)
-            fs.writebytes("bad.elf", b"not an elf")
+            fs.writebytes("bad.elf", elf[:24])  # truncated binary, not a shell script
         self.boot()
         self.assertEqual(self.cmd("run /sd/app.elf"), "OK\nexit 7")
         self.assertEqual(self.cmd("run /sd/bad.elf"), "EINVAL")

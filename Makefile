@@ -198,7 +198,7 @@ check-emulator-ssh: pan-test-build emu-arm-clock
 	uv run --no-project --with pygame-ce --with unicorn --with pynacl python -B tests/emulator_layout.py
 
 .PHONY: check-storage
-check-storage: legacy-arm verify
+check-storage: legacy-arm verify build/hello.elf
 	PIOS_ARM_BUILD=build-legacy sh tests/mmc/run.sh
 	sh tests/mtd/check.sh
 	sh tests/swap_store.sh
