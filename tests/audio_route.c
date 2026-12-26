@@ -5,6 +5,8 @@
 #include <string.h>
 #include "drivers/audio/audio.c"
 
+int mic_codec_busy(void){return 0;}
+
 unsigned uptime_ms;
 static char saved[32];
 static int save_fail;

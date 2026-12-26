@@ -298,3 +298,4 @@ void local_pcm_mute(int on)
 }
 
 #include "sc6531e.h"
+#include "mic_hw.h"

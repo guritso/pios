@@ -3,6 +3,7 @@
 #include "pios/service.h"
 #define PIOS_AUDIO_DRIVER
 #include "pios/audio.h"
+#include "pios/mic.h"
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -166,6 +167,7 @@ int main(void)
     while (!shutdown_pending)
         schedule(sys_timer_ms() - start);
 #ifdef PIOS_PAN
+    mic_shutdown();
     audio_shutdown();
 #endif
     vibrator_shutdown();

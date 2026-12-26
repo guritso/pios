@@ -290,3 +290,10 @@ check-sim: legacy-arm
 	$(CC) $(FLAGS) tests/sim_engine.c drivers/sim/sim_engine.c -o build/test-sim-engine
 	build/test-sim-engine
 	$(LEGACY_PY) tests/sim_arm.py
+
+.PHONY: check-mic
+check-mic: arm
+	$(PY) tests/microphone_arm.py
+
+build/micprobe.elf: tests/mic_probe.c usr/user.h usr/user_rt.c include/pios/mic.h | build
+	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Iusr -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-z,max-page-size=4096 -Wl,--strip-all $< usr/user_rt.c -o $@

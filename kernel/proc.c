@@ -10,6 +10,7 @@
 #include "pios/service.h"
 #define PIOS_AUDIO_DRIVER
 #include "pios/audio.h"
+#include "pios/mic.h"
 #endif
 #include <limits.h>
 #include <stdio.h>
@@ -89,7 +90,7 @@ static int tty_session_origin(const struct proc *p)
     return -1;
 }
 int tty_device_access(const struct proc *p) { return tty_session_origin(p)>=0; }
-static int tty_local_control(const struct proc *p)
+int tty_local_control(const struct proc *p)
 { return tty_vt_number(tty_session_origin(p))!=0; }
 
 static struct cpu_sample *tty_sample(int tty);
@@ -2677,7 +2678,7 @@ __attribute__((noinline)) static void handle_io_syscall(struct trapframe *tf)
             current->fds[fd].type == FD_CONSOLE) console_boot_handoff();
         long rc = fd_read(current, fd, (void *)(uintptr_t)buf, len);
         if (current->state == PROC_STOPPED) return;
-        if (rc == -EAGAIN_ && current->fds[fd].type != FD_PTM) {
+        if (rc == -EAGAIN_ && fd>=0 && fd<MAX_FDS && current->fds[fd].type != FD_PTM && current->fds[fd].type != FD_AUDIOIN) {
             if (current->fds[fd].type == FD_INPUT) capture_sliced_child(current);
             block_current();
             return;
@@ -2735,6 +2736,12 @@ __attribute__((noinline)) static void handle_io_syscall(struct trapframe *tf)
             break;
         }
 #ifdef PIOS_PAN
+        if(fd<MAX_FDS && current->fds[fd].type==FD_AUDIOIN){
+            int rc=!tty_local_control(current)?-EACCES_:
+                   op==AUDIOIO_SET_RATE?mic_set_rate(current->pid,arg):
+                   op==AUDIOIO_SET_CHANNELS?mic_set_channels(current->pid,arg):-EINVAL_;
+            tf->r[0]=rc;break;
+        }
         if(fd<MAX_FDS && current->fds[fd].type==FD_AUDIO){
             int rc=op==AUDIOIO_SET_RATE?audio_set_rate(current->pid,arg):
                    op==AUDIOIO_SET_CHANNELS?audio_set_channels(current->pid,arg):-EINVAL_;
@@ -3299,9 +3306,25 @@ __attribute__((noinline)) static void handle_other_syscall(struct trapframe *tf)
     uint32_t num = tf->r[7];
     switch (num) {
 #ifdef PIOS_PAN
-    case SYS_AUDIO_CONTROL:
-        tf->r[0]=(uint32_t)audio_control(tf->r[0],tf->r[1],tf->r[2]);
+    case SYS_AUDIO_CONTROL: {
+        unsigned op=tf->r[0];
+        int rc;
+        if (op>=0x4120u && op<=0x412fu) {
+            if (op==MICIO_GET) {
+                struct pios_mic_info state;
+                if (tf->r[2]!=sizeof state) rc=-EINVAL_;
+                else if (!user_range_ok(current,tf->r[1],sizeof state,1)) rc=-EFAULT_;
+                else {
+                    rc=mic_control(op,0,&state);
+                    if (!rc && copy_to_user(current,tf->r[1],&state,sizeof state)) rc=-EFAULT_;
+                }
+            } else if (!tty_local_control(current)) rc=-EACCES_;
+            else if (tf->r[2]) rc=-EINVAL_;
+            else rc=mic_control(op,tf->r[1],NULL);
+        } else rc=audio_control(op,tf->r[1],tf->r[2]);
+        tf->r[0]=(uint32_t)rc;
         break;
+    }
 #endif
     case SYS_VIBRATE:
         tf->r[0] = (uint32_t)vibrator_control(tf->r[0],tf->r[1],tf->r[2]);

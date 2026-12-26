@@ -8,6 +8,7 @@
 #include "pios/proc.h"
 #define PIOS_AUDIO_DRIVER
 #include "pios/audio.h"
+#include "pios/mic.h"
 #include "local_audio.h"
 #include "a2dp_audio.h"
 
@@ -90,6 +91,7 @@ __attribute__((noinline,used)) int audio_open(int pid)
     load_policy();
     if (route || local_pcm_busy() || bt_pcm_busy()) return -EBUSY_;
     unsigned next=bt_audio_active()?ROUTE_BT:ROUTE_LOCAL;
+    if(next==ROUTE_LOCAL && mic_codec_busy())return -EBUSY_;
     int rc=next==ROUTE_BT?bt_pcm_open(pid):local_pcm_open(pid,system_mute);
     if(rc<0) return rc;
     route=next;

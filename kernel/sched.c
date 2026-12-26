@@ -15,6 +15,7 @@
 #include "pios/service.h"
 #define PIOS_AUDIO_DRIVER
 #include "pios/audio.h"
+#include "pios/mic.h"
 #include "pan.h"
 #endif
 
@@ -106,6 +107,7 @@ __attribute__((noinline, used)) void schedule(unsigned now)
 #endif
 #ifdef PIOS_PAN
     audio_poll();
+    mic_poll();
     services_poll();
 #endif
     #ifdef __arm__

@@ -21,6 +21,7 @@
 #ifdef PIOS_PAN
 #define PIOS_AUDIO_DRIVER
 #include "pios/audio.h"
+#include "pios/mic.h"
 #endif
 
 int vfs_lookup(const char *base, const char *in, char *rooted, char *native);
@@ -131,7 +132,7 @@ static void log_device(const struct proc *p, unsigned type, const char *event)
 static int fd_exclusive(unsigned type)
 {
     return type == FD_FB || type == FD_INPUT || type == FD_OVERLAY || type == FD_PTM ||
-           type == FD_WM || type == FD_WFB || type == FD_WINPUT || type == FD_WLOST || type == FD_UINPUT || type == FD_AUDIO;
+           type == FD_WM || type == FD_WFB || type == FD_WINPUT || type == FD_WLOST || type == FD_UINPUT || type == FD_AUDIO || type == FD_AUDIOIN;
 }
 
 static int alloc_fd(struct proc *p)
@@ -223,6 +224,9 @@ int fd_fcntl(struct proc *p, int fd, unsigned op, unsigned arg)
     case PIOS_F_GETFD: return (e->flags & FD_CLOEXEC) ? PIOS_FD_CLOEXEC : 0;
     case PIOS_F_SETFD:
         if (arg & ~PIOS_FD_CLOEXEC) return -EINVAL_;
+        /* Capture permission must be explicitly reopened by the next
+           executable; a microphone descriptor cannot survive exec. */
+        if(e->type==FD_AUDIOIN && !(arg&PIOS_FD_CLOEXEC))return -EACCES_;
         e->flags=(e->flags & ~FD_CLOEXEC) | (arg ? FD_CLOEXEC : 0);
         return 0;
     case PIOS_F_GETFL:
@@ -373,6 +377,8 @@ int fd_close(struct proc *p, int fd)
     } else if (e->type == FD_WLOST) {
         /* The display server already revoked and released this session. */
 #ifdef PIOS_PAN
+    } else if (e->type == FD_AUDIOIN) {
+        mic_close(p->pid);
     } else if (e->type == FD_AUDIO) {
         audio_close();
 #endif
@@ -520,6 +526,10 @@ int fd_stat(struct proc *p,const char *path,struct pios_stat *out)
         out->dev=102;out->ino=9;return 0;
     }
 #ifdef PIOS_PAN
+    if (!strcmp(rooted,MIC_DEVICE)) {
+        out->mode=PIOS_S_IFCHR|(tty_local_control(p)?0444:0);
+        out->dev=102;out->ino=11;return 0;
+    }
     if (!strcmp(rooted,AUDIO_DEVICE)) {
         out->mode=PIOS_S_IFCHR|(tty_device_access(p)?0200:0);
         out->dev=102;out->ino=10;return 0;
@@ -673,6 +683,14 @@ int fd_open(struct proc *p, const char *path, int flags)
         return fd;
     }
 #ifdef PIOS_PAN
+    if (!strcmp(rooted,MIC_DEVICE)) {
+        if(flags!=O_RDONLY && flags!=(O_RDONLY|FD_CLOEXEC))return -EINVAL_;
+        if(!tty_local_control(p))return -EACCES_;
+        int fd=alloc_fd(p);if(fd<0)return fd;
+        int rc=mic_open(p->pid);if(rc<0)return rc;
+        p->fds[fd]=(struct pfd){FD_AUDIOIN,O_RDONLY|FD_CLOEXEC,0};
+        return fd;
+    }
     if (!strcmp(rooted,AUDIO_DEVICE)) {
         if(flags!=O_WRONLY)return -EINVAL_;
         if(!tty_device_access(p))return -EACCES_;
@@ -1005,6 +1023,10 @@ long fd_read(struct proc *p, int fd, void *buf, uint32_t len)
     if (!len)
         return 0;
     if (e->type == FD_NULL) return 0;
+#ifdef PIOS_PAN
+    if (e->type == FD_AUDIOIN)
+        return tty_local_control(p)?mic_read(p->pid,buf,len):-EACCES_;
+#endif
     if (e->type == FD_PTM) return ptm_read(p, fd, buf, len);
     if (e->type == FD_CONSOLE)
         return tty_console_read(p->tty, buf, len);
@@ -1194,7 +1216,7 @@ static int fd_getdents_meta(struct proc *p, int fd, char *name, uint32_t cap, in
         } else if (d->kind == KDIR_DEV) {
             static const char *const names[] = {"fb0", "input0", "null", "overlay0", "ptmx", "wm0", "tty", "uinput"
 #ifdef PIOS_PAN
-                , "audio0"
+                , "audio0", "audioin0"
 #endif
             };
             if (d->pos >= sizeof names / sizeof *names) return 0;

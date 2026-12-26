@@ -168,7 +168,7 @@ enum {
     FD_DIR = 4,
     FD_VIRTUAL = 5,
     FD_FB, FD_INPUT, FD_NULL, FD_OVERLAY, FD_PTM,
-    FD_WM, FD_WFB, FD_WINPUT, FD_WLOST, FD_UINPUT, FD_AUDIO,
+    FD_WM, FD_WFB, FD_WINPUT, FD_WLOST, FD_UINPUT, FD_AUDIO, FD_AUDIOIN,
 };
 
 enum {
@@ -356,6 +356,7 @@ void proc_suspend_group(int pid);
 void proc_resume_group(int pid);
 void proc_interrupt_group(int pid);
 int tty_device_access(const struct proc *p);
+int tty_local_control(const struct proc *p);
 int proc_wait(int pid, int *status);
 enum { SWAPPED = 1 };
 struct proc *proc_by_pid(int pid);

@@ -1,0 +1,148 @@
+# Vita IV microphone capture
+
+## User-space ABI
+
+`/dev/audioin0` is an exclusive local-session, read-only, nonblocking
+character device. PCM is interleaved signed 16-bit little-endian mono.
+The default rate is 8000 Hz; documented ADC_SRC_N multiples of 4000 Hz
+support 8, 12, 16, 24, 32 and 48 kHz. Other values, including 44.1 kHz,
+are rejected. `AUDIOIO_SET_RATE` (0x4103) selects the rate before the
+first nonempty read. `AUDIOIO_SET_CHANNELS` (0x4101) accepts only 1.
+Read a whole number of samples. A read returns bytes available, a short
+read, or EAGAIN; it never blocks graphics or input. The input has no
+playback, write, loopback, or remote recording interface.
+
+`SYS_AUDIO_CONTROL` (90) uses the shared audio control syscall.
+The mic operations and fixed-width 32-byte `struct pios_mic_info` are in
+`pios/mic.h`:
+
+| op | arg1 | arg2 | purpose |
+| --- | --- | --- | --- |
+| 0x4120 MICIO_GET | output pointer | 32 | read-only versioned status |
+| 0x4121 MICIO_ENABLE | 0 / 1 | 0 | stop/revoke, or permit local opens |
+| 0x4122 MICIO_GAIN | 0..7 | 0 | factory PGA step; default 4 |
+
+Version 1 fields are `version, enabled, active, rate, gain, owner,
+error, overruns`. All are uint32_t except signed error. Error is zero or
+negative errno. The getter never reads microphone samples. It reports
+unavailable hardware as ENODEV, failed PMU/route as EIO. Settings can
+read this struct without opening the mic. `overruns` counts observed
+discontinuities: each block with dropped queue data or a late hardware
+completion counts once; exact lost samples during delayed polling are
+not inferred from wall time.
+
+## Privacy and ownership
+
+The microphone is disabled on every boot; it is not a service.
+Only an actual local TTY session or its local descendants may change
+permission/gain or open/read the input. Enabling permission does not power
+the mic. A successful open reserves the device, and the first **nonempty
+read** starts the hardware. No background discovery, idle sampling,
+file creation, monitoring, or transfer occurs. An opened input cannot
+be duplicated or inherited through a spawn/fork/exec, nor can its
+mandatory close-on-exec be cleared. The descriptor also checks the local
+session at read time; loss of its owner/session or job stop terminates
+capture.
+
+Close, owner exit, disable, or shutdown stop ADC delivery and DMA, clear
+retained PCM and revoke the descriptor as appropriate. A revoked
+descriptor cannot silently start after the user re-enables permission:
+it must be closed and explicitly reopened. If hardware restore/stop
+fails, capture is quarantined until reboot; no DMA destination is
+reused or accessible to apps. No kernel code stores a recording or
+transmits it. Applications that deliberately read PCM can decide how to
+use it, as on any microphone interface. Gain changes during capture
+drop old queued data and the first 125 ms of the changed signal.
+An ADC-only stream excludes a local analog playback open/drain, and vice
+versa. The independent A2DP transport is not reconfigured. Full-duplex
+local analog playback and capture are not implemented.
+
+## Hardware basis and implementation
+
+The original Vita's reverse-engineered factory code identifies ADC
+power/control at stock offsets 0x43850, 0x43a06, 0x43a18;
+analog PGA bits [8:6] of 0x82001398 at 0x43a3a; and the bit 1
+switch at 0x820013a0 at 0x43aae. These operations match real
+microphone capture on the same SC6531E SoC described in the
+[LoS-OS mic driver](https://github.com/kahurangitama/losos/blob/main/os/platform/sc6531/src/audio/mic.rs)
+and [ADC DMA implementation](https://github.com/kahurangitama/losos/blob/main/os/platform/sc6531/src/audio/fm.rs).
+Credit to that project for independent same-chip physical evidence.
+The Vita's own exact common factory calibration and guarded PMU boot
+prerequisite are reused from the physically proven local speaker
+driver, not a whole peer-board register dump.
+
+SC6531E/SC6531M datasheet §6.7.5.2.3, .7, .8 (printed pp.617,
+619–620) defines the sole physical VBC ADC0 FIFO at 0x82003008 and
+enable 0x82003018 bit 11 / VBC run bit 15. ADC1 FIFO is reserved.
+§6.7.5.2.30–31 (pp.635–636) documents input mapping 0x82003080
+and ADC gain 0x82003084; select the codec's second I2S channel with
+path 1, disable the DAC loopback and use unity 0x1818.
+§11.5.2.7 (pp.847–848) gives the 4 kHz ADC SRC unit.
+§11.5.2.1/.3 (pp.842,844–845) provides analog ADC input selection,
+ADC enable bits, IIS 24-bit format.
+
+The analog setup uses 0x820012b0 bits 3/5, 0x82001390 bit10,
+0x82001394 bits 15/14, 7:6, 11 and a reset pulse on bit10, then
+the PGA and ADC-specific enable. Both DAC enables are held off.
+The 0x820013a0 bit1 is also used by another PA mode in the stock
+firmware; before the mic bias is enabled, the driver verifies that
+DAC power, all speaker/headphone/earpiece mixer/output switches,
+the alternate amp supply (0x82001380 mask 0x580), and analog/digital
+DAC enables are off. It never enables a speaker route, DAC source,
+PA gain, or DSP, and stops if the route is not clearly idle. The
+factory calibration's temporary values are restored before capture
+bias, output switches remain off throughout.
+
+DMA request 9 is routed to free one-based channel 5 at 0x20101100
+via 0x20102020. The source is fixed VBAD0, halfword destination
+increments into a static aligned 160-sample buffer in kernel PSRAM;
+0x50100140 is the same-chip ADC capture fragment encoding.
+Each one-shot fragment must have raw completion and a disabled
+channel before the CPU invalidates its cache and reads it. No user
+pointer is ever a DMA destination. The channel/route and masked
+codec bits are restored after a bounded stop; a competing route or
+foreign active output is not modified. No completion for 250 ms,
+sustained impossible completion cadence or DMA error terminates
+the stream. Normal polling performs no audio MMIO when mic is closed.
+Samples pass through a simple fixed-point DC removal filter; the
+first 125 ms are discarded while bias settles.
+
+## Validation
+
+`make check-mic` runs the actual ARM code with synthetic MMIO,
+including explicit local authorization, denial to a real remote TTY,
+mandatory non-inheritance, no capture on enable/open, all six rates,
+ADC-only route and DMA destination checks, settling/gain, bounded
+ring overflow, normal revocation, foreign PA and DMA rejection,
+calibration/no-completion timeout and DMA stop quarantine.
+Speaker/A2DP regressions remain separate. The synthetic ADC sentinels
+never reach audio hardware. Successful physical microphone capture on
+another SC6531E board is evidence of the register mapping, not acoustic
+proof on this Vita; physical validation is still necessary.
+
+For a physical check, explicitly enable input in System while the
+owner is present and execute the opt-in local `micprobe.elf` helper
+(`make build/micprobe.elf`). It reads roughly 2 seconds of quiet,
+prompts the owner to speak, then reads 2 seconds of speech. It displays
+only sample count, peak and mean absolute level plus discontinuities;
+it stores no recording and does not play anything. A meaningful
+increase during actual speech, expected counts, and zero error or
+unexplained discontinuities establish real input; otherwise inspect
+the summarized state rather than claiming sound is captured. Close
+returns active=0. Disable mic in System after the check. Do not run
+the probe unattended or via a remote session.
+
+### Recovery experiment on the current kernel
+
+The previous physical lane and shared-power runs delivered 40,000 samples
+per phase with almost no variation during speech. DMA completion alone
+does not establish microphone reception. The current test starts both ADC
+gates (APB + 0x1c4 bits 4:3) after reset and common calibration, following
+the ordering in LoS-OS fm::connect. It also preserves the Normal low mixer
+setting (0x12 at 0x82001398 bits 5:0) alongside the microphone PGA.
+These are candidate changes. Neither has established acoustic benefit.
+All output drivers remain disabled and the original fields are restored
+on stop. If a signal appears, isolate the two changes in follow-up runs.
+
+Use a System build with microphone controls compiled against current headers.
+The older stand-alone probe used syscall 84, now GETUID. Rebuild it too.
