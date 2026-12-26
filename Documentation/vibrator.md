@@ -19,7 +19,7 @@ vibration occurs. The setting is persisted through the guarded FAT
 replacement transaction in /etc/pios/vibrate.conf. A failed persistent
 write returns an error rather than claiming the setting was saved.
 
-Applications use SYS_VIBRATE (85), with the operations and flags in
+Applications use SYS_VIBRATE (91), with the operations and flags in
 include/pios/vibrator.h. All callers use the same generic driver.
 Timeout runs in cooperative scheduler context, not an ADI IRQ; timing
 is nominal and can be delayed by a non-preemptible kernel operation.

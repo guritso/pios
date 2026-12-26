@@ -152,7 +152,7 @@ before applying; failed writes return an error without changing the setting.
 The existing keyboard mute shortcut applies immediately and persists after a
 500 ms debounce; storage errors are logged.
 
-Applications can use `SYS_AUDIO_CONTROL` (84) with the operations defined in
+Applications can use `SYS_AUDIO_CONTROL` (90) with the operations defined in
 `include/pios/audio.h`, without opening `/dev/audio0`. GET operations require
 zero arguments; SET operations accept the value as the second argument and
 zero as the third. The selected output is reported independently of the active
