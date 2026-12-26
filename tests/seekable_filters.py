@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory() as temp:
                            ("forward", forward), ("blankline", b"\n")):
             fs.writebytes(name, data)
 
-    vita = Vita(card, build=os.getenv("PIOS_TEST_BUILD", "build"))
+    vita = Vita(card, build=os.getenv("PIOS_TEST_BUILD", os.getenv("PIOS_ARM_BUILD", "build-legacy")))
     try:
         def run(command):
             reply = vita.command(command)
