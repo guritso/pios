@@ -479,7 +479,7 @@ static unsigned fat_mode(const char *rooted, unsigned attr)
     mode |= 0555;
     if (!(attr & AM_RDO) && !stock_rooted(rooted) && !vfs_tmp_protected(rooted))
         mode |= 0222;
-    return mode;
+    return mode & (PIOS_S_IFMT | fat_permissions(rooted));
 }
 static void fat_stat_info(const char *rooted,const FILINFO *info,struct pios_stat *out)
 {
@@ -577,7 +577,9 @@ int fd_access(struct proc *p, const char *path, unsigned mode)
     struct pios_stat st;
     int rc=fd_stat(p,path,&st);
     if (rc < 0) return rc;
-    return (mode & ~(st.mode & 7)) ? -EACCES_ : 0;
+    /* fd_stat already checked membership in the mapped FAT area. Owner
+       and permitted group have identical rights on a shared mount. */
+    return (mode & ~((st.mode >> 6) & 7)) ? -EACCES_ : 0;
 }
 
 int fd_fstat(struct proc *p,int fd,struct pios_stat *out)

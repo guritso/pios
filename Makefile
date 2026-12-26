@@ -266,9 +266,10 @@ check-audio: arm
 	build/test-a2dp
 
 .PHONY: check-core check-security check-mm check-all
-check-core: check-proc
+check-core: check-proc check-security
 check-security: legacy-arm
-	$(LEGACY_PY) tests/proc.py ProcTests.test_fd_fat_spawn_and_tmp_elf ProcTests.test_mmu_isolation_data_abort_and_efault
+	$(LEGACY_PY) tests/proc.py ProcTests.test_credentials ProcTests.test_fd_fat_spawn_and_tmp_elf ProcTests.test_mmu_isolation_data_abort_and_efault
+	PYTHONPATH=tools $(LEGACY_PY) tests/credentials.py
 check-mm: legacy-arm
 	$(LEGACY_PY) tests/proc.py ProcTests.test_heap_exhaustion
 	$(LEGACY_PY) tests/anon_reclaim.py

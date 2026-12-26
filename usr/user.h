@@ -385,3 +385,10 @@ __attribute__((noreturn)) static inline void sys_exit(int status)
     svc3(SYS_EXIT, (uint32_t)status, 0, 0);
     for (;;) {}
 }
+
+static inline int sys_getuid(void) { return svc3(SYS_GETUID, 0, 0, 0); }
+static inline int sys_getgid(void) { return svc3(SYS_GETGID, 0, 0, 0); }
+static inline int sys_geteuid(void) { return svc3(SYS_GETEUID, 0, 0, 0); }
+static inline int sys_getegid(void) { return svc3(SYS_GETEGID, 0, 0, 0); }
+static inline int sys_setuid(unsigned id) { return svc3(SYS_SETUID, id, 0, 0); }
+static inline int sys_setgid(unsigned id) { return svc3(SYS_SETGID, id, 0, 0); }

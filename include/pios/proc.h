@@ -409,3 +409,4 @@ struct pios_times { uint32_t user_ms, system_ms, children_user_ms, children_syst
 int cred_call(struct proc *, unsigned, unsigned);
 int user_call_allowed(unsigned);
 int path_allowed(const struct proc *, const char *, int);
+unsigned fat_permissions(const char *);

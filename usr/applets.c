@@ -934,6 +934,26 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
         cli_info(names[app], argc == 1 ? "--help" : arg, usage[app],
                  app != APP_ls && app != APP_df)) return;
     switch (app) {
+    case APP_id:
+        if (argc == 1) {
+            put("uid="); put_uint(sys_getuid()); put(" gid="); put_uint(sys_getgid());
+        } else if (argc == 2 && str_eq(arg, "-u")) put_uint(sys_geteuid());
+        else if (argc == 2 && str_eq(arg, "-g")) put_uint(sys_getegid());
+        else { fail(-EINVAL_); break; }
+        put("\n");
+        break;
+    case APP_setpriv: {
+        unsigned uid, gid;
+        if (argc < 6 || !str_eq(argv[1], "--reuid") || !str_eq(argv[3], "--regid") ||
+            !*argv[2] || !*argv[4] || !parse_u32(argv[2], &uid) || !parse_u32(argv[4], &gid) ||
+            uid > INT32_MAX || gid > INT32_MAX) { fail(-EINVAL_); break; }
+        env_init(envp);
+        int rc = sys_setgid(gid);
+        if (!rc) rc = sys_setuid(uid);
+        if (!rc) rc = exec_path(argv + 5);
+        fail(rc);
+        break;
+    }
     case APP_nohup: {
         if (argc < 2) { fail(-EINVAL_); break; }
         env_init(envp);
