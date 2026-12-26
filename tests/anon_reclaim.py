@@ -140,6 +140,49 @@ class AnonymousReclaim(unittest.TestCase):
                   f"granted={expected} swap_KiB={stats[0]+stats[3]} "
                   f"free={baseline}->{reserve}->{baseline}",flush=True)
 
+    def test_oom_fault_retry(self):
+        # A full SD swap and a fully occupied frame pool leave no victim
+        # for ordinary eviction. Wake the swapped process to fault it back in.
+        with tempfile.TemporaryDirectory() as folder:
+            card = Path(folder) / "sd.img"
+            subprocess.run(["mkfs.fat","-C","-F","16",str(card),"16384"],
+                           check=True, capture_output=True)
+            v = Vita(card, build=os.environ.get("PIOS_ARM_BUILD", "build"),
+                     block_clock=True, native_clock=False, legacy_session=False)
+            self.addCleanup(v.close)
+            v.irq_every = 0
+            mem = v.call("malloc",8192)
+            v.cpu.mem_write(mem,b"/sd/OOM.SWP\0")
+            self.assertEqual(v.call("swap_enable_sd",mem,24),0)
+            baseline = v.call("page_free_count")
+            def spawn(probe):
+                blob, entry = self.probes[probe]
+                v.cpu.mem_write(mem,blob)
+                pid = v.call("proc_create_user",mem,len(blob),1,entry)
+                self.assertTrue(0 < pid < 0x80000000)
+                return pid
+            donor = spawn(0)
+            v.call("proc_run")
+            v.cpu.mem_write(v.addr["uptime_ms"],struct.pack("<I",1500))
+            requester = spawn(1)
+            held = []
+            while v.call("page_free_count") > 8:
+                held.append(v.call("page_alloc"))
+            v.call("proc_run")
+            v.call("swap_stats",mem)
+            self.assertEqual(struct.unpack("<5I", v.cpu.mem_read(mem,20))[3],24)
+            while v.call("page_free_count"):
+                held.append(v.call("page_alloc"))
+            # Wake only the donor, keeping the requester asleep.
+            v.cpu.mem_write(v.addr["uptime_ms"],struct.pack("<I",2000))
+            v.call("proc_run")
+            for pid, expected in ((donor,0),(requester,137)):
+                self.assertEqual(v.call("proc_wait",pid,mem),pid)
+                self.assertEqual(struct.unpack("<I",v.cpu.mem_read(mem,4))[0],expected)
+            self.assertGreater(v.df,0)
+            for pa in held: v.call("page_free",pa)
+            self.assertEqual(v.call("page_free_count"),baseline)
+
     def test_no_swap(self): self.pressure(donor=True)
     def test_no_eligible_victim(self): self.pressure("ram")
     def test_ram_reclaim(self): self.pressure("ram",True)

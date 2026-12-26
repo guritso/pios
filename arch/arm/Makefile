@@ -10,7 +10,7 @@ ifneq ($(PAN),1)
 LEGACY_CHANNEL = channel.o
 LEGACY_REMOTE = remote.o
 endif
-APP_OBJS1 = $(addprefix arm/app/,main.o heap.o page.o proc.o proc_status.o restrict.o cred.o permission.o pty.o swap.o mmu.o trap.o update.o bluetooth.o $(LEGACY_CHANNEL) sched.o log.o shell.o time.o block.o bin.o vfs.o fstab.o fd.o copy.o nv.o media.o sd_ro.o ff.o ffunicode.o $(LEGACY_REMOTE) queue.o repository.o package.o monocypher.o console.o events.o)
+APP_OBJS1 = $(addprefix arm/app/,main.o heap.o page.o oom_kill.o proc.o proc_status.o restrict.o cred.o permission.o pty.o swap.o mmu.o trap.o update.o bluetooth.o $(LEGACY_CHANNEL) sched.o log.o shell.o time.o block.o bin.o vfs.o fstab.o fd.o copy.o nv.o media.o sd_ro.o ff.o ffunicode.o $(LEGACY_REMOTE) queue.o repository.o package.o monocypher.o console.o events.o)
 SH_ELF = arm/sh_user.elf
 APP_OBJS1 += arm/app/battery.o
 APP_OBJS1 += arm/app/keylight.o

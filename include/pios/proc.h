@@ -410,3 +410,5 @@ int cred_call(struct proc *, unsigned, unsigned);
 int user_call_allowed(unsigned);
 int path_allowed(const struct proc *, const char *, int);
 unsigned fat_permissions(const char *);
+unsigned oom_releasable(const struct proc *, const struct proc *);
+extern unsigned oom_kills;

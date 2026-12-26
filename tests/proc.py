@@ -331,6 +331,49 @@ class ProcTests(unittest.TestCase):
             self.assertEqual(after - before, 4)
         self.assertEqual(text.count("VmSwap: 0 kB"),2)
 
+    def test_oom_kill_and_retry(self):
+        def sleeper(pages):
+            code, entry = compile_user(f"""
+                void _start(void) {{
+                    for (unsigned i=0;i<{pages};i++)
+                        if (svc3(61,0,0,0)<0) sys_exit(91);
+                    svc3(53,1000,0,0);
+                    sys_exit(0);
+                }}
+            """)
+            pid = self.spawn(code,entry)
+            self.call("proc_run")
+            return pid
+
+        init = sleeper(20)
+        smaller = sleeper(8)
+        biggest = sleeper(13)
+        code, entry = compile_user("""
+            void _start(void) {
+                int va=svc3(61,0,0,0);
+                if (va<0) sys_exit(90);
+                volatile unsigned *p=(void *)(uintptr_t)va;
+                if (*p) sys_exit(92);
+                *p=1;
+                sys_exit(0);
+            }
+        """)
+        pid = self.spawn(code,entry)
+        held = []
+        while self.call("page_free_count"):
+            held.append(self.call("page_alloc"))
+        self.call("proc_run")
+        self.assertEqual(self.wait(biggest),137)
+        self.assertEqual(self.wait(pid),0)
+        self.call("proc_info_text",3,self.buf,208)
+        self.assertIn(b"oom kills 1",bytes(self.cpu.mem_read(self.buf,208)))
+        for pa in held: self.call("page_free",pa)
+        self.cpu.mem_write(self.addr["uptime_ms"], (1001).to_bytes(4,"little"))
+        self.call("proc_run")
+        self.assertEqual(self.wait(init),0)
+        self.assertEqual(self.wait(smaller),0)
+        self.assertEqual(self.call("page_free_count"),self.initial_free_pages)
+
     def test_memory_accounts(self):
         def snapshot():
             n = self.call("memory_report",self.buf,512)

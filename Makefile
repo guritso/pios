@@ -271,7 +271,7 @@ check-security: legacy-arm
 	$(LEGACY_PY) tests/proc.py ProcTests.test_credentials ProcTests.test_fd_fat_spawn_and_tmp_elf ProcTests.test_mmu_isolation_data_abort_and_efault
 	PYTHONPATH=tools $(LEGACY_PY) tests/credentials.py
 check-mm: legacy-arm
-	$(LEGACY_PY) tests/proc.py ProcTests.test_heap_exhaustion
+	$(LEGACY_PY) tests/proc.py ProcTests.test_heap_exhaustion ProcTests.test_memory_accounts ProcTests.test_oom_kill_and_retry
 	$(LEGACY_PY) tests/anon_reclaim.py
 check-all:
 	$(MAKE) check-core check-mm

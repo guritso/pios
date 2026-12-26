@@ -111,8 +111,8 @@ void meminfo(char *out)
     if (pages)
         sprintf(out + strlen(out), "\npages %u/%u", page_free_count(), pages);
     snprintf(out + strlen(out), MSG - strlen(out),
-             "\nlargest %u B\nheap failures %u\nlast failed %u B",
-             largest, heap_failures, heap_last_request);
+             "\nlargest %u B\nheap failures %u\nlast failed %u B\noom kills %u",
+             largest, heap_failures, heap_last_request, oom_kills);
 #endif
 }
 

@@ -900,6 +900,34 @@ static void proc_terminate(struct proc *p, int status)
     proc_wake_blocked();
 }
 
+unsigned oom_kills;
+
+/* Only called at the top-level user allocation/fault boundary. No FS lock,
+ * live copy_from_user range or partially constructed process may be held.
+ * Complete normal SIGKILL teardown before retrying the allocation once. */
+static __attribute__((noinline)) int oom_kill(unsigned needed)
+{
+    struct proc *victim = NULL;
+    unsigned best = 0;
+    for (struct proc *p = procs; p; p = p->next) {
+        unsigned score = oom_releasable(p, current);
+        if (score < needed || score <= best || ptm_owner_of(p->tty, p->pid)) continue;
+#ifdef PIOS_PAN
+        if (p->pid == service_user_owner()) continue;
+#endif
+        victim = p;
+        best = score;
+    }
+    if (!victim) return 0;
+    char detail[64];
+    snprintf(detail, sizeof detail, "pid=%d req=%d pages=%u", victim->pid, current->pid, best);
+    klog("oom", "kill", detail);
+    ++oom_kills;
+    victim->term_sig = SIGKILL;
+    proc_terminate(victim, 128 + SIGKILL);
+    return 1;
+}
+
 void proc_wake_blocked(void)
 {
     for (struct proc *p = procs; p; p = p->next)
@@ -2934,6 +2962,12 @@ __attribute__((noinline)) static void handle_process_syscall(struct trapframe *t
             while (j < i && current->user_pages[j].va != va) j++;
             if (j != i) continue;
             uintptr_t pa = proc_take_frame(current, KEEP_RESERVE, MEM_USER);
+            /* A low watermark alone is not a global OOM. An explicit
+             * allocation can still return ENOMEM without killing a peer. */
+            if (!pa && !page_free_count() && oom_kill(SWAP_RESERVE_PAGES + 1)) {
+                if (current->state == PROC_ZOMBIE) return;
+                pa = proc_take_frame(current, KEEP_RESERVE, MEM_USER);
+            }
             if (!pa) break;
             if (!user_pages_reserve(&current->user_pages, &current->page_capacity, i + 1) ||
                 mmu_map_user(current->l2_table, va, pa, 1) < 0) {
@@ -3812,6 +3846,21 @@ struct trapframe *trap_dispatch(struct trapframe *tf)
                     struct user_page *u=&current->user_pages[i];
                     if (u->va==va && ((u->pa & SWAPPED) || (!u->pa && u->file_ref))) {
                         int rc=page_in_internal(current,i,1,1);
+                        if (rc == -ENOMEM_) {
+                            /* A mandatory fault cannot return errno. Use the
+                             * emergency reserve before invoking global OOM. */
+                            if (page_free_count()) rc = page_in_internal(current,i,0,0);
+                            else if (oom_kill(1)) {
+                                if (current->state == PROC_ZOMBIE) goto dispatch;
+                                rc = page_in_internal(current,i,0,0);
+                            }
+                            if (rc == -ENOMEM_) {
+                                klog("oom", "fault", "no usable frame");
+                                current->term_sig = SIGKILL;
+                                proc_terminate(current, 128 + SIGKILL);
+                                goto dispatch;
+                            }
+                        }
                         if (!rc) {
                             /* Page reads can take a full board slice. Give
                              * Bluetooth, display and peers time between
@@ -3841,6 +3890,7 @@ struct trapframe *trap_dispatch(struct trapframe *tf)
         break;
     }
 
+dispatch:
     for (;;) {
         if (current && current->state == PROC_RUNNING && resume_proc(current)) {
             charge_cpu(cpu_now());accounting_kernel=0;return current->tf;
