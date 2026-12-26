@@ -779,6 +779,7 @@ static int resolve_path(struct proc *p, const char *in, char *rooted, char *nati
     strcpy(base, p->cwd[0] ? p->cwd : "/tmp");
     if (!path_base(base, in, rooted))
         return -EINVAL_;
+    if (!path_allowed(p, rooted, 1)) return -EACCES_;
     if (bin_path(rooted)) return -EROFS_;
     int rc=drive(rooted,native);
     return rc > 0 ? 0 : rc ? rc : -ENOENT_;
@@ -792,6 +793,7 @@ int vfs_chdir(struct proc *p, const char *path)
     const char *base = p->cwd[0] ? p->cwd : "/tmp";
     if (!path_base(base, path, rooted))
         return -EINVAL_;
+    if (!path_allowed(p, rooted, 0)) return -EACCES_;
     if (!strcmp(rooted, "/") || !strcmp(rooted, "/bin")) {
         strcpy(p->cwd, rooted);
         return 0;

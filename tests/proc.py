@@ -265,6 +265,40 @@ class ProcTests(unittest.TestCase):
         self.assertEqual(self.wait(p),0)
         self.assertEqual(self.call("page_free_count"),self.initial_free_pages)
 
+    def test_credentials(self):
+        code, entry = compile_user(r"""
+            void _start(void) {
+                if (svc3(84,0,0,0) || svc3(85,0,0,0)) sys_exit(1);
+                int pid = svc3(67,0,0,0);
+                if (pid < 0) sys_exit(2);
+                if (pid) {
+                    int status;
+                    if (sys_wait(pid,&status)!=pid) sys_exit(3);
+                    if (svc3(86,0,0,0) || svc3(87,0,0,0)) sys_exit(4);
+                    sys_exit(status);
+                }
+                if (svc3(89,20,0,0) || svc3(88,1000,0,0)) sys_exit(5);
+                if (svc3(86,0,0,0)!=1000 || svc3(87,0,0,0)!=20) sys_exit(6);
+                if (svc3(88,0,0,0)!=-1 || svc3(89,0,0,0)!=-1) sys_exit(7);
+                if (svc3(31,0,0,0)!=-1 || svc3(57,0,0,0)!=-1 ||
+                    svc3(79,1,0,0)!=-1 || sys_kill(1,9)!=-1) sys_exit(8);
+                if (sys_open("/sd/EtC/vita.key",0)!=-13 ||
+                    sys_open("../root/.ssh/authorized_keys",0)!=-13 ||
+                    sys_open("/dev/uinput",1)!=-13 ||
+                    sys_exec("/sd/etc/bad")!=-13) sys_exit(9);
+                if (sys_open("/proc/meminfo",0)<0) sys_exit(10);
+                pid=svc3(67,0,0,0);
+                if (pid<0) sys_exit(11);
+                if (!pid) sys_exit(svc3(84,0,0,0)==1000 && svc3(85,0,0,0)==20 ? 0:12);
+                int status;
+                if (sys_wait(pid,&status)!=pid) sys_exit(13);
+                sys_exit(status);
+            }
+        """)
+        pid = self.spawn(code, entry)
+        for _ in range(4): self.call("proc_run")
+        self.assertEqual(self.wait(pid),0)
+
     def test_proc_status(self):
         code, entry = compile_user(r"""
             void _start(void) {

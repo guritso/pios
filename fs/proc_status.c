@@ -28,9 +28,9 @@ unsigned proc_status_snapshot(const struct proc *p, char *buf, unsigned cap)
         else if (pa) ++rss;
     }
     const unsigned kb = PAGE_SIZE / 1024;
-    int n = snprintf(buf, cap, "Name: %s\nState: %c\nPid: %d\nPPid: %d\n"
+    int n = snprintf(buf, cap, "Name: %s\nState: %c\nPid: %d\nPPid: %d\nUid: %u\nGid: %u\n"
                      "VmSize: %u kB\nVmRSS: %u kB\nVmSwap: %u kB\nRestricted: %u\n",
-                     p->name, "?RRSZT"[p->state], p->pid, p->ppid,
+                     p->name, "?RRSZT"[p->state], p->pid, p->ppid, p->cred.uid, p->cred.gid,
                      p->n_pages * kb, rss * kb, swapped * kb, (unsigned)p->restricted);
     return n < 0 ? 0 : (unsigned)n < cap ? (unsigned)n : cap - 1;
 }

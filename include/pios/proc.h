@@ -79,6 +79,7 @@ enum {
     SYS_SPAWNVE = 45, SYS_EXECVE = 46, SYS_GETPGRP = 47, SYS_DUP = 48, SYS_JOBCTL = 49, SYS_ISATTY = 50, SYS_READCMD = 51,
     SYS_IOCTL = 52, SYS_SLEEP_MS = 53, SYS_PIPE2 = 54, SYS_FDTYPE = 55, SYS_PROCSTAT = 56, SYS_SERVICE = 57, SYS_GETDENTS_FULL = 58, SYS_DISPLAY_STATS = 59, SYS_DISPLAY_CAPTURE = 60, SYS_ALLOC_PAGE = 61, SYS_DISPLAY_MODE = 62,
     SYS_CM4_SOCKET = 63, SYS_CLOCK = 64, SYS_SPAWNVE_ATTR = 65, SYS_WAITPID = 66, SYS_FORK = 67, SYS_FCNTL = 68, SYS_STAT = 69, SYS_FSTAT = 70, SYS_ACCESS = 71, SYS_READDIR = 72, SYS_WAITPOSIX = 73, SYS_GETPPID = 74, SYS_SETPGID = 75, SYS_SIGMASK = 76, SYS_SIGACTION_POSIX = 77, SYS_SIGSUSPEND = 78, SYS_KILL_POSIX = 79, SYS_TIMES = 80, SYS_FSYNC = 81, SYS_FTRUNCATE = 82, SYS_RENAME_NOREPLACE = 83,
+    SYS_GETUID = 84, SYS_GETGID, SYS_GETEUID, SYS_GETEGID, SYS_SETUID, SYS_SETGID,
 };
 enum { WAIT_NOHANG = 1u, WAIT_UNTRACED = 2u, WAIT_CONTINUED = 4u };
 enum { SPAWN_NEW_PGROUP = 1u, SPAWN_RESTRICTED = 2u };
@@ -256,6 +257,7 @@ struct user_page {
 
 int restricted_call_allowed(const struct trapframe *tf);
 
+struct credentials { unsigned uid, gid; };
 struct proc {
     struct proc *next;
     int pid;
@@ -294,6 +296,7 @@ struct proc {
     int sleeping, join_pgid;
     struct exec_backing *exec_file;
     unsigned clean_cursor;
+    struct credentials cred;
     uint32_t clean_pin; /* pages just resolved before a scheduler yield */
 };
 
@@ -402,3 +405,7 @@ enum { PIOS_SA_NOCLDSTOP=1, PIOS_SA_NODEFER=2, PIOS_SA_RESETHAND=4 };
 struct pios_sigaction { uint32_t handler, restorer, mask, flags; };
 
 struct pios_times { uint32_t user_ms, system_ms, children_user_ms, children_system_ms; };
+
+int cred_call(struct proc *, unsigned, unsigned);
+int user_call_allowed(unsigned);
+int path_allowed(const struct proc *, const char *, int);

@@ -498,6 +498,7 @@ int fd_stat(struct proc *p,const char *path,struct pios_stat *out)
     const char *base = p->cwd[0]?p->cwd:"/tmp";
     char rooted[PATH_CAP],native[PATH_CAP];
     if (!vfs_canon(base,path,rooted)) return -EINVAL_;
+    if (!path_allowed(p, rooted, 0)) return -EACCES_;
     if (!strcmp(rooted,"/") || !strcmp(rooted,"/proc") ||
         !strcmp(rooted,"/bin") || !strcmp(rooted,"/dev")) {
         out->mode=PIOS_S_IFDIR|0555;
@@ -617,6 +618,7 @@ int fd_open(struct proc *p, const char *path, int flags)
     if (!vfs_canon(base, path, rooted))
         return -EINVAL_;
 
+    if (!path_allowed(p, rooted, want_write || (flags & (O_CREAT | O_TRUNC)))) return -EACCES_;
     if (!strcmp(rooted, UINPUT_DEVICE)) {
         if (flags & O_DIRECTORY) return -ENOTDIR_;
         if ((flags & ~FD_CLOEXEC) != O_WRONLY) return -EINVAL_;

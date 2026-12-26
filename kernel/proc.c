@@ -1486,6 +1486,7 @@ static int proc_fork_current(struct proc *parent)
     if (rc < 0) goto fail;
     child->pid = next_pid++;
     child->ppid = parent->pid;
+    child->cred = parent->cred;
     child->tty = parent->tty;
     child->pgid = parent->pgid;
     /* The TTY seat owner is a kernel role, not inherited by subshells. */
@@ -1541,6 +1542,7 @@ static int spawn_image(struct elf_image *img, int tty, int ppid, const char *nam
     p->pid = next_pid++;
     p->execed = 1;
     p->ppid = ppid;
+    if (parent) p->cred = parent->cred;
     p->is_shell = (uint8_t)(is_shell != 0);
     name_copy(p->name, name ? name : "elf");
     fd_stdio(p, tty);
@@ -1599,10 +1601,11 @@ static const char *base_name(const char *path)
     return *base ? base : "elf";
 }
 
-static int load_elf_path(const char *cwd, const char *path, unsigned stack_pages)
+static int load_elf_path(const struct proc *owner, const char *cwd, const char *path, unsigned stack_pages)
 {
     char rooted[PATH_CAP], native[PATH_CAP];
     if (!path || !*path || !vfs_canon(cwd, path, rooted)) return -EINVAL_;
+    if (!path_allowed(owner, rooted, 0)) return -EACCES_;
     if (bin_path(rooted)) {
         struct bin_image *file = bin_lookup(rooted);
         if (!file) return !strcmp(rooted, "/bin") ? -EISDIR_ : -ENOENT_;
@@ -1637,7 +1640,7 @@ static int spawn_elf_path(const char *cwd, const char *path, unsigned stack_page
 {
     int pages = startup_stack_pages(stack_pages, args);
     if (pages < 0) return pages;
-    int rc = load_elf_path(cwd, path, (unsigned)pages);
+    int rc = load_elf_path(parent, cwd, path, (unsigned)pages);
     if (rc) return rc;
     return spawn_image(&load_tmp, tty, ppid, base_name(path), 0, parent, args);
 }
@@ -1656,7 +1659,7 @@ static int exec_elf_path(struct proc *p, const char *path)
 {
     int pages = startup_stack_pages(2, &startup);
     if (pages < 0) return pages;
-    int rc = load_elf_path(p->cwd, path, (unsigned)pages);
+    int rc = load_elf_path(p, p->cwd, path, (unsigned)pages);
     if (rc) return rc;
     struct trapframe next;
     rc = elf_enter(&next, &load_tmp, &startup);
@@ -3128,14 +3131,22 @@ __attribute__((noinline)) static void handle_process_syscall(struct trapframe *t
             if (p->state == PROC_ZOMBIE || (pid > 0 && p->pid != pid) ||
                 (pid == 0 && p->pgid != current->pgid) || (pid < -1 && p->pgid != -pid) ||
                 (pid == -1 && p == current)) continue;
+            if (current->cred.uid && current->cred.uid != p->cred.uid) {
+                if (rc == -ESRCH_) rc = -EPERM_;
+                continue;
+            }
             rc = sig ? proc_kill(p->pid, sig) : 0;
         }
         tf->r[0] = rc;
         break;
     }
-    case SYS_KILL:
-        tf->r[0] = (uint32_t)proc_kill((int)tf->r[0], (int)tf->r[1]);
+    case SYS_KILL: {
+        struct proc *target = proc_by_pid((int)tf->r[0]);
+        if (target && current->cred.uid && current->cred.uid != target->cred.uid)
+            tf->r[0] = -EPERM_;
+        else tf->r[0] = (uint32_t)proc_kill((int)tf->r[0], (int)tf->r[1]);
         break;
+    }
     case SYS_SIGACTION: {
         int sig = (int)tf->r[0];
         uint32_t handler = tf->r[1], restorer = tf->r[2];
@@ -3529,6 +3540,14 @@ static void handle_syscall(struct trapframe *tf)
 {
     if (current->restricted && !restricted_call_allowed(tf)) {
         tf->r[0] = (uint32_t)-EPERM_;
+        return;
+    }
+    if (tf->r[7] >= SYS_GETUID && tf->r[7] <= SYS_SETGID) {
+        tf->r[0] = cred_call(current, tf->r[7], tf->r[0]);
+        return;
+    }
+    if (current->cred.uid && !user_call_allowed(tf->r[7])) {
+        tf->r[0] = -EPERM_;
         return;
     }
     switch(tf->r[7]) {
@@ -4199,7 +4218,7 @@ static int spawn_shell(int tty, const char *command)
     int pages = rc ? rc : startup_stack_pages(2, &startup);
     int pid = pages;
     if (pages > 0) {
-        rc = load_elf_path("/", "/bin/sh", (unsigned)pages);
+        rc = load_elf_path(NULL, "/", "/bin/sh", (unsigned)pages);
         pid = rc ? rc : spawn_image(&load_tmp, tty, owner, "sh", 1, NULL, &startup);
     }
     reset_startup();
@@ -4423,7 +4442,7 @@ static int ptm_ioctl(struct proc *owner, int fd, unsigned op, uint32_t arg)
         if (!rc) rc = prepare_args(base_name(path), req.argc, (uintptr_t)req.argv);
         if (!rc) rc = prepare_env((uintptr_t)req.envp);
         int pages = rc ? rc : startup_stack_pages(2, &startup);
-        if (pages > 0) rc = load_elf_path(owner->cwd, path, (unsigned)pages);
+        if (pages > 0) rc = load_elf_path(owner, owner->cwd, path, (unsigned)pages);
         else rc = pages;
         if (rc) { reset_startup(); return rc; }
         pid = spawn_image(&load_tmp, tab->tty, owner->pid, base_name(path),
