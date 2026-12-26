@@ -615,13 +615,14 @@ static int evict_clean_one(const struct proc *exclude, int self)
             if (i>=p->n_pages) i=0;
             for (unsigned j=0;j<p->n_pages;++j) {
                 struct user_page *u=&p->user_pages[i];
-                if (!u->file_ref || u->prot || !u->pa || (u->pa & SWAPPED) ||
+                if (u->refault || !u->file_ref || u->prot || !u->pa || (u->pa & SWAPPED) ||
                     u->va==p->clean_pin || (p==current && u->va==pc)) {
                     if (++i==p->n_pages) i=0;
                     continue;
                 }
                 mmu_unmap_user(p->l2_table,u->va);
                 page_free(u->pa);
+                u->refault=1;
                 u->pa=0;
                 p->clean_cursor=i+1==p->n_pages?0:i+1;
                 return 1;
@@ -631,9 +632,8 @@ static int evict_clean_one(const struct proc *exclude, int self)
     return 0;
 }
 
-static int evict_one(const struct proc *exclude)
+static int evict_swap_one(const struct proc *exclude)
 {
-    if (evict_clean_one(exclude,0)) return 1;
     if (!swap_is_enabled())
         return 0;
     for (unsigned pass = 0; pass < 2; ++pass) {
@@ -643,7 +643,8 @@ static int evict_one(const struct proc *exclude)
                 continue;
             for (unsigned i = p->n_pages; i > 0; --i) {
                 uintptr_t pa = p->user_pages[i - 1].pa;
-                if (!pa || (pa & SWAPPED) || p->user_pages[i - 1].file_ref)
+                if (!pa || (pa & SWAPPED) || p->user_pages[i - 1].file_ref ||
+                    p->user_pages[i - 1].refault)
                     continue;
                 /* The physical alias must see any dirty userspace lines. */
                 arch_mmu_flush();
@@ -660,6 +661,28 @@ static int evict_one(const struct proc *exclude)
     return 0;
 }
 
+/* ARM926 has no hardware accessed bit. A refault is evidence that
+ * reclaim discarded part of a working set. Prefer cold pages of either
+ * kind until a full scan fails, then give every resident page another
+ * turn. Never age nonresident executable pages before their refault. */
+static int evict_one(const struct proc *exclude, int self)
+{
+    if (evict_clean_one(exclude,self) || evict_swap_one(exclude)) return 1;
+    int aged=0;
+    for (struct proc *p=procs;p;p=p->next) {
+        if (p==current ? !self : (p==exclude ||
+            (p->state!=PROC_READY && p->state!=PROC_BLOCKED))) continue;
+        for (unsigned i=0;i<p->n_pages;++i) {
+            struct user_page *u=&p->user_pages[i];
+            if (u->refault && u->pa && !(u->pa & SWAPPED)) {
+                u->refault=0;
+                aged=1;
+            }
+        }
+    }
+    return aged && (evict_clean_one(exclude,self) || evict_swap_one(exclude));
+}
+
 enum reserve_policy { MAY_SPEND_RESERVE, KEEP_RESERVE };
 
 static uintptr_t proc_take_frame(const struct proc *exclude, enum reserve_policy policy, enum mem_owner owner)
@@ -668,7 +691,7 @@ static uintptr_t proc_take_frame(const struct proc *exclude, enum reserve_policy
      * but must not consume an emergency frame when nothing can be evicted.
      * ELF/stack allocations retain their preexisting reserve policy. */
     if (page_free_count() <= SWAP_RESERVE_PAGES &&
-        !(policy==KEEP_RESERVE && evict_clean_one(exclude,2)) && !evict_one(exclude) &&
+        !evict_one(exclude,policy==KEEP_RESERVE ? 2 : 0) &&
         policy == KEEP_RESERVE)
         return 0;
     return page_alloc_for(owner);
@@ -690,10 +713,10 @@ static int page_in_internal(struct proc *p, unsigned i, int reclaim, int self)
      * its earlier loaded pages. Direct user fault can discard its own
      * cold RO pages (except instruction page). */
     if (ref && page_free_count()<=SWAP_RESERVE_PAGES &&
-        (!reclaim || (!evict_clean_one(p,self) && !evict_one(p))) &&
+        (!reclaim || !evict_one(p,self)) &&
         (!page_free_count() || self)) return -ENOMEM_;
     uintptr_t pa = page_alloc_for(MEM_USER);
-    if (!pa && reclaim && (evict_clean_one(p,self) || evict_one(p)))
+    if (!pa && reclaim && evict_one(p,self))
         pa=page_alloc_for(MEM_USER);
     if (!pa) return -ENOMEM_;
     unsigned h=(unsigned)(tag >> 1);
@@ -703,7 +726,10 @@ static int page_in_internal(struct proc *p, unsigned i, int reclaim, int self)
         return rc < 0 ? rc : -EFAULT_;
     }
     p->user_pages[i].pa = pa;
-    if (!ref) swap_drop(h);
+    if (!ref) {
+        p->user_pages[i].refault=1;
+        swap_drop(h);
+    }
     arch_mmu_flush();
     return 0;
 }
@@ -1226,6 +1252,7 @@ static int image_page(struct elf_image *img, uint32_t va, int writeable, int is_
     img->pages[img->n_pages].pa = pa;
     img->pages[img->n_pages].va = page_va;
     img->pages[img->n_pages].prot = writeable ? 1 : 0;
+    img->pages[img->n_pages].refault=0;
     img->pages[img->n_pages].file_ref = ref;
     img->n_pages++;
     return 0;
@@ -1760,6 +1787,7 @@ __attribute__((noinline, used)) int proc_create_user(const void *code, unsigned 
         p->user_pages[p->n_pages].pa = pa;
         p->user_pages[p->n_pages].va = va;
         p->user_pages[p->n_pages].prot = 0;
+        p->user_pages[p->n_pages].refault=0;
         p->user_pages[p->n_pages].file_ref=0;
         ++p->n_pages;
     }
@@ -1775,6 +1803,7 @@ __attribute__((noinline, used)) int proc_create_user(const void *code, unsigned 
         p->user_pages[p->n_pages].pa = pa;
         p->user_pages[p->n_pages].va = va;
         p->user_pages[p->n_pages].prot = 1;
+        p->user_pages[p->n_pages].refault=0;
         p->user_pages[p->n_pages].file_ref=0;
         ++p->n_pages;
     }
@@ -2977,6 +3006,7 @@ __attribute__((noinline)) static void handle_process_syscall(struct trapframe *t
             current->user_pages[i].pa = pa;
             current->user_pages[i].va = va;
             current->user_pages[i].prot = 1;
+            current->user_pages[i].refault=0;
             current->user_pages[i].file_ref=0;
             current->n_pages++;
             current->anon_next = va + PAGE_SIZE;

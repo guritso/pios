@@ -140,6 +140,62 @@ class AnonymousReclaim(unittest.TestCase):
                   f"granted={expected} swap_KiB={stats[0]+stats[3]} "
                   f"free={baseline}->{reserve}->{baseline}",flush=True)
 
+    def test_refault_second_chance(self):
+        # The last anonymous page is the first swap candidate. Touch it
+        # between two allocations while an older anonymous page stays idle.
+        donor = compile_user(r"""
+        void _start(void) {
+            volatile unsigned *cold=(void *)svc3(61,0,0,0);
+            volatile unsigned *hot=(void *)svc3(61,0,0,0);
+            *cold=7; *hot=42;
+            for(int i=0;i<2;i++){
+                svc3(53,200,0,0);
+                if(*hot!=42)sys_exit(91);
+            }
+            sys_exit(0);
+        }""")
+        requester = compile_user(r"""
+        void _start(void) {
+            if(svc3(61,0,0,0)<0)sys_exit(92);
+            svc3(53,300,0,0);
+            if(svc3(61,0,0,0)<0)sys_exit(93);
+            svc3(53,300,0,0);
+            sys_exit(0);
+        }""")
+        v = Vita(build=os.environ.get("PIOS_ARM_BUILD","build"),
+                 block_clock=True, native_clock=False, legacy_session=False)
+        self.addCleanup(v.close)
+        v.irq_every = 0
+        mem = v.call("malloc",8192)
+        self.assertEqual(v.call("swap_enable_ram",128),0)
+        def run(ms):
+            v.cpu.mem_write(v.addr["uptime_ms"],struct.pack("<I",ms))
+            v.call("proc_run")
+        def spawn(probe):
+            blob, entry = probe
+            v.cpu.mem_write(mem,blob)
+            pid = v.call("proc_create_user",mem,len(blob),1,entry)
+            self.assertTrue(0 < pid < 0x80000000)
+            return pid
+        d = spawn(donor)
+        run(0)
+        c = spawn(requester)
+        held = []
+        while v.call("page_free_count") > 8:
+            held.append(v.call("page_alloc"))
+        run(0)
+        run(200)
+        self.assertGreater(v.df,0)
+        faults = v.df
+        run(300)
+        run(400)
+        self.assertEqual(v.df,faults)
+        for pa in held: v.call("page_free",pa)
+        run(600)
+        for pid in (d,c):
+            self.assertEqual(v.call("proc_wait",pid,mem),pid)
+            self.assertEqual(struct.unpack("<I",v.cpu.mem_read(mem,4))[0],0)
+
     def test_oom_fault_retry(self):
         # A full SD swap and a fully occupied frame pool leave no victim
         # for ordinary eviction. Wake the swapped process to fault it back in.

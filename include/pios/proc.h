@@ -252,6 +252,7 @@ struct user_page {
     uintptr_t pa;
     uint32_t va;
     uint8_t prot;
+    uint8_t refault; /* evicted once or reloaded in this reclaim cycle */
     uint16_t file_ref; /* one-based slot in immutable executable backing; 0 for ordinary pages */
 };
 
