@@ -265,6 +265,28 @@ class ProcTests(unittest.TestCase):
         self.assertEqual(self.wait(p),0)
         self.assertEqual(self.call("page_free_count"),self.initial_free_pages)
 
+    def test_heap_exhaustion(self):
+        p = self.call("malloc", 64)
+        self.assertTrue(p)
+        self.cpu.mem_write(p, b"intact")
+        held = []
+        while (addr := self.call("malloc", 8192)):
+            held.append(addr)
+        self.assertTrue(held)
+        self.assertEqual(self.call("calloc", 2, 8192), 0)
+        self.assertEqual(self.call("realloc", p, 16384), 0)
+        self.assertEqual(bytes(self.cpu.mem_read(p, 6)), b"intact")
+        self.call("proc_info_text", 3, self.buf, 208)
+        info = bytes(self.cpu.mem_read(self.buf, 208)).split(b"\0")[0]
+        self.assertIn(b"heap failures 3", info)
+        self.assertIn(b"last failed 16384 B", info)
+        for addr in held:
+            self.call("free", addr)
+        q = self.call("realloc", p, 16384)
+        self.assertTrue(q)
+        self.assertEqual(bytes(self.cpu.mem_read(q, 6)), b"intact")
+        self.call("free", q)
+
     def test_large_file_image_and_failed_load_rollback(self):
         elf=compile_user_elf(r"""
             static const unsigned char payload[320*1024] = {[320*1024-1]=90};

@@ -2,6 +2,8 @@ struct _mchunk { struct _mchunk *prev; intptr_t size; };
 struct _mfree { struct _mfree *next, *prev; };
 struct _mchunk *_heap;
 struct _mfree *_mfree0;
+/* Never allocate or print from the exhaustion path. */
+unsigned heap_failures, heap_last_request;
 
 #define MCHUNK_NEXT(c) (c->size < 0 ? c->size == -(int)sizeof(void*) ? NULL : \
 	(struct _mchunk*)((char*)c - c->size) : \
@@ -26,6 +28,7 @@ __attribute__((used,noinline)) void _malloc_init(void *addr, size_t size) {
 	struct _mfree *free;
 	chunk = (struct _mchunk*)addr;
 	_heap = chunk;
+	heap_failures = heap_last_request = 0;
 
 	// dummy chunk
 	chunk->prev = NULL;
@@ -48,7 +51,7 @@ __attribute__((used,noinline)) void* PREFIX(malloc)(size_t size) {
 	struct _mfree *free, *prev, *two, *next;
 	intptr_t free_size, rem_size;
 
-	// fprintf(stderr, "!!! malloc(%d)\n", size);
+	const size_t requested = size;
 
 	if ((size - 1) >= 0x40000000) return NULL;
 	if (size < sizeof(struct _mfree))
@@ -60,8 +63,8 @@ __attribute__((used,noinline)) void* PREFIX(malloc)(size_t size) {
 	do {
 		free = free->next;
 		if (!free) {
-			fprintf(stderr, "!!! malloc(%d) failed\n", size);
-			exit(-1);
+			++heap_failures;
+			heap_last_request = requested;
 			return NULL;
 		}
 		free_size = MFREE_SIZE(free);

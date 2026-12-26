@@ -51,8 +51,7 @@ static int heap_scan(unsigned *free_bytes, unsigned *largest)
 }
 #endif
 
-/* The SDK malloc may terminate on out-of-memory. A checked largest-chunk
- * query lets callers of transactional allocation fail before invoking it. */
+/* Advisory preflight only. Allocation itself can still fail. */
 int heap_can_alloc(unsigned bytes)
 {
 #ifdef __arm__
@@ -94,8 +93,9 @@ void meminfo(char *out)
     struct mallinfo2 m = mallinfo2();
     sprintf(out, "Linux process heap\nused %zu B\nfree %zu B", m.uordblks, m.fordblks);
 #else
-    unsigned available;
-    if (!heap_scan(&available, NULL)) {
+    extern unsigned heap_failures, heap_last_request;
+    unsigned available, largest;
+    if (!heap_scan(&available, &largest)) {
         strcpy(out, "heap unavailable");
         return;
     }
@@ -104,5 +104,8 @@ void meminfo(char *out)
             heap_bytes, available);
     if (pages)
         sprintf(out + strlen(out), "\npages %u/%u", page_free_count(), pages);
+    snprintf(out + strlen(out), MSG - strlen(out),
+             "\nlargest %u B\nheap failures %u\nlast failed %u B",
+             largest, heap_failures, heap_last_request);
 #endif
 }
