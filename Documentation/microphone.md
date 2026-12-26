@@ -124,7 +124,7 @@ For a physical check, execute the opt-in local `micprobe.elf` helper
 (`make build/micprobe.elf`). Press OK locally to confirm. If access was off, the probe enables it
 for the check and disables it on normal exit. After an interrupted probe,
 check permission in System or reboot to reset it. It reads 2 seconds of quiet,
-prompts the owner to speak, then reads 2 seconds of speech. It displays
+prompts the owner to speak, then reads 5 seconds of speech. It displays
 only sample count, peak and mean absolute level plus discontinuities;
 it stores no recording and does not play anything. A meaningful
 increase during actual speech, expected counts, and zero error or

@@ -8,13 +8,14 @@ static void num(unsigned n){
     do{b[i++]='0'+n%10;n/=10;}while(n);
     while(i)sys_write(1,&b[--i],1);
 }
-static int measure(int fd,const char *name)
+static int measure(int fd,const char *name,unsigned seconds)
 {
     int16_t pcm[160];unsigned count=0,peak=0,mean_sum=0,waits=0;
     say(name);
-    /* Up to 16,000 samples / 2 s. No unbounded waiting on a fault. */
-    while(count<16000u && waits<500u){
-        int n=sys_read(fd,pcm,sizeof pcm);
+    unsigned target=8000u*seconds;
+    while(count<target && waits<(seconds+3u)*100u){
+        unsigned left=target-count;
+        int n=sys_read(fd,pcm,left<160u?left*2u:sizeof pcm);
         if(n==-EAGAIN_){++waits;svc3(SYS_SLEEP_MS,10,0,0);continue;}
         if(n<=0 || (n&1)){say(" read error\n");return n?n:-EIO_;}
         unsigned frames=(unsigned)n/2;
@@ -26,7 +27,7 @@ static int measure(int fd,const char *name)
     }
     say(" n=");num(count);say(" peak=");num(peak);
     say(" avg=");num(count?mean_sum/count:0);say("\n");
-    return count>=16000u?0:-ETIMEDOUT_;
+    return count==target?0:-ETIMEDOUT_;
 }
 void _start(void)
 {
@@ -47,8 +48,8 @@ void _start(void)
         say("Cannot open microphone\n");sys_exit(3);
     }
     int rc=svc3(SYS_IOCTL,fd,0x4103,8000);
-    if(!rc)rc=measure(fd,"Quiet: ");
-    if(!rc){say("Speak now for 2 seconds.\n");rc=measure(fd,"Speech: ");}
+    if(!rc)rc=measure(fd,"Quiet: ",2);
+    if(!rc){say("Speak now for 5 seconds.\n");rc=measure(fd,"Speech: ",5);}
     sys_close(fd);
     if(temporary && svc3(SYS_AUDIO_CONTROL,MICIO_ENABLE,0,0)<0)
         say("Mic disable failed\n");
