@@ -314,3 +314,46 @@ for mode in ("hc", "sc"):
 print(
     "ARM926 SDMA: bounded open, SDHC/SDSC, CMD24+13+17 readback, fault isolation and close OK"
 )
+
+class BatchHost(WriteHost):
+    def send(self, value, arg):
+        n = value >> 24
+        if n not in (18, 25):
+            return super().send(value, arg)
+        assert arg == (LBA if self.mode == "hc" else LBA * 512)
+        assert value == (n << 24 | 58 << 16 | (0x27 if n == 25 else 0x37))
+        assert self.reg[SD + 4] == 0x87200 and self.address % 4096 == 0
+        self.commands.append((n, arg))
+        self.reg[SD + 0x10] = 0
+        self.reg[SD + 0x30] = 3
+        if n == 25:
+            assert bytes(self.u.mem_read(self.address,4096)) == DATA * 8
+            self.written.append(arg)
+            self.reg[SD + 0x24] = 2
+            self.reg[SD + 0x30] = {"auto":0x1008001, "timeout":1,
+                                   "dma":9}.get(self.issue,3)
+        else:
+            self.u.mem_write(self.address, DATA * 7 + (bytes(512) if self.issue=="corrupt" else DATA))
+            self.reg[SD + 0x24] = 0
+            if self.issue=="crc": self.reg[SD + 0x30] = 0x208001
+
+for mode in ("hc","sc"):
+    for issue in ("","auto","timeout","dma","status_error","corrupt","crc"):
+        h=BatchHost(issue,mode)
+        cap=h.call(0)
+        assert cap>0 and h.call(9,cap-7)<0
+        h.u.mem_write(DST,DATA*8)
+        assert h.call(9,LBA)==1
+        assert h.call(10,LBA)<0
+        rc=h.call(12)
+        assert len(h.written)==1
+        if issue:
+            assert rc<0 and h.call(3)==0, issue
+        else:
+            assert rc==0 and [n for n,_ in h.commands[-4:]]==[25,13,13,18]
+            h.u.mem_write(DST,bytes(4096))
+            assert h.call(10,LBA)==1 and h.call(11)==0
+            assert bytes(h.u.mem_read(DST,4096))==DATA*8
+        h.call(2)
+        h.released()
+print("ARM926 multiblock SDMA, async completion, bounds, readback and faults PASS")

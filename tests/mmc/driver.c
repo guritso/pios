@@ -18,6 +18,10 @@ int step(unsigned op, uint32_t lba, uint8_t *dst)
     case 2: return media_close();
     case 3: return sd_ro_sectors();
     case 8: return media_write(lba, dst);
+    case 9: return media_submit(lba,8,dst,0);
+    case 10: return media_submit(lba,8,0,dst);
+    case 11: return media_poll();
+    case 12: return media_wait();
     default: return -99;
     }
 }

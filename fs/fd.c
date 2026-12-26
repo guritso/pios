@@ -16,6 +16,7 @@
 #include "pios/fd.h"
 #include "pios/proc.h"
 #include "pios/storage.h"
+#include "drivers/mmc/sd_ro.h"
 #ifdef PIOS_PAN
 #define PIOS_AUDIO_DRIVER
 #include "pios/audio.h"
@@ -427,6 +428,7 @@ static int virtual_kind(const char *rooted)
         return INFO_VERSION;
     if (!strcmp(rooted, "/proc/uptime"))
         return INFO_UPTIME;
+    if (!strcmp(rooted, "/proc/sdio")) return INFO_SDIO;
     if (!strcmp(rooted, "/proc/memstat")) return INFO_MEMSTAT;
     if (!strcmp(rooted, "/proc/meminfo"))
         return INFO_MEMINFO;
@@ -794,7 +796,7 @@ int fd_open(struct proc *p, const char *path, int flags)
         if (fd < 0)
             return fd;
         memset(v, 0, sizeof *v);
-        if (kind == INFO_MEMSTAT || kind == INFO_STATUS || kind == INFO_CONSOLE_ACTIONS || kind == INFO_BATTERY
+        if (kind == INFO_SDIO || kind == INFO_MEMSTAT || kind == INFO_STATUS || kind == INFO_CONSOLE_ACTIONS || kind == INFO_BATTERY
 #ifdef PIOS_PAN
             || kind == INFO_AUDIO
 #endif
@@ -811,7 +813,14 @@ int fd_open(struct proc *p, const char *path, int flags)
             v->snapshot = kmalloc(MEM_FS, cap);
             if (!v->snapshot)
                 return -ENOMEM_;
-            if (kind == INFO_MEMSTAT) {
+            if (kind == INFO_SDIO) {
+                const struct sd_latency *r=&sd_latency[0], *w=&sd_latency[1];
+                v->snapshot_len=snprintf(v->snapshot,cap,
+                    "op requests sectors multi total_ms max_ms errors\n"
+                    "read %u %u %u %u %u %u\nwrite %u %u %u %u %u %u\n",
+                    r->requests,r->sectors,r->batches,r->total_ms,r->max_ms,r->errors,
+                    w->requests,w->sectors,w->batches,w->total_ms,w->max_ms,w->errors);
+            } else if (kind == INFO_MEMSTAT) {
                 int len = memory_report(v->snapshot, cap);
                 if (len < 0) {
                     free(v->snapshot);
@@ -1167,7 +1176,7 @@ static int fd_getdents_meta(struct proc *p, int fd, char *name, uint32_t cap, in
     struct kdir *d = &kdirs[e->index];
     if (d->kind != KDIR_FAT) {
         static const char *const root_names[] = {"tmp", "sd", "internal", "stock", "proc", "bin", "etc", "dev", "root"};
-        static const char *const proc_names[] = {"version", "uptime", "meminfo", "memstat",
+        static const char *const proc_names[] = {"version", "uptime", "meminfo", "memstat", "sdio",
                                                  "tasks",   "net",    "kmsg", "console-actions", "battery"
 #ifdef PIOS_PAN
                                                  , "audio"

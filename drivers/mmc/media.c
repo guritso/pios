@@ -1,17 +1,72 @@
 /* PiOS block interface for the VITA IV. One cooperative caller at a time.
- * Never replay I/O after an error, especially after a partial CMD24. */
+ * Never replay I/O after an error, including partial multi-block writes. */
 #include "sd_ro.h"
 
 #if !PI_SD_WRITE_TRIAL || !PI_SD_READ_DMA
-#error "The PiOS media interface requires single-sector SDMA reads and writes"
+#error "The PiOS media interface requires SDMA reads and writes"
 #endif
 
 #define MEDIA_API __attribute__((noinline, used))
 static unsigned sectors;
 static uint8_t verification[512];
 
+struct sd_latency sd_latency[2];
+static unsigned started, blocks, writing;
+static int pending, completion;
+
+static unsigned clock_ms(void)
+{
+    return *(volatile uint32_t *)0x8100300cu;
+}
+
+static int complete(int rc)
+{
+    struct sd_latency *s=&sd_latency[writing];
+    unsigned elapsed=clock_ms()-started;
+    s->requests++;
+    s->sectors+=blocks;
+    s->batches+=blocks>1;
+    s->total_ms+=elapsed;
+    if (elapsed>s->max_ms) s->max_ms=elapsed;
+    if (rc<0) {
+        ++s->errors;
+        sectors=0;
+        sd_ro_close();
+    }
+    pending=0;
+    return completion=rc;
+}
+
+int media_poll(void)
+{
+    if (!pending) return completion;
+    int rc=sd_batch_poll();
+    return rc==SD_RO_PENDING ? rc : complete(rc);
+}
+
+int media_wait(void)
+{
+    while (pending) media_poll();
+    return completion;
+}
+
+int media_submit(unsigned lba,unsigned count,const uint8_t *src,uint8_t *dst)
+{
+    if (pending) return SD_RO_BUSY;
+    if (lba>=sectors || count>sectors-lba || count<2 || count>SD_BATCH ||
+        (!src)==(!dst)) return SD_RO_RANGE;
+    started=clock_ms();
+    blocks=count;
+    writing=src!=0;
+    int rc=sd_batch_start(lba,count,src,dst);
+    if (rc!=SD_RO_PENDING) return complete(rc);
+    pending=1;
+    return rc;
+}
+
 MEDIA_API int media_close(void)
 {
+    media_wait();
     sectors = 0;
     return sd_ro_close();
 }
@@ -28,7 +83,7 @@ MEDIA_API unsigned media_open(void)
         if (result == SD_RO_OK) {
             sectors = sd_ro_sectors();
             if (sectors)
-                return sectors;
+                { completion=0; return sectors; }
             break;
         }
         if (result != SD_RO_PENDING)
@@ -45,18 +100,18 @@ MEDIA_API unsigned media_open(void)
 
 MEDIA_API int media_read(unsigned lba, unsigned char *data)
 {
-    if (!data || lba >= sectors)
+    if (!data || media_wait()<0 || lba >= sectors)
         return SD_RO_RANGE;
+    started=clock_ms(); blocks=1; writing=0;
     int result = sd_ro_read(0, lba, data);
-    if (result)
-        media_close();
-    return result;
+    return complete(result);
 }
 
 MEDIA_API int media_write(unsigned lba, const unsigned char *data)
 {
-    if (!data || lba >= sectors)
+    if (!data || media_wait()<0 || lba >= sectors)
         return SD_RO_RANGE;
+    started=clock_ms(); blocks=1; writing=1;
     int result = sd_trial_write(0, lba, data);
     if (!result)
         result = sd_ro_read(0, lba, verification);
@@ -67,7 +122,5 @@ MEDIA_API int media_write(unsigned lba, const unsigned char *data)
                 break;
             }
     }
-    if (result)
-        media_close();
-    return result;
+    return complete(result);
 }

@@ -1,5 +1,5 @@
 /* SC6531E/Vita IV SDIO0, adapted from the pi-os SD driver. Exclusive
- * owner with single-sector SDMA transfers and no data-command retries. */
+ * owner with bounded SDMA transfers and no data-command retries. */
 #include "sd_ro.h"
 #include "syscode.h"
 
@@ -103,9 +103,9 @@ static struct {
 } card = {.status=SD_RO_NOT_READY};
 
 #ifdef PI_SD_READ_DMA
-/* Single-sector aligned bounce. Even a misbehaving reader cannot DMA to
+/* Aligned bounce. Even a misbehaving reader cannot DMA to
  * the caller's address. No scatter/gather or boundary continuation. */
-static uint8_t sd_dma_sector[512] __attribute__((aligned(512)));
+static uint8_t sd_dma_sector[512*SD_BATCH] __attribute__((aligned(4096)));
 #endif
 
 static inline uint32_t rd(uint32_t a) { return *(volatile uint32_t *)(uintptr_t)a; }
@@ -310,7 +310,7 @@ static int command(unsigned n, uint32_t arg, uint8_t *dst, uint32_t *response)
     const uintptr_t bounce=(uintptr_t)sd_dma_sector;
     const unsigned dma=data!=0;
     if (dma && (!(rd(SD_BASE+CAP1)&DMA_CAP) || bounce<0x14000000u ||
-                bounce+sizeof sd_dma_sector>0x14374000u || (bounce&511)))
+                bounce+512>0x14374000u || (bounce&511)))
         return observed_error(SD_RO_UNSUPPORTED,WHY_CONTROLLER,0,0);
 #else
     const unsigned dma=0;
@@ -329,7 +329,7 @@ static int command(unsigned n, uint32_t arg, uint8_t *dst, uint32_t *response)
             wr(SD_BASE+STATUS_EN,errors|CMD_DONE|DATA_DONE|(dma ? DMA_BOUNDARY : 0));
 #ifdef PI_SD_READ_DMA
             if (dma) {
-                clean_invalidate_dcache_range(sd_dma_sector,sd_dma_sector+sizeof sd_dma_sector);
+                clean_invalidate_dcache_range(sd_dma_sector,sd_dma_sector+512);
                 wr(SD_BASE+DMA_ADDRESS,(uint32_t)bounce);
             }
 #endif
@@ -366,8 +366,8 @@ static int command(unsigned n, uint32_t arg, uint8_t *dst, uint32_t *response)
         if (state&3) continue;
 #ifdef PI_SD_READ_DMA
         if (dma) {
-            clean_invalidate_dcache_range(sd_dma_sector,sd_dma_sector+sizeof sd_dma_sector);
-            for (unsigned i=0;i<sizeof sd_dma_sector;++i)
+            clean_invalidate_dcache_range(sd_dma_sector,sd_dma_sector+512);
+            for (unsigned i=0;i<512;++i)
                 dst[i]=sd_dma_sector[i];
         }
 #endif
@@ -508,7 +508,7 @@ static int sd_write_one(uint32_t address,const uint8_t src[512])
     if (!(rd(AHB_GATE)&GATE_SD) || (rd(AHB_RESET)&RESET_SD))
         return observed_error(SD_RO_RESTORE,WHY_CONTROLLER,0,0);
     if (!(rd(SD_BASE+CAP1)&DMA_CAP) || (rd(SD_BASE+HOST)&0x18u) ||
-        bounce<0x14000000u || bounce+sizeof sd_dma_sector>0x14374000u || (bounce&511u))
+        bounce<0x14000000u || bounce+512>0x14374000u || (bounce&511u))
         return observed_error(SD_RO_UNSUPPORTED,WHY_CONTROLLER,0,0);
 
     const uint32_t start=rd(TIMER);
@@ -523,9 +523,9 @@ static int sd_write_one(uint32_t address,const uint8_t src[512])
             status=rd(SD_BASE+IRQ);
             if (status&(IRQ_EVENTS|0x8000u))
                 return observed_error(SD_RO_IO,WHY_STALE_IRQ,status,state);
-            for (unsigned j=0;j<sizeof sd_dma_sector;++j)
+            for (unsigned j=0;j<512;++j)
                 sd_dma_sector[j]=src[j];
-            clean_invalidate_dcache_range(sd_dma_sector,sd_dma_sector+sizeof sd_dma_sector);
+            clean_invalidate_dcache_range(sd_dma_sector,sd_dma_sector+512);
             wr(SD_BASE+STATUS_EN,ERRORS|CMD_DONE|DATA_DONE|DMA_BOUNDARY);
             wr(SD_BASE+DMA_ADDRESS,(uint32_t)bounce);
             wr(SD_BASE+BLOCK,(1u<<16)|(7u<<12)|512u);
@@ -580,5 +580,109 @@ int sd_trial_write(void *ctx,uint32_t lba,const uint8_t src[512])
         return release(result);
     }
     return card.status=SD_RO_OK;
+}
+#endif
+
+#if PI_SD_WRITE_TRIAL
+/* One SDMA region, block count enabled and Auto CMD12. Never resume a
+ * partial transfer. Do not touch the caller's source until readback ends. */
+enum { MULTI_MODE=0x27, AUTO_CMD_ERR=1u<<24, MULTI_ERRORS=ERRORS|AUTO_CMD_ERR };
+static struct {
+    uint32_t address, since;
+    unsigned count, polls, checks;
+    enum { IDLE, WRITING, PROGRAMMING, READING } phase;
+    const uint8_t *src;
+    uint8_t *dst;
+} batch;
+
+static int batch_fail(enum sd_why why, unsigned irq, unsigned state)
+{
+    batch.phase=IDLE;
+    remember_fault(observed_error(SD_RO_IO,why,irq,state));
+    return release(SD_RO_IO);
+}
+
+static int batch_launch(int write)
+{
+    unsigned cmd=write ? 25 : 18;
+    observestep(write ? STEP_WRITE : STEP_READ);
+    sd_fault.cmd=cmd;
+    if (!(rd(AHB_GATE)&GATE_SD) || (rd(AHB_RESET)&RESET_SD))
+        return batch_fail(WHY_CONTROLLER,0,0);
+    unsigned state=rd(SD_BASE+STATE);
+    uintptr_t addr=(uintptr_t)sd_dma_sector;
+    if (!(rd(SD_BASE+CAP1)&DMA_CAP) || (rd(SD_BASE+HOST)&0x18u) ||
+        addr<0x14000000u || addr+sizeof sd_dma_sector>0x14374000u ||
+        (addr&4095) || (state&3))
+        return batch_fail(WHY_CONTROLLER,0,state);
+    wr(SD_BASE+STATUS_EN,0);
+    wr(SD_BASE+IRQ,IRQ_EVENTS|AUTO_CMD_ERR);
+    unsigned status=rd(SD_BASE+IRQ);
+    if (status&(IRQ_EVENTS|AUTO_CMD_ERR|0x8000u))
+        return batch_fail(WHY_STALE_IRQ,status,state);
+    if (write)
+        for (unsigned j=0;j<batch.count*512;++j) sd_dma_sector[j]=batch.src[j];
+    clean_invalidate_dcache_range(sd_dma_sector,sd_dma_sector+batch.count*512);
+    batch.phase=write ? WRITING : READING;
+    batch.since=rd(TIMER);
+    batch.polls=0;
+    wr(SD_BASE+STATUS_EN,MULTI_ERRORS|CMD_DONE|DATA_DONE|DMA_BOUNDARY);
+    wr(SD_BASE+DMA_ADDRESS,addr);
+    wr(SD_BASE+BLOCK,(batch.count<<16)|(7u<<12)|512u);
+    wr(SD_BASE+ARG,batch.address);
+    wr(SD_BASE+CMD,(cmd<<24)|(58u<<16)|MULTI_MODE|(write ? 0 : 16));
+    return SD_RO_PENDING;
+}
+
+int sd_batch_start(uint32_t lba,unsigned count,const uint8_t *src,uint8_t *dst)
+{
+    if (batch.phase!=IDLE) return SD_RO_BUSY;
+    if (card.phase!=READY) return SD_RO_NOT_READY;
+    if ((!src)==(!dst) || count<2 || count>SD_BATCH || lba>=card.blocks ||
+        count>card.blocks-lba || (!card.hc && lba+count-1>(UINT32_MAX>>9)))
+        return SD_RO_RANGE;
+    batch.address=card.hc ? lba : lba<<9;
+    batch.count=count;
+    batch.checks=0;
+    batch.src=src;
+    batch.dst=dst;
+    return batch_launch(src!=0);
+}
+
+int sd_batch_poll(void)
+{
+    if (batch.phase==IDLE) return SD_RO_NOT_READY;
+    if (!(rd(AHB_GATE)&GATE_SD) || (rd(AHB_RESET)&RESET_SD))
+        return batch_fail(WHY_CONTROLLER,0,0);
+    unsigned state=rd(SD_BASE+STATE), status=rd(SD_BASE+IRQ);
+    if (status&(MULTI_ERRORS|0x8000u|DMA_BOUNDARY))
+        return batch_fail(WHY_IRQ,status,state);
+    if (batch.phase!=PROGRAMMING && (status&CMD_DONE) &&
+        (rd(SD_BASE+RESP)&SD_WRITE_R1_ERROR))
+        return batch_fail(WHY_R1,status,state);
+    if (batch.phase!=PROGRAMMING && (status&3)==3 && !(state&3)) {
+        if (batch.phase==READING) {
+            clean_invalidate_dcache_range(sd_dma_sector,sd_dma_sector+batch.count*512);
+            for (unsigned i=0;i<batch.count*512;++i) {
+                if (batch.dst) batch.dst[i]=sd_dma_sector[i];
+                else if (sd_dma_sector[i]!=batch.src[i])
+                    return batch_fail(WHY_RESPONSE,status,state);
+            }
+            batch.phase=IDLE;
+            return SD_RO_OK;
+        }
+        batch.phase=PROGRAMMING;
+    }
+    if (batch.phase==PROGRAMMING) {
+        uint32_t r=0;
+        if (command(13,card.rca,0,&r) || (r&SD_WRITE_R1_ERROR))
+            return batch_fail(WHY_R1,status,state);
+        if ((r&0x1f00u)==0x0900u) return batch_launch(0);
+        if (++batch.checks>=256) return batch_fail(WHY_DEADLINE,status,state);
+    }
+    if (++batch.polls>=SD_WRITE_POLLS ||
+        rd(TIMER)-batch.since >= (batch.phase==READING ? READ_MS*SD_BATCH : SD_WRITE_MS))
+        return batch_fail(WHY_DEADLINE,status,state);
+    return SD_RO_PENDING;
 }
 #endif

@@ -511,10 +511,53 @@ static DRESULT nv_overlay_write(unsigned sector, const BYTE *buf)
     return RES_OK;
 }
 
+#ifdef __arm__
+/* Restrict batching to the cluster data area. FAT mirrors, reserved
+ * sectors and the fixed FAT12/16 root retain single-sector semantics. */
+static int sd_data_range(LBA_t sector,unsigned count)
+{
+    FATFS *fs=&volumes[SD];
+    if (platform!=VITA_BOARD || !fs->fs_type || !fs->csize ||
+        sector<fs->database || !valid(SD,sector,count)) return 0;
+    return (sector+count-1-fs->database)/fs->csize+2 < fs->n_fatent;
+}
+
+static int submit_data(LBA_t sector,unsigned count,const BYTE *src,BYTE *dst)
+{
+    if (media_wait()<0) return SD_RO_IO;
+    if (src && guards_sd()) {
+        for (unsigned i=0;i<count;++i)
+            if (check_data_fat(&volumes[SD],sector+i)!=RES_OK) return SD_RO_IO;
+    }
+    return media_submit(sector,count,src,dst);
+}
+
+static DRESULT data_io(LBA_t sector,unsigned count,const BYTE *src,BYTE *dst)
+{
+    int result=submit_data(sector,count,src,dst);
+    if (result==SD_RO_PENDING) result=media_wait();
+    if (result) {
+        sd_error(src ? "write" : "read",sector);
+        sd_failed=1;
+        return RES_ERROR;
+    }
+    return RES_OK;
+}
+#endif
+
 DRESULT disk_read(BYTE d, BYTE *buf, LBA_t sector, UINT count)
 {
     if (!valid(d, sector, count))
         return RES_PARERR;
+#ifdef __arm__
+    if (d==SD && count>1 && sd_data_range(sector,count)) {
+        while (count>1) {
+            unsigned n=count>SD_BATCH ? SD_BATCH : count;
+            if (data_io(sector,n,NULL,buf)!=RES_OK) return RES_ERROR;
+            count-=n; sector+=n; buf+=n*SECT_BYTES;
+        }
+    }
+#endif
     for (; count; count--, sector++, buf += 512) {
         if (d == RAM)
             ram_read(sector,buf);
@@ -541,6 +584,16 @@ DRESULT disk_write(BYTE d, const BYTE *buf, LBA_t sector, UINT count)
         return RES_WRPRT;
     if (!valid(d, sector, count))
         return RES_PARERR;
+#ifdef __arm__
+    if (d==SD && count>1 && sd_data_range(sector,count)) {
+        scan_entry=0;
+        while (count>1) {
+            unsigned n=count>SD_BATCH ? SD_BATCH : count;
+            if (data_io(sector,n,buf,NULL)!=RES_OK) return RES_ERROR;
+            count-=n; sector+=n; buf+=n*SECT_BYTES;
+        }
+    }
+#endif
     for (; count; count--, sector++, buf += 512) {
         if (d == RAM) {
             DRESULT rc=ram_write(sector,buf);

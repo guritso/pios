@@ -32,3 +32,16 @@ int sd_ro_read(void *ctx, uint32_t lba, uint8_t dst[512]);
  * the target sector may already have changed. Never retry a failed write. */
 int sd_trial_write(void *ctx, uint32_t lba, const uint8_t src[512]);
 #endif
+
+/* Serialized block requests. Buffers must remain valid until completion.
+ * A write includes the programming barrier and a separate readback. */
+enum { SD_BATCH = 8 };
+int sd_batch_start(uint32_t lba, unsigned count, const uint8_t *src, uint8_t *dst);
+int sd_batch_poll(void);
+int media_submit(unsigned lba, unsigned count, const uint8_t *src, uint8_t *dst);
+int media_poll(void);
+int media_wait(void);
+struct sd_latency {
+    unsigned requests, sectors, total_ms, max_ms, errors, batches;
+};
+extern struct sd_latency sd_latency[2];
