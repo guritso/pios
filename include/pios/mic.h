@@ -4,6 +4,7 @@
 #define MICIO_GET    0x4120u
 #define MICIO_ENABLE 0x4121u
 #define MICIO_GAIN   0x4122u
+#define MICIO_SET_LANE 0x4123u
 #define MIC_RATE_DEFAULT 8000u
 #define MIC_INFO_VERSION 1u
 /* SYS_AUDIO_CONTROL: GET(arg1 pointer,arg2 sizeof), ENABLE/GAIN
@@ -18,6 +19,7 @@ struct pios_mic_info {
 int mic_control(unsigned op,unsigned arg,struct pios_mic_info *out);
 int mic_open(int pid);
 long mic_read(int pid,void *dst,unsigned bytes);
+int mic_set_lane(int pid,unsigned lane);
 int mic_set_rate(int pid,unsigned rate);
 int mic_set_channels(int pid,unsigned channels);
 void mic_close(int pid);

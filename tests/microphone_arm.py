@@ -108,6 +108,9 @@ def run(case):
         requested=int(case[4:]) if case.startswith('rate') else 16000
         assert v.call('mic_set_rate',pid,requested)==0
         if case=='foreign-dma':v.put(DMAC+0x2000,5)
+        assert v.call('mic_set_lane',pid,2)==err(22)
+        lane=0 if case=='rate8000' else 1
+        if not lane:assert v.call('mic_set_lane',pid,lane)==0
         rc=v.call('mic_read',pid,v.buffer,2)
         if case in ('foreign-dma','pa-active'):
             assert rc==err(16) and info()[2]==0
@@ -131,7 +134,8 @@ def run(case):
         assert word(VBC+0x18)&0xfe00==0x8800 and word(DAC)&15==15
         gates=[val&0x18 for addr,val in writes if addr==APB+0x1c4]
         assert gates==[0,0x18],gates
-        assert word(DAC+0x18)&15==requested//4000 and word(VBC+0x80)&0x3f==0
+        assert word(DAC+0x18)&15==requested//4000 and word(VBC+0x80)&0x3f==lane
+        assert v.call("mic_set_lane",pid,1-lane)==err(16)
         assert regs[0x3a0]&2 and regs[0x398]==0x1d2
         if case.startswith('rate'):
             nblocks=(requested//8)//160+2

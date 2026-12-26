@@ -24,7 +24,7 @@
 #define MIC_BIAS 2u
 static int16_t mic_dma_samples[MIC_BLOCK] __attribute__((aligned(32)));
 static unsigned mic_phase, mic_vbc, mic_channel, mic_gate, mic_bad, mic_transaction;
-static unsigned mic_rate_hw, mic_gain_hw, mic_dma_previous_ms, mic_dma_armed_ms, mic_dma_fast;
+static unsigned mic_lane_hw,mic_rate_hw, mic_gain_hw, mic_dma_previous_ms, mic_dma_armed_ms, mic_dma_fast;
 static uint32_t mic_due, mic_deadline;
 static uint32_t mic_dma_route, mic_dma_saved[6];
 enum { M_OFF, M_RESET, M_CAL_PREP, M_CAL_WAIT, M_BIAS_WAIT, M_CAPTURE };
@@ -179,13 +179,14 @@ int mic_hw_stop(void)
     }
     return ok;
 }
-int mic_hw_start(unsigned rate,unsigned gain)
+int mic_hw_start(unsigned rate,unsigned gain,unsigned lane)
 {
     int rc=mic_hw_available();
     if(rc<0)return rc;
     if(local_pcm_busy()||mic_phase!=M_OFF||mic_channel||mic_vbc||nchanges||cal_active||vbc_owned)
         return -EBUSY_;
-    mic_rate_hw=rate;mic_gain_hw=gain;mic_transaction=1;
+    if(lane>1)return -EINVAL_;
+    mic_lane_hw=lane;mic_rate_hw=rate;mic_gain_hw=gain;mic_transaction=1;
     /* Keep ADC gates low through reset and common calibration. The
        LoS-OS connect sequence raises both only after codec setup. */
     if(!setbits(CLK+0xb8,3,2)||!setbits(CLK+0xbc,7,2)||
@@ -213,7 +214,7 @@ int mic_hw_start(unsigned rate,unsigned gain)
        !setbits(VBC+0x14,0xefffu,0)||
        !setbits(VBC+0x3c,0x153u,0)||
        !setbits(VBC+0x40,0xffu,0)||
-       !setbits(VBC+0x80,0x3fu,0u)|| /* VITA stock recording uses I2S0 */
+       !setbits(VBC+0x80,0x3fu,lane)||
        !setbits(VBC+0x84,0xffffu,0x1818u)||
        !setbits(VBC+0x1c4,3,0))goto io_error;
     clear_banks(); /* DAC banks stay silent throughout capture. */
@@ -276,7 +277,7 @@ static int mic_connect(void)
            read_reg(MIC_B+0x14,&v)&&(v&0xccc0u)==0xc8c0u &&
            read_reg(MIC_B+0x18,&v)&&(v&0x1c0u)==(mic_gain_hw<<6) &&
            (READ32(DAC)&0x3cfu)==0xfu && (READ32(DAC+0x18)&0xfu)==mic_rate_hw/4000u &&
-           (READ32(VBC+0x80)&0x3fu)==0u;
+           (READ32(VBC+0x80)&0x3fu)==mic_lane_hw;
 }
 int mic_hw_poll(int16_t out[MIC_BLOCK])
 {

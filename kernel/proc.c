@@ -2738,6 +2738,7 @@ __attribute__((noinline)) static void handle_io_syscall(struct trapframe *tf)
 #ifdef PIOS_PAN
         if(fd<MAX_FDS && current->fds[fd].type==FD_AUDIOIN){
             int rc=!tty_local_control(current)?-EACCES_:
+                   op==MICIO_SET_LANE?mic_set_lane(current->pid,arg):
                    op==AUDIOIO_SET_RATE?mic_set_rate(current->pid,arg):
                    op==AUDIOIO_SET_CHANNELS?mic_set_channels(current->pid,arg):-EINVAL_;
             tf->r[0]=rc;break;

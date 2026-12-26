@@ -13,7 +13,7 @@
 
 #define CAPTURE_RING 1024u
 static int16_t ring[CAPTURE_RING];
-static unsigned head,count,rate=MIC_RATE_DEFAULT,gain=7,settle,overruns;
+static unsigned lane,head,count,rate=MIC_RATE_DEFAULT,gain=7,settle,overruns;
 static int enabled, owner, active, revoked, error, hw_failed;
 static int32_t low;
 static unsigned cut;
@@ -93,11 +93,19 @@ __attribute__((noinline,used)) int mic_open(int pid)
     if(hw_failed)return -EIO_;
     int rc=mic_hw_available();
     if(rc<0)return rc;
-    owner=pid;
+    owner=pid;lane=1;
     rate=MIC_RATE_DEFAULT;
     revoked=active=error=0;
     overruns=0;discard();
     return 0;
+}
+__attribute__((noinline,used)) int mic_set_lane(int pid,unsigned selected)
+{
+    if(!owner||pid!=owner)return -EBADF_;
+    if(revoked||!enabled)return -EACCES_;
+    if(selected>1)return -EINVAL_;
+    if(active)return -EBUSY_;
+    lane=selected;return 0;
 }
 __attribute__((noinline,used)) int mic_set_rate(int pid,unsigned hz)
 {
@@ -121,7 +129,7 @@ __attribute__((noinline,used)) long mic_read(int pid,void *dst,unsigned bytes)
     if(!bytes)return 0;
     if(!dst)return -EFAULT_;
     if(!active){
-        int rc=mic_hw_start(rate,gain);
+        int rc=mic_hw_start(rate,gain,lane);
         if(rc<0){error=rc;return rc;}
         active=1;
         return -EAGAIN_;

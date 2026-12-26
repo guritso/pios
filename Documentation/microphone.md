@@ -144,3 +144,13 @@ That first profile left DAC power off and failed the physical speech test. If a 
 
 Use a System build with microphone controls compiled against current headers.
 The older stand-alone probe used syscall 84, now GETUID. Rebuild it too.
+
+### Lane comparison
+
+The stock snapshot had VBC+0x80 set to zero. With PiOS ADC0 DMA this
+setting returned zero peak for 16,000 quiet and 40,000 speech samples
+on the handset, with 23 reported discontinuities. The experimental
+default is now lane 1. MICIO_SET_LANE on the local capture descriptor
+accepts 0 or 1 before the first read, allowing comparisons without
+another USB boot. This is a serial input selector, independent of the
+mono channel count. Each open resets the selection.
