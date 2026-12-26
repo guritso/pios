@@ -372,7 +372,8 @@ class Disks(unittest.TestCase):
                  * stack page, restored by the kernel before reading it. */
                 __asm__ volatile(
                     "movs r0, #1\n"
-                    "ldr r1, =0x004ffffc\n"
+                    "mov r1, sp\n"
+                    "subs r1, #4\n"
                     "movs r2, #4\n"
                     "movs r7, #4\n"
                     "svc #0\n"
@@ -389,7 +390,8 @@ class Disks(unittest.TestCase):
         data_code, data_entry = compile_user(r"""
             __attribute__((naked)) void _start(void) {
                 __asm__ volatile(
-                    "ldr r1, =0x004ffffc\n"
+                    "mov r1, sp\n"
+                    "subs r1, #4\n"
                     "movs r0, #37\n"
                     "str r0, [r1]\n"
                     "ldr r0, [r1]\n"
@@ -405,59 +407,23 @@ class Disks(unittest.TestCase):
             self.assertGreater(pid, 0)
             return pid
 
-        # Unicorn raises the real exception on page-table misses, but for
-        # these Unicorn ARM926 aborts it leaves CP15 syndrome/address zero.
-        # Reconstruct only verified small-page misses at the expected byte
-        # access and from the instruction address, never fake the paging.
-        import struct
-        from unicorn import UC_HOOK_CODE
-        from unicorn.arm_const import UC_ARM_REG_R0
-        faults = []
-        def arm_abort_syndrome(cpu, address, size, unused):
-            frame = cpu.reg_read(UC_ARM_REG_R0)
-            words = struct.unpack("<20I", bytes(cpu.mem_read(frame, 80)))
-            pc, psr, kind, fsr, _ = words[15:20]
-            if (psr & 31) != 16 or kind not in (2, 3) or (fsr & 15):
-                return
-            def readword(addr):
-                return int.from_bytes(cpu.mem_read(addr, 4), "little")
-            coarse = readword(0x143fc000 + 16)
-            if (coarse & 3) != 1 or not 0x00400000 <= pc < 0x00800000:
-                return
-            def pte(va):
-                section = readword(0x143fc000 + (va >> 20)*4)
-                if section & 3 != 1: return 0
-                return readword((section & ~1023) + ((va >> 12) & 255) * 4)
-            va = pc
-            if kind == 2:
-                pa = pte(pc) & ~4095
-                insn = int.from_bytes(cpu.mem_read(pa + (pc & 4095), 2), "little")
-                rn = words[(insn >> 3) & 7]
-                if insn & 0xf000 == 0x5000:  # Thumb register-offset load/store.
-                    va = rn + words[(insn >> 6) & 7]
-                elif insn & 0xe000 == 0x6000:  # Thumb word/byte immediate.
-                    va = rn + (((insn >> 6) & 31) << (0 if insn & 0x1000 else 2))
-                elif insn & 0xf000 == 0x8000:  # Thumb halfword immediate.
-                    va = rn + (((insn >> 6) & 31) << 1)
-                elif insn & 0xf000 == 0x9000:  # Thumb SP-relative load/store.
-                    va = words[13] + ((insn & 255) << 2)
-                else:
-                    return
-            if not 0x00400000 <= va < 0x00800000 or pte(va):
-                return
-            cpu.mem_write(frame + 72, struct.pack("<II", fsr | 7, va))
-            faults.append(kind)
-        trap = self.v.addr["trap_dispatch"]
-        self.v.cpu.hook_add(UC_HOOK_CODE, arm_abort_syndrome, None, trap, trap)
+        # Use the production emulator's ARM926 translation fault classifier.
+        # Observe both data and instruction faults without editing trap frames.
+        df_before, pf_before = self.v.df, self.v.pf
         a = spawn(data_code, data_entry)
+        b = spawn(code, entry)
+        n = self.v.call("memory_report", buf, 512)
+        self.assertTrue(0 < n < 512)
+        report = bytes(self.v.cpu.mem_read(buf, n)).decode().splitlines()
+        resident = next(int(row.split()[2]) for row in report if row.startswith("user ")) // 4096
         held = []
         while self.v.call("page_free_count") > 8:
             pa = self.v.call("page_alloc")
             self.assertNotEqual(pa, 0)
             held.append(pa)
-        # Reclaim blocked shell pages first, then the ready probe's stack.
-        # The shell now spans two executable pages plus data and stack.
-        b = spawn(code, entry, stack_pages=5)
+        # Fill enough frames to evict both probes even if the shell grows.
+        # Each new process needs a stack, code, L2 and kernel stack.
+        fillers = [spawn(code, entry, stack_pages=8) for _ in range((resident+10)//11)]
         info = self.v.call("malloc", 20)
         self.v.call("swap_stats", info)
         slots = int.from_bytes(self.v.cpu.mem_read(info, 4), "little")
@@ -466,12 +432,12 @@ class Disks(unittest.TestCase):
             self.v.call("page_free", pa)
         for _ in range(4):
             self.v.call("proc_run")
-        for pid in (a, b):
+        for pid in (a, b, *fillers):
             self.assertEqual(self.v.call("proc_wait", pid, info), pid)
             self.assertEqual(int.from_bytes(self.v.cpu.mem_read(info, 4), "little"), 37)
-        self.assertIn(2, faults)
+        self.assertGreater(self.v.df, df_before)
         self.assertEqual(self.cmd("swapoff"), "Swap disabled")
-        self.assertIn(3, faults)
+        self.assertGreater(self.v.pf, pf_before)
         self.assertEqual(lcd_swap(), [])
         self.assertRegex(self.cmd("top"), r"swap 0 0 0 0 0")
         self.assertEqual(self.cmd("umount /sd"), "OK")
