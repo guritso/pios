@@ -52,10 +52,10 @@ def run(case):
                     if val&2:
                         assert word(APB+0x1c4)&0x18==0x18
                         assert regs[0x398]&0x3f==0x12
-                        assert not regs.get(0x380,0)&0x580 and not regs.get(0x39c,0)&0x3823
-                        assert not regs.get(0x390,0)&0x180 and not regs.get(0x2b0,0)&0x14
-                if off==0x39c:assert not val&0x3823
-            elif a==DAC:assert not val&5
+                        assert regs[0x380]&0x580==0x580 and regs[0x39c]&0x3823==0x1800
+                        assert regs[0x390]&0x580==0x580 and regs[0x2b0]&0x3c==0x3c and val==0x1002
+                if off==0x39c:assert not val&0x2023
+            elif a==DAC:assert val&15 in (0,15)
             elif a in (VBC,VBC+4):assert val==0
             elif a==GATE+0x1000:v.put(GATE,word(GATE)|val)
             elif a==GATE+0x2000:v.put(GATE,word(GATE)&~val)
@@ -86,7 +86,7 @@ def run(case):
             # Synthetic peripheral model writes fixed numeric sentinels
             # to the actual kernel DMA target, then sets hardware completion.
             now[0]=ms
-            assert armed[0] and word(VBC+0x18)&0x8800==0x8800 and word(DAC)&15==10
+            assert armed[0] and word(VBC+0x18)&0x8800==0x8800 and word(DAC)&15==15
             assert regs[0x3a0]&2 and not regs[0x3a0]&0x0ba5
             v.cpu.mem_write(dma_dst[-1],struct.pack('<160h',*([300,-200,100,0]*40)))
             armed[0]=False;status[0]|=0x300;v.put(CH+8,word(CH+8)&~1)
@@ -96,7 +96,7 @@ def run(case):
         n=len(writes)
         assert v.call('mic_open',pid)==err(13)
         assert ctl(0x4121,2)==err(22) and ctl(0x4122,8)==err(22)
-        assert ctl(0x4121,1)==0 and ctl(0x4122,4)==0
+        assert ctl(0x4121,1)==0 and info()[4]==7
         assert v.call('mic_open',pid)==0 and v.call('mic_open',2)==err(16)
         assert not info()[2] and v.call('mic_read',pid,v.buffer,0)==0
         assert v.call('mic_read',pid,v.buffer,1)==err(22)
@@ -128,11 +128,11 @@ def run(case):
             print('PASS calibration timeout: no capture and rollback')
             return
         tick(10)
-        assert word(VBC+0x18)&0xfe00==0x8800 and word(DAC)&15==10
+        assert word(VBC+0x18)&0xfe00==0x8800 and word(DAC)&15==15
         gates=[val&0x18 for addr,val in writes if addr==APB+0x1c4]
         assert gates==[0,0x18],gates
-        assert word(DAC+0x18)&15==requested//4000 and word(VBC+0x80)&0x3f==1
-        assert regs[0x3a0]&2 and (regs[0x398]&0x1c0)==4<<6
+        assert word(DAC+0x18)&15==requested//4000 and word(VBC+0x80)&0x3f==0
+        assert regs[0x3a0]&2 and regs[0x398]==0x1d2
         if case.startswith('rate'):
             nblocks=(requested//8)//160+2
             for i in range(1,nblocks+1):
@@ -169,7 +169,7 @@ def run(case):
         assert ctl(0x4121,0)==0 and not info()[2]
         assert not regs[0x3a0]&2 and not word(VBC+0x18)&0x8800 and not word(DAC)&0xa
         assert word(REQ)==0 and word(GATE)==0 and not armed[0]
-        assert regs[0x398]==init[0x398] and word(APB+0x1c4)&0x18==0
+        assert all(regs[k]==init[k] for k in (0x380,0x390,0x398,0x39c,0x3a0,0x2b0)) and word(APB+0x1c4)&0x18==0
         assert not any(v.cpu.mem_read(v.addr['mic_dma_samples'],320))
         assert v.call('mic_read',pid,v.buffer,2)==err(13)
         n=len(writes)

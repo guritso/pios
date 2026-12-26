@@ -75,23 +75,21 @@ SC6531E/SC6531M datasheet §6.7.5.2.3, .7, .8 (printed pp.617,
 619–620) defines the sole physical VBC ADC0 FIFO at 0x82003008 and
 enable 0x82003018 bit 11 / VBC run bit 15. ADC1 FIFO is reserved.
 §6.7.5.2.30–31 (pp.635–636) documents input mapping 0x82003080
-and ADC gain 0x82003084; select the codec's second I2S channel with
-path 1, disable the DAC loopback and use unity 0x1818.
+and ADC gain 0x82003084; select the codec's first I2S channel with
+path 0, disable the DAC loopback and use unity 0x1818.
 §11.5.2.7 (pp.847–848) gives the 4 kHz ADC SRC unit.
 §11.5.2.1/.3 (pp.842,844–845) provides analog ADC input selection,
 ADC enable bits, IIS 24-bit format.
 
-The analog setup uses 0x820012b0 bits 3/5, 0x82001390 bit10,
-0x82001394 bits 15/14, 7:6, 11 and a reset pulse on bit10, then
-the PGA and ADC-specific enable. Both DAC enables are held off.
-The 0x820013a0 bit1 is also used by another PA mode in the stock
-firmware; before the mic bias is enabled, the driver verifies that
-DAC power, all speaker/headphone/earpiece mixer/output switches,
-the alternate amp supply (0x82001380 mask 0x580), and analog/digital
-DAC enables are off. It never enables a speaker route, DAC source,
-PA gain, or DSP, and stops if the route is not clearly idle. The
-factory calibration's temporary values are restored before capture
-bias, output switches remain off throughout.
+The VITA recording assert on 2026-12-26 showed AUD_TOP_CTRL=0xf,
+DIG=0x3e, B=0xbf80, B+0x10=0x3d8d, B+0x14=0xc8c0,
+B+0x18=0x1d2 (gain 7), B+0x1c=0x1800, B+0x20=0x1002,
+B+0x24=0x2f00. The experimental driver powers both codec halves,
+clears DAC banks and keeps speaker switches disconnected. It checks
+the shared power fields before enabling bias and restores them on stop.
+The assert is a snapshot, not an initialization trace. The original
+VBC control was 0x8200, with 20-sample banks. PiOS retains its tested
+ADC0 DMA request and 160-sample banks for the capture transport.
 
 DMA request 9 is routed to free one-based channel 5 at 0x20101100
 via 0x20102020. The source is fixed VBAD0, halfword destination
@@ -112,7 +110,7 @@ first 125 ms are discarded while bias settles.
 `make check-mic` runs the actual ARM code with synthetic MMIO,
 including explicit local authorization, denial to a real remote TTY,
 mandatory non-inheritance, no capture on enable/open, all six rates,
-ADC-only route and DMA destination checks, settling/gain, bounded
+capture route and DMA destination checks, settling/gain, bounded
 ring overflow, normal revocation, foreign PA and DMA rejection,
 calibration/no-completion timeout and DMA stop quarantine.
 Speaker/A2DP regressions remain separate. The synthetic ADC sentinels
@@ -142,8 +140,7 @@ gates (APB + 0x1c4 bits 4:3) after reset and common calibration, following
 the ordering in LoS-OS fm::connect. It also preserves the Normal low mixer
 setting (0x12 at 0x82001398 bits 5:0) alongside the microphone PGA.
 These are candidate changes. Neither has established acoustic benefit.
-All output drivers remain disabled and the original fields are restored
-on stop. If a signal appears, isolate the two changes in follow-up runs.
+That first profile left DAC power off and failed the physical speech test. If a signal appears, isolate the two changes in follow-up runs.
 
 Use a System build with microphone controls compiled against current headers.
 The older stand-alone probe used syscall 84, now GETUID. Rebuild it too.

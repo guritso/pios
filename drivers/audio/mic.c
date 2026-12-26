@@ -13,7 +13,7 @@
 
 #define CAPTURE_RING 1024u
 static int16_t ring[CAPTURE_RING];
-static unsigned head,count,rate=MIC_RATE_DEFAULT,gain=4,settle,overruns;
+static unsigned head,count,rate=MIC_RATE_DEFAULT,gain=7,settle,overruns;
 static int enabled, owner, active, revoked, error, hw_failed;
 static int32_t low;
 static unsigned cut;

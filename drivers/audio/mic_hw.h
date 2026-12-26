@@ -37,15 +37,18 @@ int mic_hw_available(void)
 }
 int mic_hw_faulted(void){return mic_bad || restore_failed;}
 
-static int mic_output_off(int bias)
+static int mic_route_matches(int bias, int powered)
 {
     uint32_t out,mix,power,amps,dig;
     return read_reg(MIC_B+0x1c,&out) && read_reg(MIC_B+0x20,&mix) &&
            read_reg(MIC_B+0x10,&power) && read_reg(MIC_B,&amps) &&
            read_reg(MIC_A+0x30,&dig) &&
-           !(out&MIC_DRIVERS) && !(mix&MIC_OUT_MIX) &&
-           !(power&MIC_DAC_POWER) && !(amps&MIC_AMP_A) &&
-           !(dig&0x14u) && !(READ32(DAC)&5u) &&
+           (out&MIC_DRIVERS)==(powered?0x1800u:0u) &&
+           !(mix&MIC_OUT_MIX) && (!powered || (mix&0x1000u)) &&
+           (power&MIC_DAC_POWER)==(powered?MIC_DAC_POWER:0u) &&
+           (amps&MIC_AMP_A)==(powered?MIC_AMP_A:0u) &&
+           (dig&0x14u)==(powered?0x14u:0u) &&
+           (READ32(DAC)&5u)==(powered?5u:0u) &&
            (!!(mix&MIC_BIAS)==!!bias);
 }
 static void mic_gate_drop(void)
@@ -147,8 +150,8 @@ int mic_hw_stop(void)
         /* Stop delivery to memory first, even on a failed analog ADI
            transaction. Disable ADC enable path before releasing buffers. */
         WRITE32(VBC+0x18,READ32(VBC+0x18)&~(VB_ON|MIC_VB_DMA));
-        WRITE32(DAC,READ32(DAC)&~0xau);
-        if((READ32(VBC+0x18)&(VB_ON|MIC_VB_DMA)) || (READ32(DAC)&0xau))
+        WRITE32(DAC,READ32(DAC)&~0xfu);
+        if((READ32(VBC+0x18)&(VB_ON|MIC_VB_DMA)) || (READ32(DAC)&0xfu))
             ok=0;
         WRITE32(VBC+0x1c8,1);
         /* Turn off physical mic bias and ADC routes explicitly if
@@ -157,7 +160,7 @@ int mic_hw_stop(void)
         if(!read_reg(MIC_B+0x20,&v)||
            ((v&MIC_BIAS)&&!write_reg(MIC_B+0x20,v&~MIC_BIAS)))ok=0;
         if(!read_reg(MIC_A+0x30,&v)||
-           ((v&0x28u)&&!write_reg(MIC_A+0x30,v&~0x28u)))ok=0;
+           ((v&0x3cu)&&!write_reg(MIC_A+0x30,v&~0x3cu)))ok=0;
     }
     if(!mic_dma_release())ok=0;
     /* Shared cal/snapshot restoration, same proven local codec path.
@@ -194,8 +197,7 @@ int mic_hw_start(unsigned rate,unsigned gain)
         mic_hw_stop();return -EBUSY_;
     }
     /* No borrowed analog output path: reject active PA, mixers or bias.
-       Setting bit1 only with AMP_A and DAC output switches definitely
-       off avoids the alternate speaker-power route on this same chip. */
+       Check the powered recording profile separately before bias. */
     uint32_t out,mix,power,dig;
     if(!read_reg(MIC_B+0x1c,&out)||!read_reg(MIC_B+0x20,&mix)||
        !read_reg(MIC_B+0x10,&power)||!read_reg(MIC_A+0x30,&dig))goto io_error;
@@ -211,10 +213,10 @@ int mic_hw_start(unsigned rate,unsigned gain)
        !setbits(VBC+0x14,0xefffu,0)||
        !setbits(VBC+0x3c,0x153u,0)||
        !setbits(VBC+0x40,0xffu,0)||
-       !setbits(VBC+0x80,0x3fu,1u)|| /* ADC0 gets I2S channel 1 */
+       !setbits(VBC+0x80,0x3fu,0u)|| /* VITA stock recording uses I2S0 */
        !setbits(VBC+0x84,0xffffu,0x1818u)||
        !setbits(VBC+0x1c4,3,0))goto io_error;
-    clear_banks(); /* zero stored DAC buffers; DACs remain disabled */
+    clear_banks(); /* DAC banks stay silent throughout capture. */
     WRITE32(VBC+0x1c8,3);
     WRITE32(APB+0x1068,1u<<21);
     if(!setbits(0x82001414,0x40,0x40)){
@@ -238,12 +240,23 @@ int mic_hw_gain(unsigned gain)
 }
 static int mic_connect(void)
 {
-    /* Stock 0x43850 and 0x43a18: enable ADC digital sides, ADC
-       bias/power, pulse its analog reset; no DAC/PA/mixer writes. */
+    /* VITA recording snapshot 20261226-120604: both codec halves
+       powered, speaker switches off. DAC banks contain silence and
+       only ADC0 DMA is armed. Verify the route before applying bias. */
     uint32_t v;
-    if(!setbits(MIC_B,MIC_AMP_A,0)||!mic_output_off(0)||
+    if(!setbits(MIC_B,MIC_AMP_A,0)||!mic_route_matches(0,0)||
        !setbits(APB+0x1c4,0x18u,0x18u)||
-       !setbits(MIC_A+0x30,0x28u,0x28u)||
+       !setbits(DAC+0xc,0xffffu,0x81aau)||
+       !setbits(DAC+0x10,0xffffu,0x100u)||
+       !setbits(DAC+0x14,0xffffu,8u)||
+       !setbits(DAC+0x38,0xffffu,0x9999u)||
+       !setbits(DAC+0x3c,0xffu,1u)||
+       !setbits(MIC_B+0x24,0x3fffu,0x2f00u)||
+       !setbits(MIC_B+0x20,0x1000u,0x1000u)||
+       !setbits(MIC_B+0x1c,0x1800u,0x1800u)||
+       !setbits(MIC_B+0x10,MIC_DAC_POWER,MIC_DAC_POWER)||
+       !setbits(MIC_B,MIC_AMP_A,MIC_AMP_A)||
+       !setbits(MIC_A+0x30,0x3cu,0x3cu)||
        !setbits(MIC_B+0x10,0x400u,0x400u)||
        !setbits(MIC_B+0x14,0x8000u,0x8000u)||
        !setbits(MIC_B+0x14,0x4000u,0x4000u)||
@@ -252,18 +265,18 @@ static int mic_connect(void)
        !setbits(MIC_B+0x14,0x400u,0x400u)||
        !setbits(MIC_B+0x14,0x400u,0)||
        /* Same low mixer fields as Normal and LoS-OS tune_analog.
-          No output driver or PA is enabled. Restore on stop. */
+          Restore on stop. */
        !setbits(MIC_B+0x18,0x1ffu,(mic_gain_hw<<6)|0x12u)||
-       !setbits(DAC,0x3cfu,0xau)||
-       !mic_output_off(0)||
+       !setbits(DAC,0x3cfu,0xfu)||
+       !mic_route_matches(0,1)||
        !setbits(MIC_B+0x20,MIC_BIAS,MIC_BIAS)||
-       !mic_output_off(1))return 0;
-    return read_reg(MIC_A+0x30,&v)&&(v&0x3cu)==0x28u &&
-           read_reg(MIC_B+0x10,&v)&&(v&0x580u)==0x400u &&
+       !mic_route_matches(1,1))return 0;
+    return read_reg(MIC_A+0x30,&v)&&(v&0x3cu)==0x3cu &&
+           read_reg(MIC_B+0x10,&v)&&(v&0x580u)==0x580u &&
            read_reg(MIC_B+0x14,&v)&&(v&0xccc0u)==0xc8c0u &&
            read_reg(MIC_B+0x18,&v)&&(v&0x1c0u)==(mic_gain_hw<<6) &&
-           (READ32(DAC)&0x3cfu)==0xau && (READ32(DAC+0x18)&0xfu)==mic_rate_hw/4000u &&
-           (READ32(VBC+0x80)&0x3fu)==1u;
+           (READ32(DAC)&0x3cfu)==0xfu && (READ32(DAC+0x18)&0xfu)==mic_rate_hw/4000u &&
+           (READ32(VBC+0x80)&0x3fu)==0u;
 }
 int mic_hw_poll(int16_t out[MIC_BLOCK])
 {
