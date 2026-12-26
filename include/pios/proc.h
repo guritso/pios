@@ -81,7 +81,7 @@ enum {
     SYS_CM4_SOCKET = 63, SYS_CLOCK = 64, SYS_SPAWNVE_ATTR = 65, SYS_WAITPID = 66, SYS_FORK = 67, SYS_FCNTL = 68, SYS_STAT = 69, SYS_FSTAT = 70, SYS_ACCESS = 71, SYS_READDIR = 72, SYS_WAITPOSIX = 73, SYS_GETPPID = 74, SYS_SETPGID = 75, SYS_SIGMASK = 76, SYS_SIGACTION_POSIX = 77, SYS_SIGSUSPEND = 78, SYS_KILL_POSIX = 79, SYS_TIMES = 80, SYS_FSYNC = 81, SYS_FTRUNCATE = 82, SYS_RENAME_NOREPLACE = 83,
 };
 enum { WAIT_NOHANG = 1u, WAIT_UNTRACED = 2u, WAIT_CONTINUED = 4u };
-enum { SPAWN_NEW_PGROUP = 1u };
+enum { SPAWN_NEW_PGROUP = 1u, SPAWN_RESTRICTED = 2u };
 struct spawn_attr {
     const char *path;
     unsigned argc;
@@ -254,6 +254,8 @@ struct user_page {
     uint16_t file_ref; /* one-based slot in immutable executable backing; 0 for ordinary pages */
 };
 
+int restricted_call_allowed(const struct trapframe *tf);
+
 struct proc {
     struct proc *next;
     int pid;
@@ -268,7 +270,7 @@ struct proc {
     unsigned n_pages, page_capacity;
     uint32_t anon_next;
     uint32_t sig_pending, sig_mask, suspend_mask;
-    uint8_t sig_suspended;
+    uint8_t sig_suspended, restricted;
     uint32_t sig_action_mask[NSIG];
     uint8_t sig_action_flags[NSIG];
     uintptr_t sig_handler[NSIG];

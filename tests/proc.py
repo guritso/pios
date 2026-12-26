@@ -474,6 +474,16 @@ class ProcTests(unittest.TestCase):
         child_elf = compile_user_elf(
             r"""
             void _start(void) {
+                int fd = sys_open("/tmp/child.elf", O_RDONLY);
+                if (fd == -1) {
+                    if (sys_open("/sd/etc/vita.key", O_RDONLY) != -1 ||
+                        svc3(31,0,0,0) != -1 || svc3(67,0,0,0) != -1 ||
+                        svc3(46,0,0,0) != -1 || svc3(38,0,0,0) != -1 ||
+                        svc3(4,3,0,0) != -1) sys_exit(98);
+                    sys_write(1, "R", 1);
+                    sys_exit(34);
+                }
+                if (fd < 0) sys_exit(99);
                 sys_write(1, "C", 1);
                 sys_exit(33);
             }
@@ -514,13 +524,16 @@ class ProcTests(unittest.TestCase):
                 if (sys_wait(pid, &status) != pid || status != 33) {{
                     sys_write(1, "e", 1); sys_exit(8);
                 }}
+                static const uint32_t attr[] = {{(uint32_t)"/tmp/child.elf", 0, 0, 0, 2}};
+                pid = svc3(65,(uint32_t)attr,0,0);
+                if (pid <= 0 || sys_wait(pid,&status) != pid || status != 34) sys_exit(9);
                 sys_exit(0);
             }}
             """
         )
         pid = self.spawn(writer, ent)
         self.call("proc_run")
-        self.assertEqual(self.stdout(), "WC")
+        self.assertEqual(self.stdout(), "WCR")
         self.assertEqual(self.wait(pid), 0)
         self.assertEqual(self.call("page_free_count") + self.call("ramdisk_bytes") // 4096,
                          self.initial_free_pages)

@@ -222,8 +222,10 @@ static int script_validate(int fd, int check_interpreter)
     return sys_lseek(fd, 0, SEEK_SET_);
 }
 
-static int exec_file(const char *name, int argc, char **argv)
+static int exec_file(const char *name, int argc, char **argv, int restricted)
 {
+    if (restricted)
+        return spawnve_flags(name, (unsigned)argc, argv, 0, SPAWN_RESTRICTED);
     int rc = spawnve(name, (unsigned)argc, argv, child_env);
     if (rc != -EINVAL_) return rc;
     int fd = sys_open(name, O_RDONLY | FD_CLOEXEC);
@@ -247,12 +249,18 @@ static int exec_name(int argc, char **argv, int legacy)
     for (unsigned i = 0; environ[i]; i++)
         if (exported & (1u << i)) child_env[count++] = environ[i];
     child_env[count] = 0;
+    int restricted = str_eq(argv[0], "restrict");
+    if (restricted) {
+        if (argc < 2) return -EINVAL_;
+        ++argv;
+        --argc;
+    }
     const char *name = argv[0];
     if (!*name) return -EINVAL_;
-    if (has_slash(name)) return exec_file(name, argc, argv);
+    if (has_slash(name)) return exec_file(name, argc, argv, restricted);
     if (legacy) {
         /* Historically "run foo" tried CWD first, then /bin. */
-        int rc = exec_file(name, argc, argv);
+        int rc = exec_file(name, argc, argv, restricted);
         if (rc != -ENOENT_) return rc;
     }
     const char *dir = legacy ? "/bin" : getenv("PATH");
@@ -266,7 +274,7 @@ static int exec_name(int argc, char **argv, int legacy)
             unsigned end = n;
             if (resolved[end - 1] != '/') resolved[end++] = '/';
             copy_str(resolved + end, name);
-            int rc = exec_file(resolved, argc, argv);
+            int rc = exec_file(resolved, argc, argv, restricted);
             if (rc != -ENOENT_ && rc != -ENOTDIR_) return rc;
         }
         dir += n;
@@ -292,7 +300,7 @@ static void help(int argc, char **argv)
         char name[PROC_NAME];
         unsigned pos=0;
         int kind,used=0;
-        if (!offset) { put("cd exit help run export unset . fg bg wait kill disown"); used=1; }
+        if (!offset) { put("cd exit help run restrict export unset . fg bg wait kill disown"); used=1; }
         while ((kind=sys_getdents(fd,name,sizeof name))>0) {
             if(kind!=1||pos++<offset)continue;
             if(used)put(" ");
@@ -305,7 +313,7 @@ static void help(int argc, char **argv)
     }
     char out[OUT_CAP] = "", name[PROC_NAME];
     unsigned used = 0, pos = 0;
-    if (!offset) append_text(out, &used, sizeof out, "cd exit help run export unset . fg bg wait kill disown");
+    if (!offset) append_text(out, &used, sizeof out, "cd exit help run restrict export unset . fg bg wait kill disown");
     int kind;
     while ((kind = sys_getdents(fd, name, sizeof name)) > 0) {
         if (kind != 1 || pos++ < offset) continue;

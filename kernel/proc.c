@@ -2966,7 +2966,7 @@ __attribute__((noinline)) static void handle_process_syscall(struct trapframe *t
         struct spawn_attr attr = {(const char *)(uintptr_t)tf->r[0],tf->r[1],
                                   (char *const *)(uintptr_t)tf->r[2], (char *const *)(uintptr_t)tf->r[3],0};
         int rc = num == SYS_SPAWNVE_ATTR ? copy_from_user(current, tf->r[0], &attr, sizeof attr) : 0;
-        if (!rc && (attr.flags & ~SPAWN_NEW_PGROUP)) rc = -EINVAL_;
+        if (!rc && (attr.flags & ~(SPAWN_NEW_PGROUP | SPAWN_RESTRICTED))) rc = -EINVAL_;
         if (!rc) rc = copy_string_from_user(current, (uintptr_t)attr.path, path, sizeof path);
         if (!rc)
             rc = prepare_args(base_name(path), attr.argc, (uintptr_t)attr.argv);
@@ -2975,7 +2975,15 @@ __attribute__((noinline)) static void handle_process_syscall(struct trapframe *t
         if (!rc)
             rc = spawn_elf_path(current->cwd, path, 2, current->tty, current->pid, current, &startup);
         /* The process cannot run between creation and group assignment. */
-        if (rc > 0 && (attr.flags & SPAWN_NEW_PGROUP)) proc_by_pid(rc)->pgid = rc;
+        if (rc > 0 && attr.flags) {
+            struct proc *child = proc_by_pid(rc);
+            if (attr.flags & SPAWN_NEW_PGROUP) child->pgid = rc;
+            if (attr.flags & SPAWN_RESTRICTED) {
+                child->restricted = 1;
+                for (int i = 3; i < MAX_FDS; ++i)
+                    if (child->fds[i].type) fd_close(child, i);
+            }
+        }
         reset_startup();
         tf->r[0] = (uint32_t)rc;
         break;
@@ -3512,6 +3520,10 @@ __attribute__((noinline)) static void handle_other_syscall(struct trapframe *tf)
  * not carry network/service diagnostics and ELF setup buffers on their stack. */
 static void handle_syscall(struct trapframe *tf)
 {
+    if (current->restricted && !restricted_call_allowed(tf)) {
+        tf->r[0] = (uint32_t)-EPERM_;
+        return;
+    }
     switch(tf->r[7]) {
     case SYS_OPEN: handle_open_syscall(tf); return;
     case SYS_WRITE:
