@@ -31,7 +31,7 @@ struct kfile {
     FIL fil;
 };
 
-enum { KDIR_FAT = 0, KDIR_ROOT = 1, KDIR_PROC = 2, KDIR_BIN = 3, KDIR_DEV };
+enum { KDIR_FAT = 0, KDIR_ROOT = 1, KDIR_PROC = 2, KDIR_BIN = 3, KDIR_DEV, KDIR_PID };
 
 struct kdir {
     uint8_t used;
@@ -534,6 +534,20 @@ int fd_stat(struct proc *p,const char *path,struct pios_stat *out)
     }
     struct bin_image *app=bin_lookup(rooted);
     if (app) {out->mode=PIOS_S_IFREG|0555;out->size=app->size;out->dev=103;out->ino=bin_inode(rooted);return 0;}
+    struct proc *target = proc_path_lookup(rooted, "");
+    if (target) {
+        out->mode = PIOS_S_IFDIR | 0555;
+        out->dev = 107;
+        out->ino = target->pid;
+        return 0;
+    }
+    target = proc_path_lookup(rooted, "/status");
+    if (target) {
+        out->mode = PIOS_S_IFREG | 0444;
+        out->dev = 108;
+        out->ino = target->pid;
+        return 0;
+    }
     int kind=virtual_kind(rooted);
     if (kind) {out->mode=PIOS_S_IFREG|0444;out->dev=104;out->ino=kind;return 0;}
     if (bin_path(rooted)||proc_namespace(rooted)) return -ENOENT_;
@@ -694,10 +708,11 @@ int fd_open(struct proc *p, const char *path, int flags)
             kind = KDIR_ROOT;
         else if (!strcmp(rooted, "/proc"))
             kind = KDIR_PROC;
+        else if (proc_path_lookup(rooted, "")) kind = KDIR_PID;
         else if (!strcmp(rooted, "/dev")) kind = KDIR_DEV;
         else if (!strcmp(rooted, "/bin")) kind = KDIR_BIN;
         else if (bin_path(rooted)) return bin_lookup(rooted) ? -ENOTDIR_ : -ENOENT_;
-        else if (virtual_kind(rooted))
+        else if (virtual_kind(rooted) || proc_path_lookup(rooted, "/status"))
             return -ENOTDIR_;
         else if (proc_namespace(rooted))
             return -ENOENT_;
@@ -734,7 +749,13 @@ int fd_open(struct proc *p, const char *path, int flags)
             FILINFO info;
             if (!f_stat(native,&info)) fat_stat_info(rooted,&info,&d->stat);
         } else {
-            d->stat.dev=101;d->stat.ino=kind==KDIR_ROOT?1:kind==KDIR_PROC?2:kind==KDIR_BIN?3:4;
+            if (kind == KDIR_PID) {
+                d->stat.dev = 107;
+                d->stat.ino = proc_path_lookup(rooted, "")->pid;
+            } else {
+                d->stat.dev = 101;
+                d->stat.ino = kind==KDIR_ROOT?1:kind==KDIR_PROC?2:kind==KDIR_BIN?3:4;
+            }
         }
         p->fds[fd].type = FD_DIR;
         p->fds[fd].flags = (uint8_t)flags;
@@ -745,7 +766,9 @@ int fd_open(struct proc *p, const char *path, int flags)
     if (!strcmp(rooted, "/dev")) return -EISDIR_;
     if (!strcmp(rooted, "/") || !strcmp(rooted, "/proc") || !strcmp(rooted, "/bin"))
         return -EISDIR_;
-    int kind = virtual_kind(rooted);
+    if (proc_path_lookup(rooted, "")) return -EISDIR_;
+    struct proc *status_target = proc_path_lookup(rooted, "/status");
+    int kind = status_target ? INFO_STATUS : virtual_kind(rooted);
     struct bin_image *app = bin_lookup(rooted);
     if (kind || app || bin_path(rooted)) {
         if (!want_read || want_write || (flags & (O_CREAT | O_TRUNC | O_APPEND | O_EXCL)) ||
@@ -765,7 +788,7 @@ int fd_open(struct proc *p, const char *path, int flags)
         if (fd < 0)
             return fd;
         memset(v, 0, sizeof *v);
-        if (kind == INFO_CONSOLE_ACTIONS || kind == INFO_BATTERY
+        if (kind == INFO_STATUS || kind == INFO_CONSOLE_ACTIONS || kind == INFO_BATTERY
 #ifdef PIOS_PAN
             || kind == INFO_AUDIO
 #endif
@@ -774,7 +797,7 @@ int fd_open(struct proc *p, const char *path, int flags)
                max-sized array would burden every open(), including device
                opens on a 4 KiB SVC stack. Duplicated FDs share this immutable
                result; separate opens never share mutable scratch storage. */
-            unsigned cap = kind == INFO_BATTERY ? BATTERY_TEXT_CAP :
+            unsigned cap = kind == INFO_STATUS ? 192 : kind == INFO_BATTERY ? BATTERY_TEXT_CAP :
 #ifdef PIOS_PAN
                            kind == INFO_AUDIO ? AUDIO_STATS_CAP :
 #endif
@@ -782,7 +805,8 @@ int fd_open(struct proc *p, const char *path, int flags)
             v->snapshot = malloc(cap);
             if (!v->snapshot)
                 return -ENOMEM_;
-            v->snapshot_len = kind == INFO_BATTERY ? battery_snapshot(v->snapshot) :
+            v->snapshot_len = kind == INFO_STATUS ? proc_status_snapshot(status_target, v->snapshot, cap) :
+                              kind == INFO_BATTERY ? battery_snapshot(v->snapshot) :
 #ifdef PIOS_PAN
                               kind == INFO_AUDIO ? audio_snapshot(v->snapshot, cap) :
 #endif
@@ -795,6 +819,10 @@ int fd_open(struct proc *p, const char *path, int flags)
         v->stat.mode=PIOS_S_IFREG|(app?0555:0444);
         v->stat.dev=app?103:104;
         v->stat.ino=app?bin_inode(rooted):kind;
+        if (kind == INFO_STATUS) {
+            v->stat.dev = 108;
+            v->stat.ino = status_target->pid;
+        }
         bin_hold(app);
         p->fds[fd].type = FD_VIRTUAL;
         p->fds[fd].flags = (uint8_t)flags;
@@ -1132,6 +1160,7 @@ static int fd_getdents_meta(struct proc *p, int fd, char *name, uint32_t cap, in
 #endif
                                                  };
         const char *s;
+        char number[12];
         if (d->kind == KDIR_ROOT) {
             if (d->pos >= sizeof root_names / sizeof *root_names)
                 return 0;
@@ -1147,10 +1176,20 @@ static int fd_getdents_meta(struct proc *p, int fd, char *name, uint32_t cap, in
         } else if (d->kind == KDIR_BIN) {
             s = bin_name(d->pos++);
             if (!s) return 0;
+        } else if (d->kind == KDIR_PID) {
+            if (d->pos || !proc_by_pid(d->stat.ino)) return 0;
+            ++d->pos;
+            s = "status";
         } else {
-            if (d->pos >= sizeof proc_names / sizeof *proc_names)
-                return 0;
-            s = proc_names[d->pos++];
+            unsigned count = sizeof proc_names / sizeof *proc_names;
+            if (d->pos < count) s = proc_names[d->pos];
+            else {
+                int pid = proc_pid_at(d->pos - count);
+                if (!pid) return 0;
+                snprintf(number, sizeof number, "%d", pid);
+                s = number;
+            }
+            ++d->pos;
         }
         unsigned n = (unsigned)strlen(s);
         if (n + 1 > cap)
@@ -1161,11 +1200,12 @@ static int fd_getdents_meta(struct proc *p, int fd, char *name, uint32_t cap, in
             if(d->kind==KDIR_BIN)strcpy(path,"/bin/");
             else if(d->kind==KDIR_PROC)strcpy(path,"/proc/");
             else if(d->kind==KDIR_DEV)strcpy(path,"/dev/");
+            else if(d->kind==KDIR_PID)snprintf(path,sizeof path,"/proc/%u/",(unsigned)d->stat.ino);
             strcat(path,s);
             struct pios_stat st;
             if(!fd_stat(p,path,&st)){entry->ino=st.ino;entry->dev=st.dev;}
         }
-        return d->kind == KDIR_ROOT ? 2 : 1;
+        return d->kind == KDIR_ROOT || s == number ? 2 : 1;
     }
     FILINFO info;
     FRESULT rc = f_readdir(&d->dir, &info);

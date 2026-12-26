@@ -113,7 +113,7 @@ enum {
     INFO_KMSG,
     INFO_CONSOLE_ACTIONS,
     INFO_BATTERY,
-    INFO_AUDIO,
+    INFO_AUDIO, INFO_STATUS,
 };
 
 enum {
@@ -350,7 +350,11 @@ void proc_resume_group(int pid);
 void proc_interrupt_group(int pid);
 int tty_device_access(const struct proc *p);
 int proc_wait(int pid, int *status);
+enum { SWAPPED = 1 };
 struct proc *proc_by_pid(int pid);
+int proc_pid_at(unsigned index);
+struct proc *proc_path_lookup(const char *path, const char *suffix);
+unsigned proc_status_snapshot(const struct proc *p, char *buf, unsigned cap);
 int proc_exec_volume_busy(unsigned drive);
 void proc_wake_blocked(void);
 void proc_storage_wake(void);

@@ -494,6 +494,13 @@ void proc_init(void)
     arch_timer_init();
 }
 
+int proc_pid_at(unsigned index)
+{
+    struct proc *p = procs;
+    while (p && index) { p = p->next; --index; }
+    return p ? p->pid : 0;
+}
+
 struct proc *proc_by_pid(int pid)
 {
     if (pid <= 0)
@@ -505,7 +512,7 @@ struct proc *proc_by_pid(int pid)
 
 /* Allocator pages are 4 KiB aligned. Tag evicted entries without growing
  * every process descriptor. Only inactive userspace frames are reclaimable. */
-enum { SWAPPED = 1, SWAP_RESERVE_PAGES = 8 };
+enum { SWAP_RESERVE_PAGES = 8 };
 struct backing_page { unsigned offset; uint8_t digest[16]; };
 struct exec_backing {
     unsigned refs, count, capacity;

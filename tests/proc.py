@@ -265,6 +265,38 @@ class ProcTests(unittest.TestCase):
         self.assertEqual(self.wait(p),0)
         self.assertEqual(self.call("page_free_count"),self.initial_free_pages)
 
+    def test_proc_status(self):
+        code, entry = compile_user(r"""
+            void _start(void) {
+                if (sys_open("/proc/4294967297/status", O_RDONLY) != -2) sys_exit(1);
+                int dir = sys_open("/proc/1", 64);
+                char name[16];
+                if (dir < 0 || svc3(20, dir, (uintptr_t)name, sizeof name) != 1 ||
+                    name[0] != 's') sys_exit(2);
+                sys_close(dir);
+                int a = sys_open("/proc/1/status", O_RDONLY);
+                if (a < 0 || svc3(61,0,0,0) < 0) sys_exit(3);
+                int b = sys_open("/proc/1/status", O_RDONLY);
+                for (int fd=a;fd<=b;fd++) {
+                    char data[13]; int n;
+                    while ((n=sys_read(fd,data,sizeof data))>0) sys_write(1,data,n);
+                    if (n<0) sys_exit(4);
+                    sys_close(fd);
+                }
+                sys_exit(0);
+            }
+        """)
+        pid = self.spawn(code,entry)
+        self.call("proc_run")
+        self.assertEqual(self.wait(pid),0)
+        text = self.stdout()
+        self.assertEqual(text.count("Pid: 1\n"),2)
+        for field in ("VmSize:", "VmRSS:"):
+            before, after = [int(line.split()[1]) for line in text.splitlines()
+                             if line.startswith(field)]
+            self.assertEqual(after - before, 4)
+        self.assertEqual(text.count("VmSwap: 0 kB"),2)
+
     def test_heap_exhaustion(self):
         p = self.call("malloc", 64)
         self.assertTrue(p)
