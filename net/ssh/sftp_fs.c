@@ -1,5 +1,6 @@
 /* SFTP v3 packet framing/handles come from wolfSSH. This adapter owns just
  * the per-session PiOS descriptors and the exported microSD namespace. */
+#include "pios/memory.h"
 #include <wolfssh/wolfsftp.h>
 #include "pios/fd.h"
 #include "pios/storage.h"
@@ -32,7 +33,7 @@ struct pios_sftp_dir {
     struct dirent current;
 };
 
-struct proc *sftp_files_new(void) { return calloc(1,sizeof(struct proc)); }
+struct proc *sftp_files_new(void) { return kcalloc(MEM_SSH, 1,sizeof(struct proc)); }
 void sftp_files_free(struct proc *p)
 {
     if (p) {
@@ -177,7 +178,7 @@ int sftp_opendir(void *fs,struct pios_sftp_dir **out,const char *path)
     char rooted[PATH_CAP];
     if (!fs || inspect(path,0,rooted,&st)<0) return -1;
     if (!(st.fattrib&AM_DIR)) return fail(ENOTDIR);
-    struct pios_sftp_dir *d=calloc(1,sizeof *d);
+    struct pios_sftp_dir *d=kcalloc(MEM_SSH, 1,sizeof *d);
     if (!d) return fail(ENOMEM);
     d->fd=fd_open(fs,rooted,O_RDONLY|O_DIRECTORY);
     if (d->fd<0) { int rc=d->fd; free(d); return result(rc); }

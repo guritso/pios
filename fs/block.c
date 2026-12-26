@@ -1,3 +1,4 @@
+#include "pios/memory.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -405,9 +406,9 @@ static DRESULT ram_write(LBA_t sector, const BYTE *in)
     BYTE *block=ram_blocks[i];
     if (!block) {
 #ifdef __arm__
-        block=(BYTE *)page_alloc();
+        block=(BYTE *)page_alloc_for(MEM_FS);
 #else
-        block=calloc(1,PAGE_SIZE);
+        block=kcalloc(MEM_FS, 1,PAGE_SIZE);
 #endif
         if (!block) return RES_ERROR;
         if (!i) {
@@ -486,9 +487,9 @@ static DRESULT nv_overlay_write(unsigned sector, const BYTE *buf)
     unsigned index=sector/PAGE_SECTORS;
     if (!nv_overlay[index]) {
 #ifdef __arm__
-        nv_overlay[index]=(BYTE *)page_alloc();
+        nv_overlay[index]=(BYTE *)page_alloc_for(MEM_FS);
 #else
-        nv_overlay[index]=calloc(1,PAGE_SIZE);
+        nv_overlay[index]=kcalloc(MEM_FS, 1,PAGE_SIZE);
 #endif
         if (!nv_overlay[index]) return RES_ERROR;
     }

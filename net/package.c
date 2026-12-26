@@ -1,5 +1,6 @@
 /* Receive one bounded application into unpublished session storage. A ticket must
  * already be dispatched to the authenticated Arch peer before this module is called. */
+#include "pios/memory.h"
 #include <string.h>
 #include "pios/bin.h"
 #include "pios.h"
@@ -100,7 +101,7 @@ int pkg_receive(uint32_t ticket, const char *name, int update, const char *msg)
         if (repo_enabled()) {
             if (!*name) {
                 if (size > heap_bytes) return -EINVAL_;
-                transfer.index = malloc(size);
+                transfer.index = kmalloc(MEM_PKG, size);
                 if (!transfer.index) return -ENOMEM_;
                 transfer.ticket = ticket;
                 transfer.length = size;

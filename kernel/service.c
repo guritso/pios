@@ -1,3 +1,4 @@
+#include "pios/memory.h"
 #include "pios.h"
 #include "pios/proc.h"
 #include "pios/service.h"
@@ -38,7 +39,7 @@ static struct managed_unit *find_unit(const char *name)
 }
 static struct managed_unit *add_unit(const char *name)
 {
-    struct managed_unit *u=malloc(sizeof *u);
+    struct managed_unit *u=kmalloc(MEM_PROCESS, sizeof *u);
     if (!u) return NULL;
     memset(u,0,sizeof *u);
     strcpy(u->info.name,name);

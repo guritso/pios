@@ -1,3 +1,4 @@
+#include "pios/memory.h"
 #include <strings.h>
 #include "config.h"
 #include "pios.h"
@@ -135,7 +136,7 @@ static int parse(struct ssh_config *cfg, char *line, unsigned *root, unsigned *s
 int ssh_config_load(struct ssh_config *cfg)
 {
     *cfg = (struct ssh_config){22, 1, 1, 6, HOME DEFAULT_KEYS};
-    struct reader *r = calloc(1, sizeof *r);
+    struct reader *r = kcalloc(MEM_SSH, 1, sizeof *r);
     if (!r)
         return 0;
     FRESULT fr = f_open(&r->f, CONFIG, FA_READ);
@@ -172,7 +173,7 @@ int ssh_config_load(struct ssh_config *cfg)
  * Options we cannot enforce (e.g. from= or command=) disqualify that line. */
 int ssh_authorized(const char *path, const char *algorithm, const char *encoded)
 {
-    struct reader *r = calloc(1, sizeof *r);
+    struct reader *r = kcalloc(MEM_SSH, 1, sizeof *r);
     if (!r)
         return -1;
     FRESULT fr = f_open(&r->f, path, FA_READ);

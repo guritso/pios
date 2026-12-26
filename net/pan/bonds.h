@@ -1,5 +1,6 @@
 /* Only the selected ACL needs a BTstack key. Keep the directory index
  * address-only. All FAT access runs in the PAN task or at startup. */
+#include "pios/memory.h"
 #include <stdlib.h>
 #define BOND_DIR "1:/etc/bluetooth"
 #define LEGACY_KEY "1:/etc/nap.key"
@@ -24,7 +25,7 @@ static struct bond *bond_find(const uint8_t *addr, unsigned id)
 static int bond_index(const uint8_t *addr)
 {
     if (bond_find(addr, 0)) return 1;
-    struct bond *b = malloc(sizeof *b);
+    struct bond *b = kmalloc(MEM_NET, sizeof *b);
     if (!b) return 0;
     memcpy(b->addr, addr, 6);
     b->id = ++last_id;

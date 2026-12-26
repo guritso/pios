@@ -1,3 +1,4 @@
+#include "pios/memory.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -863,7 +864,7 @@ static void select_vt(unsigned slot)
     if (pc_media || power_menu) end_modal();
     struct console_view *next = views[slot];
     if (!next) {
-        next = calloc(1, sizeof *next);
+        next = kcalloc(MEM_TTY, 1, sizeof *next);
         if (!next) { output("ENOMEM"); return; }
         int tty = tty_vt_prepare(slot);
         if (tty < 0) { free(next); output(errno_text(tty)); return; }

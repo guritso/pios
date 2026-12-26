@@ -1,4 +1,5 @@
 #define PIOS_DISPLAY_DRIVER
+#include "pios/memory.h"
 #include "pios/display.h"
 #define PIOS_OVERLAY_DRIVER
 #include "pios/overlay.h"
@@ -372,7 +373,7 @@ __attribute__((noinline, used)) int tty_vt_prepare(unsigned slot)
     if (slot >= TTY_VT_COUNT) return -EINVAL_;
     if (!slot) return TTY_LOCAL;
     if (!vts[slot - 1]) {
-        struct local_vt *v = malloc(sizeof *v);
+        struct local_vt *v = kmalloc(MEM_TTY, sizeof *v);
         if (!v) return -ENOMEM_;
         memset(v, 0, sizeof *v);
         pty_init(&v->keypad, 0, (struct winsize){10,26,0,0});
@@ -409,7 +410,7 @@ static struct cpu_sample *tty_sample(int tty)
 static struct proc *proc_alloc(void)
 {
     if (next_pid == INT_MAX) return NULL;
-    struct proc *p = malloc(sizeof *p);
+    struct proc *p = kmalloc(MEM_PROCESS, sizeof *p);
     if (!p) return NULL;
     memset(p, 0, sizeof *p);
     p->top_pct = -1;
@@ -571,7 +572,7 @@ static int user_pages_reserve(struct user_page **pages, unsigned *capacity, unsi
     while (n < need) n *= 2;
     if (n > limit) n = limit;
     if (!heap_can_alloc(n * sizeof(struct user_page))) return 0;
-    struct user_page *next = realloc(*pages, n * sizeof *next);
+    struct user_page *next = krealloc(MEM_PROCESS, *pages, n * sizeof *next);
     if (!next) return 0;
     *pages = next;
     *capacity = n;
@@ -661,7 +662,7 @@ static int evict_one(const struct proc *exclude)
 
 enum reserve_policy { MAY_SPEND_RESERVE, KEEP_RESERVE };
 
-static uintptr_t proc_take_frame(const struct proc *exclude, enum reserve_policy policy)
+static uintptr_t proc_take_frame(const struct proc *exclude, enum reserve_policy policy, enum mem_owner owner)
 {
     /* An anonymous allocation may replace an inactive frame one-for-one,
      * but must not consume an emergency frame when nothing can be evicted.
@@ -670,12 +671,12 @@ static uintptr_t proc_take_frame(const struct proc *exclude, enum reserve_policy
         !(policy==KEEP_RESERVE && evict_clean_one(exclude,2)) && !evict_one(exclude) &&
         policy == KEEP_RESERVE)
         return 0;
-    return page_alloc();
+    return page_alloc_for(owner);
 }
 
-static uintptr_t proc_alloc_page(const struct proc *exclude)
+static uintptr_t proc_alloc_page(const struct proc *exclude, enum mem_owner owner)
 {
-    return proc_take_frame(exclude, MAY_SPEND_RESERVE);
+    return proc_take_frame(exclude, MAY_SPEND_RESERVE, owner);
 }
 
 static int page_in_internal(struct proc *p, unsigned i, int reclaim, int self)
@@ -691,9 +692,9 @@ static int page_in_internal(struct proc *p, unsigned i, int reclaim, int self)
     if (ref && page_free_count()<=SWAP_RESERVE_PAGES &&
         (!reclaim || (!evict_clean_one(p,self) && !evict_one(p))) &&
         (!page_free_count() || self)) return -ENOMEM_;
-    uintptr_t pa = page_alloc();
+    uintptr_t pa = page_alloc_for(MEM_USER);
     if (!pa && reclaim && (evict_clean_one(p,self) || evict_one(p)))
-        pa=page_alloc();
+        pa=page_alloc_for(MEM_USER);
     if (!pa) return -ENOMEM_;
     unsigned h=(unsigned)(tag >> 1);
     int rc=ref ? exec_read_page(p->exec_file,ref,(void *)pa) : swap_load(h,(void *)pa);
@@ -1058,7 +1059,7 @@ static int startup_reserve(struct startup_vector *v, unsigned extra)
      * is too expensive at the end of the available physical memory. */
     if (!heap_can_alloc(capacity)) capacity = need;
     if (!heap_can_alloc(capacity)) return -ENOMEM_;
-    char *text = realloc(v->text, capacity);
+    char *text = krealloc(MEM_PROCESS, v->text, capacity);
     if (!text) return -ENOMEM_;
     v->text = text;
     v->capacity = capacity;
@@ -1187,7 +1188,7 @@ static int image_page(struct elf_image *img, uint32_t va, int writeable, int is_
     }
     if (!user_pages_reserve(&img->pages, &img->capacity, img->n_pages + 1))
         return -ENOMEM_;
-    uintptr_t pa = ref ? 0 : proc_alloc_page(NULL);
+    uintptr_t pa = ref ? 0 : proc_alloc_page(NULL, MEM_USER);
     if (!ref && !pa)
         return -ENOMEM_;
     if (!ref && mmu_map_user(img->l2, page_va, pa, writeable) < 0) {
@@ -1255,7 +1256,7 @@ static int elf_load(struct elf_reader *src, unsigned stack_pages, struct elf_ima
     rc = elf_read(src, eh.phoff, load_phdrs, (unsigned)eh.phnum * sizeof(struct elf_phdr));
     if (rc)
         return rc;
-    img->l2 = proc_alloc_page(NULL);
+    img->l2 = proc_alloc_page(NULL, MEM_TABLE);
     if (!img->l2)
         return -ENOMEM_;
     int executable_entry=0;
@@ -1289,7 +1290,7 @@ static int elf_load(struct elf_reader *src, unsigned stack_pages, struct elf_ima
     if (cold) {
         unsigned bytes=sizeof(struct exec_backing)+cold*sizeof(struct backing_page);
         if (!heap_can_alloc(bytes)) {rc=-ENOMEM_;goto fail;}
-        img->back=malloc(bytes);
+        img->back=kmalloc(MEM_PROCESS, bytes);
         if (!img->back) {rc=-ENOMEM_;goto fail;}
         memset(img->back,0,bytes);
         img->back->refs=1; img->back->capacity=cold; img->back->drive=SD;
@@ -1298,7 +1299,7 @@ static int elf_load(struct elf_reader *src, unsigned stack_pages, struct elf_ima
         else {
             img->back->file=src->file; src->retain_file=1;
             if (!heap_can_alloc(PAGE_SIZE)) {rc=-ENOMEM_;goto fail;}
-            scratch=malloc(PAGE_SIZE);
+            scratch=kmalloc(MEM_PROCESS, PAGE_SIZE);
             if (!scratch) {rc=-ENOMEM_;goto fail;}
         }
     }
@@ -1446,9 +1447,9 @@ static int proc_fork_current(struct proc *parent)
     struct proc *child = proc_alloc();
     if (!child) return -ENOMEM_;
     int rc = -ENOMEM_;
-    child->kstack = proc_alloc_page(parent);
+    child->kstack = proc_alloc_page(parent, MEM_STACK);
     if (!child->kstack) goto fail;
-    child->l2_table = proc_alloc_page(parent);
+    child->l2_table = proc_alloc_page(parent, MEM_TABLE);
     if (!child->l2_table) goto fail;
     if (!user_pages_reserve(&child->user_pages, &child->page_capacity, parent->n_pages)) goto fail;
     child->anon_next = parent->anon_next;
@@ -1464,7 +1465,7 @@ static int proc_fork_current(struct proc *parent)
         }
         uintptr_t source = parent->user_pages[i].pa;
         if (!source) { rc = -EFAULT_; goto fail; }
-        uintptr_t pa = proc_alloc_page(parent);
+        uintptr_t pa = proc_alloc_page(parent, MEM_USER);
         if (!pa) { rc = -ENOMEM_; goto fail; }
         if (source & SWAPPED)
             rc = swap_load((unsigned)(source >> 1), (void *)pa);
@@ -1522,7 +1523,7 @@ static int spawn_image(struct elf_image *img, int tty, int ppid, const char *nam
         image_free(img);
         return -ENOMEM_;
     }
-    uintptr_t kstack = proc_alloc_page(NULL);
+    uintptr_t kstack = proc_alloc_page(NULL, MEM_STACK);
     if (!kstack) {
         image_free(img);
         free(p);
@@ -1616,7 +1617,7 @@ static int load_elf_path(const struct proc *owner, const char *cwd, const char *
     if (rc) return rc;
     fs_init();
     if (!heap_can_alloc(sizeof(FIL))) return -ENOMEM_;
-    FIL *file=malloc(sizeof *file);
+    FIL *file=kmalloc(MEM_PROCESS, sizeof *file);
     if (!file) return -ENOMEM_;
     memset(file,0,sizeof *file);
     FRESULT fr=f_open(file,native,FA_READ);
@@ -1704,8 +1705,8 @@ __attribute__((noinline, used)) int proc_create_user(const void *code, unsigned 
     struct proc *p = proc_alloc();
     if (!p)
         return -1;
-    p->kstack = proc_alloc_page(NULL);
-    p->l2_table = proc_alloc_page(NULL);
+    p->kstack = proc_alloc_page(NULL, MEM_STACK);
+    p->l2_table = proc_alloc_page(NULL, MEM_TABLE);
     if (!p->kstack || !p->l2_table) {
         if (p->kstack)
             page_free(p->kstack);
@@ -1717,7 +1718,7 @@ __attribute__((noinline, used)) int proc_create_user(const void *code, unsigned 
         goto fail;
     const uint8_t *src = (const uint8_t *)code;
     for (unsigned i = 0; i < code_pages; ++i) {
-        uintptr_t pa = proc_alloc_page(NULL);
+        uintptr_t pa = proc_alloc_page(NULL, MEM_USER);
         uint32_t va = USER_BASE + i * PAGE_SIZE;
         if (!pa || mmu_map_user(p->l2_table, va, pa, 0) < 0) {
             if (pa)
@@ -1736,7 +1737,7 @@ __attribute__((noinline, used)) int proc_create_user(const void *code, unsigned 
     }
     uint32_t stack_base = USER_BASE + USER_SPAN - stack_pages * PAGE_SIZE;
     for (unsigned i = 0; i < stack_pages; ++i) {
-        uintptr_t pa = proc_alloc_page(NULL);
+        uintptr_t pa = proc_alloc_page(NULL, MEM_USER);
         uint32_t va = stack_base + i * PAGE_SIZE;
         if (!pa || mmu_map_user(p->l2_table, va, pa, 1) < 0) {
             if (pa)
@@ -2932,7 +2933,7 @@ __attribute__((noinline)) static void handle_process_syscall(struct trapframe *t
             unsigned j = 0;
             while (j < i && current->user_pages[j].va != va) j++;
             if (j != i) continue;
-            uintptr_t pa = proc_take_frame(current, KEEP_RESERVE);
+            uintptr_t pa = proc_take_frame(current, KEEP_RESERVE, MEM_USER);
             if (!pa) break;
             if (!user_pages_reserve(&current->user_pages, &current->page_capacity, i + 1) ||
                 mmu_map_user(current->l2_table, va, pa, 1) < 0) {
@@ -4370,7 +4371,7 @@ static int new_tab(struct tab **result)
         ++tty;
         link = &(*link)->next;
     }
-    struct tab *tab = malloc(sizeof *tab);
+    struct tab *tab = kmalloc(MEM_TTY, sizeof *tab);
     if (!tab) return -ENOMEM_;
     memset(tab, 0, sizeof *tab);
     tab->buf.result = -1;
@@ -4389,7 +4390,7 @@ int ptm_open(struct proc *owner, int fd)
     if (rc < 0) return rc;
     tab->owner = owner->pid;
     tab->fd = fd;
-    struct pty *p = malloc(sizeof *p);
+    struct pty *p = kmalloc(MEM_TTY, sizeof *p);
     if (!p) { ptm_close(owner, fd); return -ENOMEM_; }
     tab->buf.pty = p;
     pty_init(p, 0, (struct winsize){24,80,0,0});
@@ -4527,7 +4528,7 @@ void tty_master(int tty, const char *cmd, char *reply)
         struct winsize size = {rows, cols, 0, 0};
         if (!t->pty) {
             if (t->job_live || sh->waiting_pid || t->in_count) return;
-            t->pty = malloc(sizeof *t->pty);
+            t->pty = kmalloc(MEM_TTY, sizeof *t->pty);
             if (!t->pty) { strcpy(reply, "ENOMEM"); return; }
             pty_init(t->pty, sh->pgid, size);
             if (sh->blocked && sh->tf->r[7] == SYS_READCMD) {

@@ -1,5 +1,6 @@
 /* Native TLS transport: raw lwIP, pinned wolfSSL, local trust and RTC.
  * No user data is sent until the full peer chain and hostname are verified. */
+#include "pios/memory.h"
 #include "https.h"
 #include "pios.h"
 #include "pios/proc.h"
@@ -127,7 +128,7 @@ static int load_ca(void)
                 if (used+1>=cap) {
                     unsigned next=cap ? cap*2 : 1024;
                     if (next <= cap) { rc=-1; break; }
-                    char *p=realloc(pem,next);
+                    char *p=krealloc(MEM_TLS, pem,next);
                     if (!p) {rc=-1;break;}
                     pem=p; cap=next;
                 }
@@ -137,7 +138,7 @@ static int load_ca(void)
             line[col]=0; col=0;
             if (!inside && !strcmp(line,begin)) {
                 inside=1; used=0;
-                if (cap<sizeof begin) { char *p=realloc(pem,1024); if(!p){rc=-1;break;} pem=p;cap=1024; }
+                if (cap<sizeof begin) { char *p=krealloc(MEM_TLS, pem,1024); if(!p){rc=-1;break;} pem=p;cap=1024; }
                 memcpy(pem,begin,sizeof begin-1); used=sizeof begin-1; pem[used++]='\n';
             } else if (inside && !strcmp(line,end)) {
                 pem[used]=0;

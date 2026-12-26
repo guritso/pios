@@ -1,4 +1,5 @@
 /* Multiple concurrent SSH connections, driven from the cooperative poll loop. */
+#include "pios/memory.h"
 #include "crypto/monocypher.h"
 #include "lwip/tcp.h"
 #include "lwip/stats.h"
@@ -213,7 +214,7 @@ static err_t incoming(void *arg, struct tcp_pcb *pcb, struct pbuf *p, err_t err)
         blocked++;
         return ERR_MEM;
     }
-    struct rx_block *block = malloc(sizeof *block + p->tot_len);
+    struct rx_block *block = kmalloc(MEM_SSH, sizeof *block + p->tot_len);
     if (!block) {
         blocked++;
         return ERR_MEM;
@@ -250,7 +251,7 @@ static err_t accept_client(void *arg, struct tcp_pcb *pcb, err_t err)
         tcp_abort(pcb);
         return ERR_ABRT;
     }
-    struct ssh_client *c = calloc(1, sizeof *c);
+    struct ssh_client *c = kcalloc(MEM_SSH, 1, sizeof *c);
     if (!c) {
         rejected++;
         problem("client allocation", ERR_MEM);

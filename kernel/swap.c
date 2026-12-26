@@ -1,6 +1,7 @@
 /* Volatile swap for user pages. No NOR or raw-LBA allocation. The SD
  * backing file is never reopened after a media error while pages depend
  * on it. Kernel, IRQ, MMU tables and DMA memory must not be passed here. */
+#include "pios/memory.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,13 +54,13 @@ static struct sd_tier *sd;
 static int sd_pinned;
 #define SWAP_ENTRY __attribute__((noinline, used))
 
-/* The board SDK's malloc exits if no free chunk fits. Do not call it in
- * that case. Also preserve one usable 32 KiB chunk for shells/FS/kernel,
+#include "../vendor/fpdoom/fpdoom/libc/chunk.h"
+/* Preserve one usable 32 KiB chunk for shells/FS/kernel,
  * even if the compressed pool has not reached its own ceiling yet. */
 static void *try_heap(unsigned bytes, unsigned *charged)
 {
 #ifdef __arm__
-    const unsigned hdr = 2 * sizeof(uintptr_t);
+    const unsigned hdr = sizeof(struct _mchunk);
     if (!heap_base || heap_bytes < hdr * 4 || heap_bytes > 4 * 1024 * 1024 ||
         heap_base > UINTPTR_MAX - heap_bytes) return NULL;
     uintptr_t cur = heap_base, end = heap_base + heap_bytes - hdr;
@@ -67,7 +68,7 @@ static void *try_heap(unsigned bytes, unsigned *charged)
     unsigned largest = 0, second = 0;
     while (cur < end) {
         intptr_t tag;
-        memcpy(&tag, (const void *)(cur + sizeof(void *)), sizeof tag);
+        memcpy(&tag, (const void *)(cur + hdr - sizeof(intptr_t)), sizeof tag);
         unsigned size = tag < 0 ? 0u - (unsigned)tag : (unsigned)tag;
         if (size < hdr || size % sizeof(void *) || size > end-cur) return NULL;
         if (tag > 0) {
@@ -78,7 +79,7 @@ static void *try_heap(unsigned bytes, unsigned *charged)
     }
     if (cur != end || largest < want ||
         (largest - want < 32768u + hdr && second < 32768u + hdr)) return NULL;
-    void *p = malloc(bytes);
+    void *p = kmalloc(MEM_SWAP, bytes);
     if (p && charged) {
         intptr_t tag;
         memcpy(&tag, (const unsigned char *)p - sizeof(void *), sizeof tag);
@@ -87,7 +88,7 @@ static void *try_heap(unsigned bytes, unsigned *charged)
     return p;
 #else
     if (charged) *charged = bytes;
-    return malloc(bytes);
+    return kmalloc(MEM_SWAP, bytes);
 #endif
 }
 

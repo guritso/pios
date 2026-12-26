@@ -1,3 +1,4 @@
+#include "pios/memory.h"
 #include <string.h>
 #include "pios.h"
 #include "pios/layout.h"
@@ -48,7 +49,7 @@ void mmu_init(void)
         for (unsigned i = 0x200; i < 0x900; ++i)
             ttb[i] = (i << 20) | L1_AP_SVC | L1_SECTION;
         uintptr_t vec_pa = page_alloc();
-        uintptr_t vec_l2 = page_alloc();
+        uintptr_t vec_l2 = page_alloc_for(MEM_TABLE);
         if (vec_pa && vec_l2) {
             ((uint32_t *)vec_l2)[0xf0] = (uint32_t)vec_pa | L2_AP_SVC | L2_CB | L2_SMALL;
             ttb[0xfff] = (uint32_t)vec_l2 | L1_COARSE;
@@ -75,7 +76,7 @@ void mmu_init(void)
 
 uintptr_t mmu_l2_alloc(void)
 {
-    return page_alloc();
+    return page_alloc_for(MEM_TABLE);
 }
 
 void mmu_l2_free(uintptr_t l2)

@@ -1,11 +1,13 @@
 #include <string.h>
 #include "pios/layout.h"
+#include "pios/memory.h"
 #include "pios/proc.h"
 
 enum { MAX_PHYS_PAGES = 1024 };
 
 static uintptr_t pool_base;
 static unsigned pool_total, pool_free;
+static uint8_t owners[MAX_PHYS_PAGES];
 static uint8_t bitmap[MAX_PHYS_PAGES / 8];
 
 void page_init(uintptr_t start, uintptr_t end)
@@ -24,11 +26,17 @@ void page_init(uintptr_t start, uintptr_t end)
     pool_total = pool_free = count;
 }
 
-uintptr_t page_alloc(void)
+__attribute__((noinline, used)) uintptr_t page_alloc(void)
+{
+    return page_alloc_for(MEM_OTHER);
+}
+
+uintptr_t page_alloc_for(enum mem_owner owner)
 {
     for (unsigned i = 0; i < pool_total; ++i) {
         if (!(bitmap[i >> 3] & (1u << (i & 7)))) {
             bitmap[i >> 3] |= (uint8_t)(1u << (i & 7));
+            owners[i] = owner;
             --pool_free;
             uintptr_t pa = pool_base + (uintptr_t)i * PAGE_SIZE;
             memset((void *)pa, 0, PAGE_SIZE);
@@ -53,3 +61,9 @@ void page_free(uintptr_t pa)
 
 unsigned page_free_count(void) { return pool_free; }
 unsigned page_total_count(void) { return pool_total; }
+
+void page_usage(unsigned *bytes)
+{
+    for (unsigned i = 0; i < pool_total; ++i)
+        if (bitmap[i >> 3] & (1u << (i & 7))) bytes[owners[i]] += PAGE_SIZE;
+}

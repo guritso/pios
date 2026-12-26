@@ -1,5 +1,6 @@
 /* Read-only /bin: a resident shell and authenticated package images.
  * An open descriptor keeps its original generation until the last close. */
+#include "pios/memory.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -128,7 +129,7 @@ int bin_alloc(unsigned size, struct bin_image **out)
         return -EINVAL_;
     const char *base = tmp_sd_path();
     unsigned bytes = base ? 0 : size;
-    struct bin_image *p = malloc(sizeof *p + bytes);
+    struct bin_image *p = kmalloc(MEM_PKG, sizeof *p + bytes);
     if (!p)
         return -ENOMEM_;
     memset(p, 0, sizeof *p);
@@ -233,7 +234,7 @@ int bin_verify(struct bin_image *p, const uint8_t expected[32])
             staging = NULL;
         }
         if (!p->blocks) {
-            p->blocks = malloc(((p->size + BIN_BLOCK - 1) / BIN_BLOCK) * BIN_DIGEST);
+            p->blocks = kmalloc(MEM_PKG, ((p->size + BIN_BLOCK - 1) / BIN_BLOCK) * BIN_DIGEST);
             if (!p->blocks) return -ENOMEM_;
         }
         int rc = disk_open(p);
@@ -406,7 +407,7 @@ int bin_publish(const char *name, int update, struct bin_image *p)
         if (i < 0) return i;
         if ((unsigned)i == capacity) {
             unsigned next = capacity + 8;
-            struct binding *grown = malloc(sizeof *grown * next);
+            struct binding *grown = kmalloc(MEM_PKG, sizeof *grown * next);
             if (!grown) return -ENOMEM_;
             if (capacity) memcpy(grown, installed, capacity * sizeof *grown);
             memset(grown + capacity, 0, (next - capacity) * sizeof *grown);
@@ -511,7 +512,7 @@ static int commit_bindings(void)
 {
     if (registry_failed || generation == UINT32_MAX) return -EIO_;
     unsigned bytes = sizeof(struct registry) + (capacity + 1) * sizeof(struct receipt);
-    struct registry *r = malloc(bytes + CHECK_BYTES);
+    struct registry *r = kmalloc(MEM_PKG, bytes + CHECK_BYTES);
     if (!r) return -ENOMEM_;
     memset(r, 0, bytes);
     r->magic = REG_MAGIC;
@@ -566,7 +567,7 @@ static int restore_one(const struct receipt *row)
     int rc = repo_proof(row->serial, row->name, &size, digest, version);
     if (rc) return rc;
     if (size > repo_limit()) return -ENOMEM_;
-    struct bin_image *p = malloc(sizeof *p);
+    struct bin_image *p = kmalloc(MEM_PKG, sizeof *p);
     if (!p) return -ENOMEM_;
     memset(p, 0, sizeof *p);
     p->size = size;

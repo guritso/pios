@@ -1,4 +1,4 @@
-struct _mchunk { struct _mchunk *prev; intptr_t size; };
+#include "chunk.h"
 struct _mfree { struct _mfree *next, *prev; };
 struct _mchunk *_heap;
 struct _mfree *_mfree0;
@@ -32,6 +32,7 @@ __attribute__((used,noinline)) void _malloc_init(void *addr, size_t size) {
 
 	// dummy chunk
 	chunk->prev = NULL;
+	chunk->owner = 0;
 	chunk->size = -(int)sizeof(struct _mchunk);
 	// empty space
 	chunk[1].prev = chunk;
@@ -70,6 +71,7 @@ __attribute__((used,noinline)) void* PREFIX(malloc)(size_t size) {
 		free_size = MFREE_SIZE(free);
 	} while (free_size < (intptr_t)size);
 
+	MFREE_CHUNK(free)->owner = 0;
 	prev = free->prev;
 	rem_size = free_size - size;
 	if (rem_size < MALLOC_MIN) {
@@ -216,6 +218,7 @@ void* PREFIX(realloc)(void *ptr, size_t size) {
 	}
 	new_ptr = PREFIX(malloc)(size - sizeof(struct _mchunk));
 	if (!new_ptr) return NULL;
+	MFREE_CHUNK(new_ptr)->owner = MFREE_CHUNK(ptr)->owner;
 	memcpy(new_ptr, ptr, chunk_size - sizeof(struct _mchunk));
 	PREFIX(free)(ptr);
 	return new_ptr;
@@ -226,3 +229,9 @@ dbl: malloc_err(1);
 #endif
 }
 
+
+void *heap_tag(void *ptr, unsigned owner)
+{
+    if (ptr) MFREE_CHUNK(ptr)->owner = owner;
+    return ptr;
+}

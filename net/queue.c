@@ -1,3 +1,4 @@
+#include "pios/memory.h"
 #ifdef PIOS_PAN
 #include "pan.h"
 #endif
@@ -115,7 +116,7 @@ void net_pkg_connect(uint32_t id, const char *url)
 {
     struct request *r = find(id);
     if (!r || !active(r) || !package_op(r->op) || r->url || strlen(url) >= MSG) return;
-    r->url = malloc(strlen(url) + 1);
+    r->url = kmalloc(MEM_NET, strlen(url) + 1);
     if (r->url) strcpy(r->url, url);
 #ifdef __arm__
     proc_net_wake(r->pid);
@@ -420,7 +421,7 @@ int net_call(int pid, int notify_local, unsigned op, const char *arg, char *out)
         if (!r) return -EAGAIN_;
         free(r->url);
     } else {
-        r = malloc(sizeof *r);
+        r = kmalloc(MEM_NET, sizeof *r);
         if (!r) return -ENOMEM_;
         r->next = requests;
         requests = r;

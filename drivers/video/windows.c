@@ -1,5 +1,6 @@
 /* One display session per physical seat. Only RGB565 storage, input transport and
  * process capabilities live here; window placement, decorations and key policy do not. */
+#include "pios/memory.h"
 #include <stdlib.h>
 #include <string.h>
 #include "pios.h"
@@ -106,14 +107,14 @@ int wm_open_client(struct proc *p,unsigned type)
     if(!server || !wm_descendant(p) || server->pgid==p->pgid) return -EACCES_;
     struct window *w=findwin(p->pid);
     if(!w) {
-        w=calloc(1,sizeof *w);
+        w=kcalloc(MEM_DISPLAY, 1,sizeof *w);
         if(!w) return -ENOMEM_;
         w->pid=p->pid; w->next=windows; windows=w;
     }
     if(type==FD_WFB) {
         if(w->video) return -EBUSY_;
         for(unsigned i=0;i<NPAGES;i++){
-            w->pages[i]=page_alloc();
+            w->pages[i]=page_alloc_for(MEM_DISPLAY);
             if(!w->pages[i]) {
                 free_pages(w);
                 if(!w->input) drop(w);

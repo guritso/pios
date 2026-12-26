@@ -331,6 +331,29 @@ class ProcTests(unittest.TestCase):
             self.assertEqual(after - before, 4)
         self.assertEqual(text.count("VmSwap: 0 kB"),2)
 
+    def test_memory_accounts(self):
+        def snapshot():
+            n = self.call("memory_report",self.buf,512)
+            self.assertTrue(0 < n < 512)
+            lines = bytes(self.cpu.mem_read(self.buf,n)).decode().splitlines()
+            rows = {name: (int(h),int(p)) for name,h,p in
+                    (line.split() for line in lines[1:])}
+            self.assertEqual(self.call("ram_usage_bytes",self.buf,self.buf+4),1)
+            used = int.from_bytes(self.cpu.mem_read(self.buf,4),"little")
+            self.assertEqual(sum(h+p for h,p in rows.values()),used)
+            return rows
+        before = snapshot()
+        code,entry = compile_user("void _start(void) { sys_exit(0); }")
+        pid = self.spawn(code,entry)
+        live = snapshot()
+        self.assertGreater(live["process"][0],before["process"][0])
+        self.assertGreater(live["user"][1],before["user"][1])
+        for k in ("pagetable","kstack"):
+            self.assertEqual(live[k][1]-before[k][1],4096)
+        self.call("proc_run")
+        self.assertEqual(self.wait(pid),0)
+        self.assertEqual(snapshot(),before)
+
     def test_heap_exhaustion(self):
         p = self.call("malloc", 64)
         self.assertTrue(p)

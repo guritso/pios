@@ -1,3 +1,4 @@
+#include "pios/memory.h"
 #include <string.h>
 #include "pios/bin.h"
 #include "pios/proc.h"
@@ -161,7 +162,7 @@ int store_load(const char *path, uint8_t **data, unsigned *size)
     FRESULT fr = f_open(&store_file, path, FA_READ);
     if (fr) return fs_errno(fr);
     unsigned len = f_size(&store_file);
-    uint8_t *buf = len && len <= heap_bytes ? malloc(len) : NULL;
+    uint8_t *buf = len && len <= heap_bytes ? kmalloc(MEM_PKG, len) : NULL;
     UINT n = 0;
     if (buf) fr = f_read(&store_file, buf, len, &n);
     FRESULT close = f_close(&store_file);

@@ -1,3 +1,4 @@
+#include "pios/memory.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -426,6 +427,7 @@ static int virtual_kind(const char *rooted)
         return INFO_VERSION;
     if (!strcmp(rooted, "/proc/uptime"))
         return INFO_UPTIME;
+    if (!strcmp(rooted, "/proc/memstat")) return INFO_MEMSTAT;
     if (!strcmp(rooted, "/proc/meminfo"))
         return INFO_MEMINFO;
     if (!strcmp(rooted, "/proc/tasks"))
@@ -792,7 +794,7 @@ int fd_open(struct proc *p, const char *path, int flags)
         if (fd < 0)
             return fd;
         memset(v, 0, sizeof *v);
-        if (kind == INFO_STATUS || kind == INFO_CONSOLE_ACTIONS || kind == INFO_BATTERY
+        if (kind == INFO_MEMSTAT || kind == INFO_STATUS || kind == INFO_CONSOLE_ACTIONS || kind == INFO_BATTERY
 #ifdef PIOS_PAN
             || kind == INFO_AUDIO
 #endif
@@ -806,10 +808,18 @@ int fd_open(struct proc *p, const char *path, int flags)
                            kind == INFO_AUDIO ? AUDIO_STATS_CAP :
 #endif
                            CONSOLE_SNAPSHOT_CAP;
-            v->snapshot = malloc(cap);
+            v->snapshot = kmalloc(MEM_FS, cap);
             if (!v->snapshot)
                 return -ENOMEM_;
-            v->snapshot_len = kind == INFO_STATUS ? proc_status_snapshot(status_target, v->snapshot, cap) :
+            if (kind == INFO_MEMSTAT) {
+                int len = memory_report(v->snapshot, cap);
+                if (len < 0) {
+                    free(v->snapshot);
+                    v->snapshot = NULL;
+                    return len;
+                }
+                v->snapshot_len = len;
+            } else v->snapshot_len = kind == INFO_STATUS ? proc_status_snapshot(status_target, v->snapshot, cap) :
                               kind == INFO_BATTERY ? battery_snapshot(v->snapshot) :
 #ifdef PIOS_PAN
                               kind == INFO_AUDIO ? audio_snapshot(v->snapshot, cap) :
@@ -1157,7 +1167,7 @@ static int fd_getdents_meta(struct proc *p, int fd, char *name, uint32_t cap, in
     struct kdir *d = &kdirs[e->index];
     if (d->kind != KDIR_FAT) {
         static const char *const root_names[] = {"tmp", "sd", "internal", "stock", "proc", "bin", "etc", "dev", "root"};
-        static const char *const proc_names[] = {"version", "uptime", "meminfo",
+        static const char *const proc_names[] = {"version", "uptime", "meminfo", "memstat",
                                                  "tasks",   "net",    "kmsg", "console-actions", "battery"
 #ifdef PIOS_PAN
                                                  , "audio"
@@ -1278,7 +1288,7 @@ int fd_pipe(struct proc *p, int out[2])
     int rfd = alloc_fd(p);
     if (rfd < 0)
         return rfd;
-    uintptr_t page = page_alloc();
+    uintptr_t page = page_alloc_for(MEM_FS);
     if (!page) {
         free_fd_slot(p, rfd);
         return -ENOMEM_;

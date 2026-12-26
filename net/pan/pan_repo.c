@@ -1,3 +1,4 @@
+#include "pios/memory.h"
 #include "pan.h"
 #include "pan_repo.h"
 #include "crypto/monocypher.h"
@@ -239,7 +240,7 @@ static int job_append(const uint8_t *src, unsigned len)
             unsigned cap = job.cap ? job.cap * 2 : 4096u;
             if (cap < need) cap = need;
             if (cap > job.max_size) cap = job.max_size;
-            uint8_t *next = realloc(job.buf, cap);
+            uint8_t *next = krealloc(MEM_PKG, job.buf, cap);
             if (!next) { job.overflow = 1; return -1; }
             job.buf = next;
             job.cap = cap;
