@@ -98,8 +98,8 @@ invalid route readback or calibration timeout stops the stream; a
 failed DMA stop or restoration quarantines the local backend rather
 than reusing uncertain resources. No microphone or ADC path is opened.
 Mono is duplicated; stereo lanes follow physical DAC0/DAC1 rather than
-asserting two speakers. The proven conservative PCM scale of 1/4 and
-stock analog Normal profile are retained at every supported rate.
+asserting two speakers. At 100% the DMA lanes receive unattenuated S16 samples at every rate.
+The stock analog Normal profile is unchanged.
 44.1/48 kHz and the other documented DAC_FS_MODE rates are validated in
 the ARM MMIO fixture here, not claimed to have passed an acoustic test.
 On close the local driver drains remaining PCM and two zero banks
@@ -138,11 +138,11 @@ settings independently of any PCM owner:
     audio mute on
     audio mute off
 
-The volume range is 0–100, with 100 preserving the previous PCM amplitude.
+The volume range is 0–100, with 100 preserving the input PCM amplitude.
 Zero volume preserves playback timing and queue backpressure; explicit mute
 retains the existing discard semantics. Linear fixed-point scaling is applied
-once, as PCM is consumed, for the speaker or Bluetooth backend. The speaker's
-conservative hardware attenuation remains unchanged. Samples already delivered
+once, as PCM is consumed, for the speaker or Bluetooth backend. For local playback, 25% now matches the old
+100% digital amplitude. Analog gain and Bluetooth scaling are unchanged. Samples already delivered
 to an output cannot be withdrawn.
 
 Settings use the guarded FAT replacement protocol in

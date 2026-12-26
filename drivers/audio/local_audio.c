@@ -129,7 +129,7 @@ unsigned local_pcm_snapshot(char *out, unsigned cap)
 }
 
 /* Datasheet DAC_SRC_CTL §11.5.2.4, modes 10/6/5/3/2/1.
- * All six rates use the same bypassed signal path and quarter-scale
+ * All six rates use the same bypassed signal path and unity-gain
  * PCM as the confirmed 8 kHz speaker route. No experimental filters. */
 static unsigned rate_mode(unsigned rate)
 {

@@ -617,14 +617,14 @@ static void hw_submit(const int16_t samples[BLOCK_SAMPLES], const int16_t *other
        source and fixed DAC port, 320-byte hardware-request fragments.
        One fragment per block here so close/mute never strand 100 ms. */
     for(unsigned i=0;i<BLOCK_SAMPLES;++i) {
-        int s=samples[i]/4;
+        int s=samples[i];
         dma_pcm[0][i]=(int16_t)s;
         if(s) ++pathdiag.nz;
         unsigned peak=(unsigned)(s<0?-s:s);
         if(peak>pathdiag.peak) pathdiag.peak=peak;
         if(other) {
             int a=s;
-            s=other[i]/4; dma_pcm[1][i]=(int16_t)s;
+            s=other[i]; dma_pcm[1][i]=(int16_t)s;
             if(s) ++pathdiag.nz;
             peak=(unsigned)(s<0?-s:s); if(peak>pathdiag.peak) pathdiag.peak=peak;
             if(a && !s) ++pathdiag.port0;

@@ -163,14 +163,14 @@ try:
     assert word(VBC+0x18)&0xe000==0xe000 and word(VBC+0x1c4)&3==2
     assert word(DAC+8)&0x198==0x180 and word(VBC+0x48)&0xfff==0x17f
     samples[0].clear(); samples[1].clear()
-    pcm=[1000,-2000,12,-16]
+    pcm=[32767,-32768,1,-1]
     v.cpu.mem_write(v.buffer,struct.pack('<4h',*pcm))
     assert v.call('audio_write',v.buffer,8)==8
     ready()
     pos(80); poll(40); poll(40); assert not samples[0]
     pos(152); poll(49); assert not samples[0]
     pos(0); poll(50)
-    expected=[250,(-500)&0xffff,3,(-4)&0xffff]+[0]*156
+    expected=[32767,32768,1,65535]+[0]*156
     assert samples[0]==samples[1]==expected
     # The actual physical console dispatcher consumes a held # without
     # repeats. Its release must not leak, including when the owner exits.
@@ -228,7 +228,7 @@ try:
             rc=v.call('audio_write',v.buffer,2*min(160,5760-total))
             if rc!=2**32-11: total+=rc//2
         assert len(samples[0])==len(samples[1])==(delta//20)*160
-    assert total==5760 and samples[0]==samples[1]==[250]*5760
+    assert total==5760 and samples[0]==samples[1]==[1000]*5760
     assert not cpu_nonzero and submitted[-1][1]==submitted[-2][1]
     abort_stream()
     assert word(GATE)==0 and not any(map(word,requests))
@@ -240,7 +240,7 @@ try:
             report=head+v.command('cat /proc/audio '+off.rstrip(']'))
         assert 'blocks=36' in report and 'sent=5760' in report and 'wraps=36' in report,report
         assert 'dt_ms=20 irq_before=1 after=1' in report,report
-        assert 'dma=36/36 nz=5760 peak=250' in report,report
+        assert 'dma=36/36 nz=5760 peak=1000' in report,report
         assert 'pa=6f00' in report and 'before=4044/1c0 mix=12' in report,report
         assert 'sdm1=8 adloop=0 mute_hw=0 seen=5' in report,report
         assert 'board_idle13a8 before=1004 after=1004 play=1004 reads=7' in report,report
@@ -259,8 +259,8 @@ try:
     assert v.call('audio_write',v.buffer,16)==16
     assert v.call('audio_set_channels',7,1)==2**32-16
     pos(128); poll(26); pos(0); poll(30)
-    assert samples[0][-160:]==[300,0,100,150]+[0]*156
-    assert samples[1][-160:]==[0,(-200)&65535,100,(-150)&65535]+[0]*156
+    assert samples[0][-160:]==[1200,0,400,600]+[0]*156
+    assert samples[1][-160:]==[0,(-800)&65535,400,(-600)&65535]+[0]*156
     assert submitted[-1][1]!=submitted[-2][1]
     abort_stream()
     # All documented shared PCM API rates. Bypass remains identical to
@@ -287,7 +287,7 @@ try:
         # reaches the right lane and left lane independently.
         expected=rate*200//(160*1000)
         assert len(samples[0])==len(samples[1])==expected*160,(rate,expected,len(samples[0]))
-        assert samples[0]==[200]*(expected*160) and samples[1]==[300]*(expected*160)
+        assert samples[0]==[800]*(expected*160) and samples[1]==[1200]*(expected*160)
         assert frames>=expected*160
         assert v.call('audio_set_rate',7,8000 if rate!=8000 else 16000)==2**32-16
         abort_stream();v.call('free',pcm)
@@ -303,7 +303,7 @@ try:
     assert v.call('audio_open',9)==2**32-16
     for delta in range(0,81,5):
         pos(8*delta%160);poll(10+delta)
-    assert samples[0]==samples[1]==[200]*160+[0]*320
+    assert samples[0]==samples[1]==[800]*160+[0]*320
     assert not word(VBC+0x18)&0x8000 and word(GATE)==0
     assert v.call('audio_open',9)==0
     v.call('audio_close')

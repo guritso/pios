@@ -12,8 +12,7 @@ enum { AUDIO_CTL_VOLUME_GET=0x4110, AUDIO_CTL_VOLUME_SET, AUDIO_CTL_MUTE_GET,
 enum { AUDIO_OUTPUT_SPEAKER, AUDIO_OUTPUT_BLUETOOTH };
 enum { AUDIO_ROUTE_NONE, AUDIO_ROUTE_SPEAKER, AUDIO_ROUTE_BLUETOOTH };
 #ifdef PIOS_AUDIO_DRIVER
-/* Linear fixed-point user gain. The local hardware's existing /4 safety
- * attenuator remains independent; 100% equals the previous output. */
+/* Linear Q15 gain, applied once before output. 100% preserves S16 PCM. */
 extern unsigned audio_pcm_gain;
 static inline int16_t audio_scale_pcm(int16_t sample,unsigned gain)
 {
