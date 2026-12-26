@@ -1,6 +1,5 @@
 /* Opt-in physical level check, not a recorder: no file, replay, network
- * or persistent sample data. Run locally only after explicitly enabling
- * the microphone and telling the device owner. */
+ * or persistent sample data. Run locally with owner confirmation on stdin. */
 #include "user.h"
 #include "pios/mic.h"
 static void say(const char *s){unsigned n=0;while(s[n])++n;sys_write(1,s,n);}
@@ -25,8 +24,8 @@ static int measure(int fd,const char *name)
         }
         count+=frames;
     }
-    say(" frames=");num(count);say(" peak=");num(peak);
-    say(" mean_abs=");num(count?mean_sum/count:0);say("\n");
+    say(" n=");num(count);say(" peak=");num(peak);
+    say(" avg=");num(count?mean_sum/count:0);say("\n");
     return count>=16000u?0:-ETIMEDOUT_;
 }
 void _start(void)
@@ -35,16 +34,26 @@ void _start(void)
     if(svc3(SYS_AUDIO_CONTROL,MICIO_GET,(uintptr_t)&state,sizeof state)<0||state.version!=MIC_INFO_VERSION){
         say("Microphone API unavailable\n");sys_exit(1);
     }
-    if(!state.enabled){say("Enable microphone in System first.\n");sys_exit(2);}
-    say("Level check only. Stay quiet until the speaking prompt.\n");
+    say("Mic level test, no file.\nOK to enable and test.\nQuiet until Speak now.\n");
+    char key=0;
+    if(sys_read(0,&key,1)!=1 || (key!='\n' && key!='\r'))sys_exit(2);
+    int temporary=!state.enabled;
+    if(temporary && svc3(SYS_AUDIO_CONTROL,MICIO_ENABLE,1,0)<0){
+        say("Mic enable failed\n");sys_exit(2);
+    }
     int fd=sys_open(MIC_DEVICE,O_RDONLY);
-    if(fd<0){say("Cannot open microphone\n");sys_exit(3);}
+    if(fd<0){
+        if(temporary)svc3(SYS_AUDIO_CONTROL,MICIO_ENABLE,0,0);
+        say("Cannot open microphone\n");sys_exit(3);
+    }
     int rc=svc3(SYS_IOCTL,fd,0x4103,8000);
     if(!rc)rc=measure(fd,"Quiet: ");
     if(!rc){say("Speak now for 2 seconds.\n");rc=measure(fd,"Speech: ");}
     sys_close(fd);
+    if(temporary && svc3(SYS_AUDIO_CONTROL,MICIO_ENABLE,0,0)<0)
+        say("Mic disable failed\n");
     if(!svc3(SYS_AUDIO_CONTROL,MICIO_GET,(uintptr_t)&state,sizeof state)){
-        say("Discontinuities=");num(state.overruns);say(" active=");num(state.active);say("\n");
+        say("Drops=");num(state.overruns);say(" active=");num(state.active);say("\n");
     }
     sys_exit(rc?4:0);
 }

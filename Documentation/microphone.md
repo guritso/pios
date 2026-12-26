@@ -120,9 +120,10 @@ never reach audio hardware. Successful physical microphone capture on
 another SC6531E board is evidence of the register mapping, not acoustic
 proof on this Vita; physical validation is still necessary.
 
-For a physical check, explicitly enable input in System while the
-owner is present and execute the opt-in local `micprobe.elf` helper
-(`make build/micprobe.elf`). It reads roughly 2 seconds of quiet,
+For a physical check, execute the opt-in local `micprobe.elf` helper
+(`make build/micprobe.elf`). Press OK locally to confirm. If access was off, the probe enables it
+for the check and disables it on normal exit. After an interrupted probe,
+check permission in System or reboot to reset it. It reads 2 seconds of quiet,
 prompts the owner to speak, then reads 2 seconds of speech. It displays
 only sample count, peak and mean absolute level plus discontinuities;
 it stores no recording and does not play anything. A meaningful
