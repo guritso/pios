@@ -64,7 +64,16 @@ class Board:
         if op==5: reply=(self.sr1 | int(self.wel)<<1)<<24
         elif op==6: self.wel=True
         elif op==0x9f: reply=0xef401600
-        elif op==0x5a: reply=int.from_bytes(self.parameters[offset>>8],'big')
+        elif op==0x35: reply=0x02000000
+        elif op in (3,11,0x5a):
+            types=self.word(SFC+112)
+            if types==0x9901:
+                assert op!=3
+                offset >>= 8
+            else:
+                assert types==(0x9101 if op==3 else 0x19101),hex(types)
+            data=self.parameters[offset] if op==0x5a else self.flash[offset:offset+4]
+            reply=int.from_bytes(data,'big')
         elif op in (2,32):
             assert self.wel and ab.SIZE<=offset<3*ab.SIZE
             self.wel=False

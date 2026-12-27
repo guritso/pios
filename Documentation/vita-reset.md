@@ -167,3 +167,11 @@ of SFDP support. The probe continued into PiOS and USB reported BT=1.
 The reset driver now rejects unexpected SR1 bits even with valid SFDP.
 Unicorn reproduces both observations together and separately, checking
 that a confirmed bank wins and no write-enable request is issued.
+
+The extended probe reads SR2 (35h) and compares mapped words at offsets
+0 and 36 with normal (03h) and fast (0Bh) reads. Fast and SFDP (5Ah)
+queries compare a four-byte address/dummy transfer with independent
+three-byte address and one-byte dummy transfers. A matching fast read
+checks framing but cannot prove SFDP support. The probe logs raw status
+without changing protection. The reset loader retains its original SFDP
+format and strict status and geometry requirements.

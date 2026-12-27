@@ -7,9 +7,9 @@
 #include "sfc.h"
 #include "sfc_poll.h"
 
-static int query(unsigned op, unsigned addr, unsigned *out)
+static int query(unsigned op, unsigned addr, unsigned *out, unsigned split)
 {
-    if(op!=5 && op!=0x9f && op!=0x5a) return -1;
+    if(op!=5 && op!=0x9f && op!=0x5a && op!=3 && op!=11 && op!=0x35) return -1;
     sfc_base_t *s=SFC_BASE;
     unsigned mask=sfc_poll_begin();
     unsigned saved=s->cmd_set;
@@ -18,11 +18,18 @@ static int query(unsigned op, unsigned addr, unsigned *out)
     s->cmd[0]=op;
     s->cmd[7]=0;
     s->type_info[0]=SFC_TYPEINFO(1,1,WRITE,0);
-    if(op==0x5a){
+    if(op==3 || (split && (op==11 || op==0x5a))){
+        s->cmd[1]=addr;
+        s->type_info[0]|=SFC_TYPEINFO(1,3,WRITE,1)<<8;
+        if(op!=3){
+            s->cmd[2]=0;
+            s->type_info[0]|=SFC_TYPEINFO(1,1,WRITE,0)<<16;
+        }
+    } else if(op==0x5a || op==11){
         s->cmd[1]=addr<<8;
         s->type_info[0]|=SFC_TYPEINFO(1,4,WRITE,1)<<8;
     }
-    unsigned len=op==5?1:op==0x9f?3:4;
+    unsigned len=(op==5 || op==0x35)?1:op==0x9f?3:4;
     s->type_info[1]=(uint32_t)SFC_TYPEINFO(1,len,READ,0)<<24;
     s->type_info[2]=0;
     s->int_clr=1;
@@ -37,25 +44,36 @@ static int query(unsigned op, unsigned addr, unsigned *out)
 static void inspect(void)
 {
     unsigned id=0,sr=0,again=0,raw=0;
-    if(query(5,0,&sr)||query(0x9f,0,&id)||query(0x9f,0,&again)){
+    if(query(5,0,&sr,0)||query(0x9f,0,&id,0)||query(0x9f,0,&again,0)){
         puts("PROBE SFC timeout");
         return;
     }
     printf("PROBE JEDEC=%06x repeat=%06x SR1=%02x\n",id>>8,again>>8,sr>>24);
     fflush(stdout);
-    if(query(0x5a,0,&raw) || raw!=0x53464450){
-        printf("PROBE SFDP unavailable raw=%08x\n",raw);
-        return;
+    if(query(0x35,0,&raw,0)) return;
+    printf("PROBE SR2=%02x\n",raw>>24);
+    for(unsigned addr=0;addr<=36;addr+=36){
+        unsigned slow,fast,separate;
+        if(query(3,addr,&slow,0) || query(11,addr,&fast,0) ||
+           query(11,addr,&separate,1)) return;
+        printf("PROBE addr=%x mapped=%08x slow=%08x fast=%08x split=%08x\n",
+               addr,REG32(NOR_MAP+addr),__builtin_bswap32(slow),
+               __builtin_bswap32(fast),__builtin_bswap32(separate));
     }
+    unsigned alt;
+    if(query(0x5a,0,&raw,0) || query(0x5a,0,&alt,1)) return;
+    printf("PROBE SFDP packed=%08x split=%08x\n",raw,alt);
+    unsigned split=raw!=0x53464450;
+    if(split && alt!=0x53464450) return;
     unsigned ptr=0;
     for(unsigned i=0;i<16;i+=4){
-        if(query(0x5a,i,&raw)) return;
+        if(query(0x5a,i,&raw,split)) return;
         printf("PROBE SFDP %02x=%08x\n",i,__builtin_bswap32(raw));
         if(i==12) ptr=__builtin_bswap32(raw)&0xffffff;
     }
     if(ptr<16 || ptr>0xffffbf) return;
     for(unsigned i=0;i<16;i++){
-        if(query(0x5a,ptr+4*i,&raw)) return;
+        if(query(0x5a,ptr+4*i,&raw,split)) return;
         printf("PROBE BFPT %02u=%08x\n",i+1,__builtin_bswap32(raw));
     }
 }
