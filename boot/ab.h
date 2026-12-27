@@ -13,3 +13,16 @@ struct ab_slot ab_inspect(const uint8_t *base, uint32_t capacity, const uint8_t 
 int ab_select(struct ab_slot a, struct ab_slot b, int confirmed_only);
 int ab_choose(const uint8_t *a, const uint8_t *b, uint32_t size,
               const uint8_t *key, int confirmed_only);
+
+/* Disjoint memory-mapped slots. Board callbacks return zero after durable
+ * completion and cache invalidation. Erase must cover only the named slot.
+ * All calls are serialized, with RAM buffers outside both slots. */
+struct ab_device {
+    const uint8_t *slot[2], *key;
+    uint32_t capacity;
+    int (*erase)(unsigned slot);
+    int (*program)(unsigned slot, uint32_t offset, const uint8_t *data, uint32_t n);
+};
+int ab_install(const struct ab_device *, const uint8_t *image, uint32_t size);
+int ab_load(const struct ab_device *, uint8_t *ram, uint32_t available, uint32_t *version);
+int ab_confirm(const struct ab_device *, unsigned running, uint32_t version);

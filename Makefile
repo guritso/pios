@@ -305,7 +305,7 @@ AB_DEPS = $(AB_SRC) boot/ab.h crypto/monocypher.h
 build/libpios-ab.so: $(AB_DEPS) | build
 	cc $(FLAGS) -fPIC -shared $(AB_SRC) -o $@
 build/ab-arm.elf: $(AB_DEPS) vendor/fpdoom/fpdoom/asmcode.s | build
-	clang --target=arm-none-eabi -march=armv5te -marm -Oz -I. -ffreestanding -ffunction-sections -fdata-sections -nostdlib -fuse-ld=lld -Wl,-Ttext=0x10000,--entry=ab_choose,--gc-sections $(AB_SRC) vendor/fpdoom/fpdoom/asmcode.s -o $@
+	clang --target=arm-none-eabi -march=armv5te -marm -Oz -I. -ffreestanding -ffunction-sections -fdata-sections -nostdlib -fuse-ld=lld -Wl,-Ttext=0x10000,--entry=ab_choose,--undefined=ab_load,--undefined=ab_install,--undefined=ab_confirm,--gc-sections $(AB_SRC) vendor/fpdoom/fpdoom/asmcode.s -o $@
 check-boot-ab: boot-ab
 	$(PY) tests/boot_ab.py
 

@@ -50,6 +50,65 @@ class BootTest(unittest.TestCase):
         self.a = ab.sign(b"stable", 1, self.seed)
         self.b = ab.sign(b"trial", 2, self.seed)
         self.slots.install(self.a, True)
+    def test_mapped_flash(self):
+        import ctypes as c
+        u, p = c.c_uint32, c.c_void_p
+        erase = c.CFUNCTYPE(c.c_int, u)
+        program = c.CFUNCTYPE(c.c_int, u, u, p, u)
+
+        class Device(c.Structure):
+            _fields_ = [('slots', p*2), ('key', c.c_char_p), ('cap', u),
+                        ('erase', erase), ('program', program)]
+
+        stable = self.slots.read(0)
+        banks = [c.create_string_buffer(stable), c.create_string_buffer(ab.EMPTY)]
+        addresses = (p*2)(*map(c.addressof, banks))
+        fail = None
+
+        @erase
+        def clear(i):
+            c.memset(addresses[i], 255, ab.SIZE)
+            return 0
+
+        @program
+        def write(i, off, src, n):
+            if i != 1 or off+n > ab.SIZE:
+                return -1
+            c.memmove(addresses[i]+off, src, n//2 if off == fail else n)
+            return -1 if off == fail else 0
+
+        d = c.byref(Device(addresses, self.key, ab.SIZE, clear, write))
+        lib = self.slots.lib
+        ram, version = c.create_string_buffer(32), u()
+
+        def load():
+            return lib.ab_load(d, ram, len(ram), c.byref(version))
+
+        for fail in (0, ab.END, ab.END+ab.PAGE, ab.END+2*ab.PAGE, None):
+            clear(1)
+            rc = lib.ab_install(d, self.b, len(self.b))
+            if fail in (0, ab.END):
+                self.assertEqual(rc, -1)
+            else:
+                self.assertEqual(rc, 1)
+            selected = load()
+            if selected == 1:
+                self.assertEqual((ram.raw[:5], version.value), (b'trial', 2))
+                self.assertEqual(load(), 0)
+                self.assertEqual(ram.value, b'stable')
+            else:
+                self.assertIsNotNone(fail)
+                self.assertEqual(selected, 0)
+            self.assertEqual(banks[0].raw[:ab.SIZE], stable)
+
+        for fail in (ab.END+2*ab.PAGE, None):
+            clear(1)
+            self.assertEqual(lib.ab_install(d, self.b, len(self.b)), 1)
+            self.assertEqual(load(), 1)
+            self.assertEqual(lib.ab_confirm(d, 1, 99), -1)
+            self.assertEqual(lib.ab_confirm(d, 1, 2), -1 if fail else 0)
+            self.assertEqual(load(), 0 if fail else 1)
+
 
     def test_trial_and_rollback(self):
         s = self.slots
