@@ -112,3 +112,26 @@ The physical NOR layout, reset and RAM initialization, watchdog,
 power-safe flash programming, protected trust root, independent entropy,
 Bluetooth firmware provisioning and transfer of control remain open.
 Do not flash the ELF, slot, bundle, or current pios.bin to the device.
+
+## Mapped slot backend
+
+The freestanding interface in boot/ab.h assumes two disjoint, equal-sized
+mapped NOR regions and a trusted public key. The platform owns the erase
+and program operations, synchronization and cache invalidation. It must
+split writes at physical page boundaries and keep the loader and source
+buffer outside the erase range. It must prohibit updates while running
+a trial and supply the running slot and version from a trusted handoff.
+
+* ab_install requires a confirmed baseline and a newer signed release.
+  It verifies the input, erases and checks the other slot, programs the
+  bundle, verifies mapped readback and writes the commit marker last.
+* ab_load copies the payload into bounded RAM, verifies its digest and
+  records an attempt before returning the chosen slot and release number.
+  The board must transfer control only on success. A reset before confirmation
+  selects the prior confirmed release.
+* ab_confirm accepts only a matching attempted slot. The platform decides
+  when health checks have passed.
+
+The host test injects torn payload and marker writes into memory arrays.
+ARM compilation includes these entry points. The Unicorn selector test
+covers slot choice. A concrete SC6531E NOR backend is still required.

@@ -73,3 +73,45 @@ index and `pkg -Sl [PAGE]` to browse it. With the SD-backed store mounted,
 the index and installed packages return after reboot; sync again only when
 you want a newer index. The development catalog operations above apply
 when no source is configured.
+
+## Persistent layout v2
+
+The kernel builds the root namespace. The card provides /etc, /root,
+/home, /boot, /mnt, /usr and /var. /usr/bin and /bin share one verified
+executable namespace. Resident commands are visible there even without
+a card. Installed packages have named ELF files on the card in usr/bin.
+An arbitrary file copied there does not become an installed command.
+The two alternating registries and signed catalog snapshots live in
+var/lib/pkg. A numbered ELF may back a pending publication or an older
+process until it closes its executable. FAT power loss can still damage
+metadata. Keep a backup.
+
+Fresh cards with a configured repository initialize the new store.
+Legacy cards use PIOS-TMP/PKG until var/lib/pkg/V2.READY is published.
+Use a verified partition backup, not a whole-disk image. The following
+example checks a backup, migrates a disposable copy and finally applies
+the same plan to the mounted offline card. Use an exclusive mount.
+The copy step can run fsck.fat -a on the disposable image.
+
+```sh
+make boot-ab
+migrate() {
+    uv run --no-project --with pyfatfs --with 'setuptools<81' python tools/migrate_card.py "$@"
+}
+migrate backup.img
+cp --sparse=always backup.img trial.img
+migrate trial.img --apply
+migrate backup.img --mount /path/to/mounted/card --apply
+```
+
+The publisher key comes from ~/.config/pios/repository.json. All signed
+snapshots and active ELF digests must verify. Keep the old store for
+recovery. Old kernels continue to use it and cannot see later changes.
+Do not alternate package writes between the two layouts.
+
+For an optional signed multicall package, build app-coreutils in
+pios-repository, publish coreutils.elf through the normal signing workflow
+and use pkg -Sy coreutils. The aliases are listed in include/pios/coreutils.def.
+Removing the package restores the resident commands. Administrative commands
+and sh stay embedded. Test the package with PIOS_COREUTILS_ELF pointing to
+the built ELF when running tests/repository.py.
