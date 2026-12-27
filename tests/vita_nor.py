@@ -1,0 +1,189 @@
+"""Execute the ARM reset vector and both RAM stages with modeled SFC and ADI."""
+import struct
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from unicorn import UC_HOOK_CODE, Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_MEM_WRITE
+from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_PC, UC_ARM_REG_LR, UC_ARM_REG_SP, UC_CPU_ARM_926
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
+import boot_ab as ab
+from vita_nor import compose
+
+BASE=0x10000000
+RAM=0x14000000
+SFC=0x20a00000
+ADI=0x82000000
+HANDOFF=0x143b0000
+ROOT=Path('build-vita')
+pack=lambda value: struct.pack('<I',value)
+
+
+class Board:
+    def __init__(self, image, chip=6):
+        self.flash=bytearray(image)
+        self.writes=[]
+        self.wel=False
+        self.parameters={0:b'SFDP',8:bytes([0,6,1,16]),12:bytes([32,0,0,255]),
+                         32:pack(0x2001),36:pack(0x1ffffff),72:pack(128)}
+        cpu=self.cpu=Uc(UC_ARCH_ARM,UC_MODE_ARM)
+        cpu.ctl_set_cpu_model(UC_CPU_ARM_926)
+        for start,size in [(0,0x400000),(BASE,0x400000),(RAM,0x400000),
+                           (0x40000000,0x10000),(0x20000000,0x1000),
+                           (0x20500000,0x1000),(0x8b000000,0x3000),
+                           (0x8d200000,0x1000),(SFC,4096),(ADI,8192)]:
+            cpu.mem_map(start,size)
+        for base in (0,BASE):
+            cpu.mem_write(base,bytes(image))
+        cpu.mem_write(RAM+1,bytes([chip]))
+        cpu.mem_write(0x8b00035c,struct.pack('<III',0x36320000,0x53433635,1))
+        cpu.mem_write(ADI+4,pack(1<<21))
+        cpu.hook_add(UC_HOOK_MEM_WRITE,self.adi,begin=ADI,end=ADI+8191)
+        cpu.hook_add(UC_HOOK_MEM_WRITE,self.sfc,begin=SFC,end=SFC+255)
+
+    def word(self,addr):
+        return int.from_bytes(self.cpu.mem_read(addr,4),'little')
+
+    def adi(self,cpu,access,addr,size,val,ctx):
+        if addr==ADI+8:
+            cpu.mem_write(ADI+12,pack(val<<16 | self.word(ADI+4096+val)))
+        elif addr>=ADI+4096:
+            self.writes.append((addr,val))
+
+    def sfc(self,cpu,access,addr,size,val,ctx):
+        if addr==SFC+12:
+            cpu.mem_write(SFC+16,pack(0))
+        if addr!=SFC+4:
+            return
+        op=self.word(SFC+64)
+        offset=self.word(SFC+68)
+        reply=0
+        if op==5: reply=int(self.wel)<<25
+        elif op==6: self.wel=True
+        elif op==0x9f: reply=0xef401600
+        elif op==0x5a: reply=int.from_bytes(self.parameters[offset>>8],'big')
+        elif op in (2,32):
+            assert self.wel and ab.SIZE<=offset<3*ab.SIZE
+            self.wel=False
+            if op==32:
+                assert offset%4096==0
+                data=bytes([255])*4096
+            else:
+                data=b''
+                for k in range(2,12):
+                    info=cpu.mem_read(SFC+112+k,1)[0]
+                    if not info&1: break
+                    data+=bytes(cpu.mem_read(SFC+64+4*k,1+((info>>3)&3)))
+                assert 0<len(data)<=32 and offset%256+len(data)<=256
+                assert all((x&y)==y for x,y in zip(self.flash[offset:offset+len(data)],data))
+            self.flash[offset:offset+len(data)]=data
+            cpu.mem_write(BASE+offset,data)
+        else: raise AssertionError(hex(op))
+        cpu.mem_write(SFC+92,pack(reply))
+        cpu.mem_write(SFC+16,pack(1))
+
+    def boot(self):
+        self.cpu.emu_start(0,RAM,timeout=90000000,count=1500000000)
+        pc=self.cpu.reg_read(UC_ARM_REG_PC)
+        if pc!=RAM: raise AssertionError(f'stopped at {pc:#x}')
+        return self.word(HANDOFF),self.word(HANDOFF+4)
+
+
+class Reset(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.seed=bytes(range(32))
+        cls.loader=(ROOT/'test/loader.bin').read_bytes()
+        assert ab.keys(cls.seed)[1] in cls.loader
+        cls.stock=Path('backup/leitura1.bin').read_bytes()
+        cls.kernel=(ROOT/'pios.bin').read_bytes()
+
+    def fixture(self,full=False):
+        stable=ab.sign(b'stable',1,self.seed).ljust(ab.END,b'\xff')+ab.ZERO*3
+        trial=ab.sign(self.kernel if full else b'trial',2,self.seed)
+        b=trial.ljust(ab.END,b'\xff')+ab.ZERO+b'\xff'*1024
+        return compose(self.stock,self.loader,stable,b)
+
+    def test_trial_reset(self):
+        image=self.fixture()
+        board=Board(image)
+        self.assertEqual(board.boot(),(0x56414233,2))
+        self.assertEqual(board.cpu.mem_read(RAM,5),b'trial')
+        self.assertEqual(board.word(ADI+0x1048),14)
+        self.assertLess(board.writes.index((ADI+0x1044,30)),board.writes.index((ADI+0x1040,0)))
+        self.assertEqual(Board(board.flash,13).boot(),(0x56414230,1))
+        self.assertEqual(board.flash[:2*ab.SIZE],image[:2*ab.SIZE])
+        self.assertEqual(board.flash[3*ab.SIZE:],image[3*ab.SIZE:])
+
+    def test_no_write_unsupported_geometry(self):
+        image=self.fixture()
+        board=Board(image)
+        board.parameters[36]=pack(0x3ffffff)
+        self.assertEqual(board.boot(),(0x56414230,1))
+        self.assertEqual(board.flash,image)
+
+    def test_sfc_install(self):
+        # Only emulate storage for the source callback. The ARM code does
+        # signature checks, SFC command packing, erase, program and readback.
+        image=bytearray(self.fixture())
+        image[2*ab.SIZE:3*ab.SIZE]=ab.EMPTY
+        board=Board(image)
+        self.assertEqual(board.boot(),(0x56414230,1))
+        cpu=board.cpu
+        symbols=subprocess.check_output(['llvm-nm',ROOT/'test/loader.elf'],text=True)
+        entry=int(next(l.split()[0] for l in symbols.splitlines() if l.endswith(' vita_install')),16)
+        source=ab.sign(bytes(range(251))*5,3,self.seed)
+        callback=RAM+0x220000
+        cpu.mem_write(callback,pack(0xe12fff1e))  # bx lr
+
+        def read(cpu,pc,size,user):
+            offset=cpu.reg_read(UC_ARM_REG_R1)
+            buf=cpu.reg_read(UC_ARM_REG_R2)
+            count=cpu.reg_read(UC_ARM_REG_R3)
+            self.assertLessEqual(offset+count,len(source))
+            cpu.mem_write(buf,source[offset:offset+count])
+            cpu.reg_write(UC_ARM_REG_R0,0)
+
+        cpu.hook_add(UC_HOOK_CODE,read,begin=callback,end=callback)
+        cpu.reg_write(UC_ARM_REG_LR,RAM+0x240000)
+        cpu.reg_write(UC_ARM_REG_R0,callback)
+        cpu.reg_write(UC_ARM_REG_R1,0)
+        cpu.reg_write(UC_ARM_REG_R2,len(source))
+        cpu.emu_start(entry,RAM+0x240000,count=30000000)
+        self.assertEqual(cpu.reg_read(UC_ARM_REG_PC),RAM+0x240000)
+        self.assertEqual(cpu.reg_read(UC_ARM_REG_R0),1)
+        self.assertEqual(board.flash[:2*ab.SIZE],image[:2*ab.SIZE])
+        self.assertEqual(board.flash[3*ab.SIZE:],image[3*ab.SIZE:])
+        self.assertEqual(Board(board.flash).boot(),(0x56414233,3))
+
+    def test_kernel_confirmation(self):
+        board=Board(self.fixture(True))
+        self.assertEqual(board.boot(),(0x56414233,2))
+        cpu=board.cpu
+        self.assertEqual(cpu.mem_read(RAM,len(self.kernel)),self.kernel)
+        symbols=subprocess.check_output(['llvm-nm',ROOT/'arm/pios.elf'],text=True)
+        def addr(name):
+            return int(next(l.split()[0] for l in symbols.splitlines() if l.endswith(' '+name)),16)
+        self.assertFalse(any(line.endswith((' usb_init',' usb_read',' usb_write'))
+                             for line in symbols.splitlines()))
+        # Drop Unicorn's previous translation block at the stop address.
+        cpu.ctl_remove_cache(RAM,RAM+len(self.kernel))
+        cpu.emu_start(RAM,addr('entry_main'),count=1000)
+        self.assertEqual(cpu.reg_read(UC_ARM_REG_PC),addr('entry_main'))
+        self.assertEqual(cpu.reg_read(UC_ARM_REG_R0),RAM)
+        self.assertEqual(cpu.reg_read(UC_ARM_REG_SP),RAM+0x3c0000)
+        # Call the linked kernel confirmation function separately. This is
+        # not a simulation of PMU, LCD, SDIO, firmware or scheduler health.
+        cpu.mem_write(addr('__bss_start'),bytes(addr('__bss_end')-addr('__bss_start')))
+        cpu.reg_write(UC_ARM_REG_LR,RAM+0x240000)
+        cpu.reg_write(UC_ARM_REG_SP,RAM+0x230000)
+        cpu.reg_write(UC_ARM_REG_R0,1)
+        cpu.emu_start(addr('confirm_masked'),RAM+0x240000,count=5000000)
+        self.assertEqual(cpu.reg_read(UC_ARM_REG_PC),RAM+0x240000)
+        self.assertEqual(cpu.reg_read(UC_ARM_REG_R0),0)
+        self.assertEqual(board.word(ADI+0x1048),0)
+        self.assertEqual(board.flash[3*ab.SIZE-512:3*ab.SIZE],bytes(512))
+
+
+if __name__=='__main__':
+    unittest.main()
