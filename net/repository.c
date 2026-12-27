@@ -282,6 +282,10 @@ static int read_index(unsigned id, uint8_t **out)
     return 0;
 }
 
+/* Only shared during synchronous registry restore. Never retain a second
+ * catalog while the user session is running. */
+static uint8_t *restore_index;
+
 void repo_restore(void)
 {
     static DIR dir;
@@ -312,6 +316,8 @@ void repo_restore(void)
     if (!rc) activate(data);
     klog("pkg", "index", errno_text(rc));
     bin_restore();
+    free(restore_index);
+    restore_index = NULL;
 }
 
 /* An installed version can predate the current catalog. Authenticate its
@@ -321,8 +327,14 @@ int repo_proof(unsigned id, const char *name, unsigned *size, uint8_t digest[32]
     uint8_t *data = index_data;
     if (!id || id > serial) return -EACCES_;
     if (id != serial) {
-        int rc = read_index(id, &data);
-        if (rc) return rc;
+        if (!restore_index || le32(restore_index + 8) != id) {
+            free(restore_index);
+            restore_index = NULL;
+            int rc = read_index(id, &data);
+            if (rc) return rc;
+            restore_index = data;
+        }
+        data = restore_index;
     }
     const uint8_t *p = find_record(data, name);
     if (p) {
@@ -330,6 +342,5 @@ int repo_proof(unsigned id, const char *name, unsigned *size, uint8_t digest[32]
         memcpy(digest, p + 28, 32);
         strcpy(version, repo_version(p));
     }
-    if (data != index_data) free(data);
     return p ? 0 : -ENOENT_;
 }
