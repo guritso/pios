@@ -1,4 +1,4 @@
-/* RAM-only probe. No storage stack, no NOR mutation operations. */
+/* Read-only unless built separately with PIOS_SR_TRIAL. */
 #include <stdio.h>
 #include <string.h>
 #include "common.h"
@@ -93,6 +93,19 @@ void vita_probe(void)
     printf("PROBE SFC_IEN=%08x status=%08x\n",SFC_IEN,SFC_BASE->status);
     inspect();
     puts("PROBE read complete");
+#ifdef PIOS_SR_TRIAL
+    extern int sr_trial(int (*)(unsigned,unsigned,unsigned *,unsigned),unsigned *);
+    unsigned values[3];
+    fflush(stdout);
+    int rc=sr_trial(query,values);
+    printf("PROBE SR before=%04x temporary=%04x final=%04x rc=%d\n",
+           values[0],values[1],values[2],rc);
+    if(rc==-2){
+        puts("PROBE restore unconfirmed; power cycle required");
+        fflush(stdout);
+        for(;;){}
+    }
+#endif
     fflush(stdout);
 }
 

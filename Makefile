@@ -370,3 +370,10 @@ vita-probe-os: pan-deps build/pack_reloc
 	install -D build/pack_reloc build-probe-os/pack_reloc
 	$(MAKE) -C build-probe-os $(ARM_FLAGS) PAN=1 VITA_PROBE=1 all
 	python3 tools/check_ram.py build-probe-os/pios.bin build-probe-os/arm/pios.elf
+
+.PHONY: check-sr-trial
+check-sr-trial: pan-deps build/pack_reloc
+	install -D build/pack_reloc build-sr-trial/pack_reloc
+	$(MAKE) -C build-sr-trial $(ARM_FLAGS) PAN=1 VITA_PROBE=1 SR_TRIAL=1 all
+	python3 tools/check_ram.py build-sr-trial/pios.bin build-sr-trial/arm/pios.elf
+	$(PY) tests/sr_trial.py

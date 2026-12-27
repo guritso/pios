@@ -253,3 +253,19 @@ were unchanged. This does not show the status during FDL execution.
 USB PiOS reported BT=1. Keep deployment on hold. A protected slot A
 cannot participate in alternating updates under this policy. Neither
 physical rollback nor a successful restore has been established.
+
+### Isolated volatile protection experiment
+
+`make check-sr-trial` builds build-sr-trial/pios.bin and runs the trial
+entry in ARM emulation, including a rejected change, missing restoration
+and board mismatches. This target is distinct from the read-only probe
+and normal USB queue. Loading it can change the protection registers.
+It checks the original VITA IV vector, EF4016 twice and status 0238 twice
+(SR2 in the high byte). The intended transition is 0238 to 0234 and
+back to 0238. See Winbond W25Q32FV, memory protection table CMP=0
+and Write Status Register, including the legacy two-byte format.
+Only the volatile status enable is used. No erase, page program or
+ordinary write enable is part of the experiment. The final state is
+read twice before continuing. A failed final check halts in RAM.
+The experiment cannot prove the protection boundaries or endurance of
+the installed part. Never infer successful programming from status alone.
