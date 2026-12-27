@@ -164,3 +164,17 @@ one inspection of both slots. This avoids a second signature and payload
 verification on the normal path. It still hashes the copy in RAM before
 marking a trial. A failed watchdog setup forces a fresh inspection because
 the attempted bank's marker has changed.
+
+On the VITA, an instrumented RAM handoff reported the write-buffer drain
+and I-cache invalidation, then stopped before the marker following
+`mcr p15,0,r0,c7,c5,4`. The ARM emulator accepted this instruction.
+The revised handoff branches directly after invalidation. A RAM-loaded
+bootstrap with that change, instruction caching and single inspection
+started the installed signed A kernel and displayed the terminal without
+a card. This test used FDL1, so independent startup requires a separate
+battery-only check. The trace localizes the stop without proving a specific
+exception type.
+
+After installation of loader f4872c2, two full readbacks matched the
+candidate. The owner confirmed independent battery-only startup without
+USB or microSD on the VITA IV. This verified confirmed slot A only.
