@@ -327,7 +327,7 @@ $(VITA_OUT)/ab_public.inc: FORCE_PUBLIC | $(VITA_OUT)
 	@python3 -c 'import pathlib,sys; k=pathlib.Path(sys.argv[1]).read_bytes(); assert len(k)==32 and any(k); print(",".join(map(str,k)))' "$(AB_PUBLIC)" >$@.new
 	@cmp -s $@.new $@ || mv $@.new $@
 $(VITA_OUT)/stage.o: $(VITA_OUT)/ab_public.inc
-$(VITA_OUT)/nor.o: boot/vita/sfc_poll.h boot/vita/sr_volatile.h vendor/fpdoom/fpdoom/sfc.h
+$(VITA_OUT)/nor.o: boot/vita/sfc_command.h boot/vita/sfc_poll.h boot/vita/sr_volatile.h vendor/fpdoom/fpdoom/sfc.h
 $(VITA_OUT)/cold.o: vendor/fpdoom/fpdoom/init_sc6531e.h
 $(VITA_OUT)/%.o: boot/vita/%.c boot/vita/board.h boot/ab.h | $(VITA_OUT)
 	$(VITA_CC) -Wall -Wextra -Werror -c $< -o $@
@@ -377,3 +377,10 @@ check-sr-trial: pan-deps build/pack_reloc
 	$(MAKE) -C build-sr-trial $(ARM_FLAGS) PAN=1 VITA_PROBE=1 SR_TRIAL=1 all
 	python3 tools/check_ram.py build-sr-trial/pios.bin build-sr-trial/arm/pios.elf
 	$(PY) tests/sr_trial.py
+
+.PHONY: check-sector-trial
+check-sector-trial: pan-deps build/pack_reloc
+	install -D build/pack_reloc build-sector-trial/pack_reloc
+	$(MAKE) -C build-sector-trial $(ARM_FLAGS) PAN=1 VITA_PROBE=1 SECTOR_TRIAL=1 all
+	python3 tools/check_ram.py build-sector-trial/pios.bin build-sector-trial/arm/pios.elf
+	$(PY) tests/sector_trial.py

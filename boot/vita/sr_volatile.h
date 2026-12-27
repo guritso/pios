@@ -6,9 +6,8 @@ static int send_status(unsigned op, unsigned value)
 {
     if(op!=0x50 && op!=4 && !(op==1 && (value==0x34 || value==0x38))) return -1;
     sfc_base_t *s=SFC_BASE;
-    unsigned mask=sfc_poll_begin(), saved=s->cmd_set;
-    s->tbuf_clr=1;
-    s->cmd_set=saved&~31u;
+    struct sfc_saved saved;
+    sfc_poll_begin(&saved);
     s->cmd[0]=op;
     s->type_info[0]=SFC_TYPEINFO(1,1,WRITE,0);
     if(op==1){
@@ -26,8 +25,7 @@ static int send_status(unsigned op, unsigned value)
     /* BUSY stays low during the volatile refresh interval. Keep CS high
      * well beyond tSHSL2 before returning to memory-mapped reads. */
     for(unsigned i=0;i<8192;i++) __asm__ volatile("nop");
-    s->cmd_set=saved;
-    sfc_poll_end(mask);
+    sfc_poll_end(&saved);
     return timeout?0:-1;
 }
 

@@ -1,4 +1,4 @@
-/* Read-only unless built separately with PIOS_SR_TRIAL. */
+/* Read-only except for separately built SR or sector trials. */
 #include <stdio.h>
 #include <string.h>
 #include "common.h"
@@ -11,10 +11,8 @@ static int query(unsigned op, unsigned addr, unsigned *out, unsigned split)
 {
     if(op!=5 && op!=0x9f && op!=0x5a && op!=3 && op!=11 && op!=0x35) return -1;
     sfc_base_t *s=SFC_BASE;
-    unsigned mask=sfc_poll_begin();
-    unsigned saved=s->cmd_set;
-    s->tbuf_clr=1;
-    s->cmd_set=saved&~31u;
+    struct sfc_saved saved;
+    sfc_poll_begin(&saved);
     s->cmd[0]=op;
     s->cmd[7]=0;
     s->type_info[0]=SFC_TYPEINFO(1,1,WRITE,0);
@@ -37,8 +35,7 @@ static int query(unsigned op, unsigned addr, unsigned *out, unsigned split)
     unsigned timeout=100000;
     while(!(s->status&1)&&--timeout){}
     if(timeout) *out=s->cmd[7];
-    s->cmd_set=saved;
-    sfc_poll_end(mask);
+    sfc_poll_end(&saved);
     return timeout?0:-1;
 }
 static void inspect(void)
@@ -93,6 +90,21 @@ void vita_probe(void)
     printf("PROBE SFC_IEN=%08x status=%08x\n",SFC_IEN,SFC_BASE->status);
     inspect();
     puts("PROBE read complete");
+#ifdef PIOS_SECTOR_TRIAL
+    extern int sector_masked(uint8_t *);
+    uint8_t hashes[64]={0};
+    puts("PROBE scratch 393000");
+    fflush(stdout);
+    int rc=sector_masked(hashes);
+    printf("PROBE scratch rc=%d\n",rc);
+    for(unsigned i=0;i<64;i++){
+        if(!(i%32)) printf("PROBE %s ",i?"after":"before");
+        printf("%02x",hashes[i]);
+        if(i%32==31) puts("");
+    }
+    fflush(stdout);
+    if(rc<=-4 && rc>=-8) for(;;){}
+#endif
 #ifdef PIOS_SR_TRIAL
     extern int sr_trial(int (*)(unsigned,unsigned,unsigned *,unsigned),unsigned *);
     unsigned values[3];

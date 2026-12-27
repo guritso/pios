@@ -85,12 +85,12 @@ def upload_ram(tools, image, expected=None):
         raise SystemExit("Boot could not be confirmed; reconnect to retry")
 
 
-def load(tools, folder, image, expected=None):
+def load(tools, folder, image, expected=None, *, server_timeout=25):
     upload_ram(tools, image, expected)
     env = dict(os.environ, VITA_CAPTURAS=folder)
     with subprocess.Popen(
         [
-            "timeout", "--kill-after=2s", "25s", "stdbuf",
+            "timeout", "--kill-after=2s", f"{server_timeout}s", "stdbuf",
             "-oL",
             tools / "servidor",
             "--wait",
@@ -144,6 +144,7 @@ def main():
     parser.add_argument("--image", type=Path, default=Path("build/pios.bin"))
     parser.add_argument("--connected", metavar="DEVICE_ID")
     parser.add_argument("--direct", action="store_true")
+    parser.add_argument("--server-timeout", type=int, default=25, choices=range(1,181), metavar="SECONDS")
     parser.add_argument("--ab", type=Path, nargs=2, metavar=("SLOTS", "PUBLIC_KEY"))
     args = parser.parse_args()
     # Pin both the payload and its transport across atomic queue replacements.
@@ -199,7 +200,7 @@ def boot_image(args, payload, signed=False):
             # for this entire attempt, independent of subsequent builds.
             image = Path(folder) / "pios.bin"
             image.write_bytes(payload)
-            load(args.bin.resolve(), folder, image, args.connected)
+            load(args.bin.resolve(), folder, image, args.connected, server_timeout=args.server_timeout)
         if setup and pending.exists() and pending.read_bytes() == setup:
             pending.unlink()
         LOGGER.info("USB boot confirmed")

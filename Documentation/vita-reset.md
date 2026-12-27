@@ -288,3 +288,41 @@ ARM tests model both directions of installation, trial and rollback,
 including denied status transitions, failed restoration and a program
 timeout with WEL still set. These tests do not establish physical
 programming, erase granularity, endurance, or recovery.
+
+### Fixed-address sector test
+
+`make check-sector-trial` compiles a separate USB RAM image under
+build-sector-trial and runs it against disposable simulated flash.
+Loading this image on hardware writes real NOR. Keep it out of the
+normal boot queue. It does not install or replace a kernel.
+
+The only program command targets 32 bytes at offset 0x393000. The only
+erase command targets that same 4 KiB sector. All three board backups
+had an erased 64 KiB block at 0x390000. The test checks the stock vector,
+EF4016, SR1=38h and SR2=02h, checks that block through the mapping and
+reads the entire target sector through CS0 before programming. It checks
+the exact pattern and the remaining erased bytes before issuing erase.
+After erase it verifies every sector word and compares full-array
+BLAKE2b-256 digests across cache invalidations. No status write is issued.
+An all-ones block cannot establish a maximum erase extent, since erasing
+a neighboring blank sector would make no observable difference.
+
+Codes -11 through -16 identify preflight mapping, identity or status
+failures. -2 and -3 indicate block or sector guard failures. Codes -4
+through -8 stop in RAM after an attempted mutation. Preserve the log
+and inspect read-only before taking any further action. Do not blindly
+repeat an uncertain operation. For the USB host, --server-timeout 150
+allows hashing time while leaving the ordinary boot default unchanged.
+
+The first physical attempt exited in preflight before WREN. The single
+error code did not isolate which check failed. The next image saved and
+restored all twelve SFC command words and three type descriptors as well
+as the mode and interrupt mask around every transaction. It also separated
+preflight errors. On the VITA, scratch rc=0 confirmed program readback,
+erase readback and matching full mapping digests. Both BLAKE2b-256 values
+were 901258cacbe505cb6e6066ad718100367a8625c0768525f5c5c0bd41d5f2a6bf.
+The previous USB backup hashes to a90a473e73b9ad6a4a33e85056107c6ed3741e615a220bc8614487c4007e9609
+with the same algorithm. The difference predates the program command.
+Its location and cause are unknown. Take a new live backup before any
+installation and retain the stock comparison and factory-tail guard.
+PiOS booted in RAM with BT=1. No bank, reset vector or loader was installed.
