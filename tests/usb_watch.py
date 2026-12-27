@@ -1,6 +1,7 @@
 """Regression coverage for persistent USB attachment handling and retry policy."""
 import contextlib
 import io
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -17,13 +18,28 @@ from usb_watch import Gate
 class WatchTests(unittest.TestCase):
     def test_usb_repository_provisioning(self):
         config = dict(url="http://127.0.0.1:8080", public_key="ab" * 32, min_serial=3)
-        image = Path("build/pios.bin").read_bytes()
-        elf = Path("build/arm/pios.elf")
+        # The shipping ELF can already contain a pinned repository.
+        # Build an unprovisioned ARM fixture without modifying that image.
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        elf = Path(tmp.name)/"test.o"
+        binary = elf.with_suffix(".bin")
+        asm = f""".text
+.global _start,repo_source
+_start: .word 0
+repo_source: .zero {SOURCE.size-4}
+.word 1
+.size repo_source, .-repo_source
+"""
+        subprocess.run(["clang","--target=arm-none-eabi","-x","assembler",
+                        "-c","-","-o",elf],input=asm,text=True,check=True)
+        subprocess.run(["llvm-objcopy","-O","binary","-j",".text",elf,binary],check=True)
+        image = binary.read_bytes()
         settings = SOURCE.pack(config["url"].encode(), bytes.fromhex(config["public_key"]), 3)
         result = provision(image, config, elf)
         self.assertEqual(result.count(settings), 1)
         self.assertEqual(len(result), len(image))
-        self.assertEqual(Path("build/pios.bin").read_bytes(), image)
+        self.assertEqual(binary.read_bytes(), image)
         for invalid in (dict(public_key="00" * 32), dict(min_serial=0), dict(url="file:///tmp")):
             with self.assertRaises(ValueError):
                 provision(image, {**config, **invalid}, elf)
