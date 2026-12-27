@@ -1,0 +1,114 @@
+# VITA IV signed A/B development boot
+
+This opt-in backend keeps two slots on the Arch filesystem. USB loads
+the selected PAN kernel into VITA RAM using the existing FDL and host
+provisioning path. Leave the normal USB service unchanged for ordinary
+development. No tool in this flow programs the handset NOR.
+
+## Build and prepare a known working baseline
+
+Run from the PiOS checkout. Keep the release signing seed on the signing
+machine, outside the repository, SD card, and slots. Back it up privately.
+Use a dedicated release key. The loader needs only the public key.
+Supply a known working PAN image as build/pios.bin. The initial release
+is explicitly trusted by the operator as the rollback target.
+
+```sh
+make boot-ab check-boot-ab
+D="$HOME/.local/state/pios/ab"
+mkdir -m 700 -p "$D"
+python3 tools/boot_ab.py keygen "$D/seed" "$D/pub"
+python3 tools/boot_ab.py sign "$D/seed" 1 build/pios.bin "$D/base.pab"
+python3 tools/boot_ab.py init "$D/slots" "$D/pub" "$D/base.pab"
+```
+
+After building a new kernel, sign with a strictly higher release number.
+Use one of the following installation paths for that release.
+
+```sh
+python3 tools/boot_ab.py sign "$D/seed" 2 build/pios.bin "$D/new.pab"
+```
+
+### Local installation for USB delivery
+
+```sh
+python3 tools/boot_ab.py install "$D/slots" "$D/pub" "$D/new.pab"
+```
+
+### Bluetooth PAN staging
+
+Use an OpenSSH alias pointing directly to the VITA with pinned host key
+and public-key login. The device needs a healthy microSD and enough free
+space. Install the verifier once from a trusted machine. Rebuild it when
+rotating the public key. Check that the destination is free first.
+
+```sh
+make ab-verifier AB_PUBLIC="$D/pub"
+sftp -b - vita <<'SFTP'
+put build/abverify.elf /sd/abverify
+SFTP
+python3 tools/boot_ab.py push-pan vita "$D/new.pab"
+```
+
+The sender uploads to a temporary name, then uses PiOS mv to publish
+/sd/update.pab without replacing an existing file. The ARM verifier reads
+the inbox in blocks of at most 2048 bytes. Failed verification leaves the
+inbox for inspection. Move an old inbox aside before another submission.
+The verifier is an SD application and is not a hardware trust anchor.
+
+On the USB loader machine, import the inbox. This also works when the
+publisher and USB loader are different machines. The loader revalidates
+the bytes with its own trusted public key before committing the slot.
+
+```sh
+python3 tools/boot_ab.py pull-pan "$D/slots" "$D/pub" vita
+python3 tools/boot_ab.py status "$D/slots" "$D/pub"
+```
+
+### Boot and recovery
+
+With the device disconnected, run the A/B watcher instead of the existing
+watcher. Restore the default service after stopping the foreground watcher.
+Both modes require the existing board backup, FDL, servidor and fphelper.
+A/B assumes existing PAN credentials and skips pending setup records.
+
+```sh
+systemctl --user stop pios-usb
+uv run --offline --no-project --python /usr/bin/python3 --with unicorn --with pynacl \
+  python -u -B tools/usb_watch.py "$HOME/.local/libexec/pi-os/fphelper" \
+  --backup backup --bin "$HOME/VITA-IV/projetos/02-monitor-pc/bin" \
+  --image "$D/unused.bin" --ab "$D/slots" "$D/pub"
+# After Ctrl+C
+systemctl --user start pios-usb
+```
+
+Connect powered off holding 1. The trial is consumed before invoking
+the loader, so even a cable failure can consume it. Only the existing
+USB completion message with BT=1 confirms a trial. This covers startup
+through Bluetooth initialization, not later failures of SSH, desktop,
+or storage. Without confirmation the next USB attempt selects the last
+verified good release. The user may need to power-cycle and reconnect.
+A failed release can be submitted again. If both slots are bad, use
+the normal RAM queue with a known working image. No automatic unsigned
+fallback occurs inside A/B mode.
+
+## Format and limits
+
+Slot size is 1 MiB in the host backend. The first 48 bytes contain
+ASCII VITA4AB1, little-endian uint32 release and byte length and
+BLAKE2b-256 of the payload. The next 64 bytes are Monocypher
+EdDSA-BLAKE2b over those 48 bytes. This is distinct from OpenSSH
+Ed25519. The raw kernel follows, padded with FF up to three 512-byte
+marker pages at the end. Maximum payload is 1,046,928 bytes.
+Commit, attempted and confirmed markers transition from FF to 00.
+The host publishes whole files using fsync and atomic replacement.
+Partial markers are tested as synthetic storage faults. The markers
+are local state, not signed anti-replay counters. Protect the host
+directory and public key from untrusted modification.
+
+boot/ab.c is the shared freestanding selector. build/ab-arm.elf is a
+test harness entry with a C calling convention, not a reset image.
+The physical NOR layout, reset and RAM initialization, watchdog,
+power-safe flash programming, protected trust root, independent entropy,
+Bluetooth firmware provisioning and transfer of control remain open.
+Do not flash the ELF, slot, bundle, or current pios.bin to the device.

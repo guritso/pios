@@ -126,13 +126,35 @@ def main():
     parser.add_argument("--image", type=Path, default=Path("build/pios.bin"))
     parser.add_argument("--connected", metavar="DEVICE_ID")
     parser.add_argument("--direct", action="store_true")
+    parser.add_argument("--ab", type=Path, nargs=2, metavar=("SLOTS", "PUBLIC_KEY"))
     args = parser.parse_args()
     # Pin both the payload and its transport across atomic queue replacements.
-    payload = args.image.read_bytes()
+    if args.ab:
+        from boot_ab import locked
+        # A manual invocation must not consume the single trial while
+        # waiting for the owner to connect the handset.
+        if not args.connected:
+            if devices():
+                raise SystemExit("Disconnect the VITA before starting the boot loader")
+            print("With the VITA powered off, hold 1 and connect USB", flush=True)
+            while not (nodes := devices()):
+                time.sleep(0.2)
+            if len(nodes) != 1:
+                raise SystemExit("Expected a single VITA")
+            args.connected = device_id(nodes[0])
+        with locked(*args.ab) as slots:
+            slots.boot(lambda data: boot_image(args, data, True))
+        return
+    boot_image(args, args.image.read_bytes())
+
+
+def boot_image(args, payload, signed=False):
+    if signed:
+        args.direct = True
     args.direct = args.direct or queued_direct(args.image, payload)
     setup = b""
     pending = args.image.with_name(hashlib.sha256(payload).hexdigest() + ".pan")
-    if args.direct and pending.is_file():
+    if not signed and args.direct and pending.is_file():
         setup = pending.read_bytes()
         if len(setup) != 179 or not setup.startswith(b"PAN1"):
             raise SystemExit("Invalid PAN setup record")

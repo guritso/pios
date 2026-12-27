@@ -297,3 +297,21 @@ check-mic: arm
 
 build/micprobe.elf: tests/mic_probe.c usr/user.h usr/user_rt.c include/pios/mic.h | build
 	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Iusr -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-z,max-page-size=4096 -Wl,--strip-all $< usr/user_rt.c -o $@
+
+.PHONY: boot-ab check-boot-ab
+boot-ab: build/libpios-ab.so build/ab-arm.elf
+AB_SRC = boot/ab.c crypto/monocypher.c
+AB_DEPS = $(AB_SRC) boot/ab.h crypto/monocypher.h
+build/libpios-ab.so: $(AB_DEPS) | build
+	cc $(FLAGS) -fPIC -shared $(AB_SRC) -o $@
+build/ab-arm.elf: $(AB_DEPS) vendor/fpdoom/fpdoom/asmcode.s | build
+	clang --target=arm-none-eabi -march=armv5te -marm -Oz -I. -ffreestanding -ffunction-sections -fdata-sections -nostdlib -fuse-ld=lld -Wl,-Ttext=0x10000,--entry=ab_choose,--gc-sections $(AB_SRC) vendor/fpdoom/fpdoom/asmcode.s -o $@
+check-boot-ab: boot-ab
+	$(PY) tests/boot_ab.py
+
+.PHONY: ab-verifier
+AB_OUT ?= build
+ab-verifier: | build
+	mkdir -p "$(AB_OUT)"
+	python3 -c 'import pathlib,sys; k=pathlib.Path(sys.argv[1]).read_bytes(); assert len(k)==32 and any(k); print(",".join(map(str,k)))' "$(AB_PUBLIC)" >"$(AB_OUT)/ab_public.inc"
+	clang --target=arm-none-eabi -march=armv5te -marm -Oz -I. -Iinclude -Iusr -I"$(AB_OUT)" -ffreestanding -ffunction-sections -fdata-sections -nostdlib -fuse-ld=lld -Wl,-T,arch/arm/user.ld,--entry=_start,--gc-sections,-z,max-page-size=4096,--strip-all boot/verify.c $(AB_SRC) vendor/fpdoom/fpdoom/asmcode.s -o "$(AB_OUT)/abverify.elf"

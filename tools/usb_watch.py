@@ -116,14 +116,15 @@ def loop(args):
                         sel.unregister(child.stdout)
                     child.stdout.close()
                     child, loaded, pending = None, False, b""
-                if not args.image.is_file():
+                if not args.ab and not args.image.is_file():
                     print(f"Queue file missing: {args.image}; waiting for next attachment", flush=True)
                     continue
                 print(f"USB attempt {gate.attempts}/{gate.max_attempts}: {identity}", flush=True)
                 child = subprocess.Popen(
                     [sys.executable, "-u", "-B", str(Path(__file__).with_name("boot.py")),
                      str(args.fphelper), "--backup", str(args.backup), "--bin", str(args.bin),
-                     "--image", str(args.image), "--connected", identity],
+                     "--image", str(args.image), "--connected", identity,
+                     *(["--ab", *map(str, args.ab)] if args.ab else [])],
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
                 )
                 sel.register(child.stdout, selectors.EVENT_READ)
@@ -137,6 +138,7 @@ def main():
     parser.add_argument("--backup", type=Path, required=True)
     parser.add_argument("--bin", type=Path, required=True)
     parser.add_argument("--image", type=Path, required=True)
+    parser.add_argument("--ab", type=Path, nargs=2, metavar=("SLOTS", "PUBLIC_KEY"))
     loop(parser.parse_args())
 
 
