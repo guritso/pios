@@ -1,0 +1,149 @@
+"""Fixed read-only USB recovery protocol: two full NOR reads, CRC per block,
+private host files, SHA256 *and* byte equality before final ACK. No write command."""
+import argparse
+import hashlib
+import os
+from pathlib import Path
+import struct
+import sys
+import time
+import zlib
+
+MAGIC=0x31525650
+ACK=0x4b434150
+SIZE=4*1024*1024
+BLOCK=4096
+FRAME=struct.Struct('<4I')
+REPLY=struct.Struct('<3I')
+
+def check_header(transport,phase,offset):
+    magic,got_phase,got_offset,crc=FRAME.unpack(transport.read_exact(FRAME.size))
+    if (magic,got_phase,got_offset)!=(MAGIC,phase,offset):
+        raise ValueError(f'invalid USB frame: phase {got_phase}, offset {got_offset}')
+    return crc
+
+def ack(transport,phase,offset):
+    transport.send(REPLY.pack(ACK,phase,offset))
+
+def transfer(transport,out):
+    out.mkdir(mode=0o700)
+    os.umask(0o077)
+    transport.send(b'\0')
+    lcd=check_header(transport,0,SIZE)
+    print(f'READ ONLY: LCD status {lcd:#010x}; two independent 4 MiB reads',flush=True)
+    ack(transport,0,SIZE)
+    paths=[];digests=[]
+    try:
+        for phase in (1,2):
+            path=out/f'read{phase}.bin';sha=hashlib.sha256()
+            with path.open('xb') as f:
+                for off in range(0,SIZE,BLOCK):
+                    crc=check_header(transport,phase,off)
+                    data=transport.read_exact(BLOCK)
+                    if len(data)!=BLOCK or zlib.crc32(data)!=crc:
+                        raise ValueError(f'CRC/size mismatch pass {phase} offset {off:#x}')
+                    if f.write(data)!=BLOCK:raise IOError('short host file write')
+                    sha.update(data)
+                    ack(transport,phase,off+BLOCK)
+                    if (off+BLOCK)%262144==0:
+                        print(f'READ {phase}/2 {(off+BLOCK)*100//SIZE:3d}% ({off+BLOCK}/{SIZE} bytes ACK)',flush=True)
+                f.flush();os.fsync(f.fileno())
+            if path.stat().st_size!=SIZE:raise IOError('wrong saved dump size')
+            paths.append(path);digests.append(sha.hexdigest())
+            print(f'PASS {phase}: {SIZE} B SHA256 {digests[-1]}',flush=True)
+        if check_header(transport,3,SIZE)!=0:raise ValueError('unexpected verify CRC')
+        if digests[0]!=digests[1] or paths[0].read_bytes()!=paths[1].read_bytes():
+            raise ValueError('two readbacks differ')
+        # Rehash actual durable host file contents, not only the incoming stream.
+        if any(hashlib.sha256(p.read_bytes()).hexdigest()!=digests[0] for p in paths):
+            raise ValueError('saved host-file SHA mismatch')
+        ack(transport,3,SIZE)
+        if check_header(transport,4,SIZE)!=0:raise ValueError('unexpected done CRC')
+        print('VERIFIED two identical readbacks; safe to disconnect; NO NOR/SD writes',flush=True)
+        return digests[0]
+    except Exception:
+        try:transport.send(REPLY.pack(0,0,0))
+        except Exception:pass
+        raise
+
+class Bulk:
+    def __init__(self,dev):
+        self.dev=dev;self.pending=bytearray()
+    def read_exact(self,n):
+        while len(self.pending)<n:
+            # SDK emits short final packets; accumulate without treating them as EOF.
+            data=bytes(self.dev.read(0x83,max(64,min(4096,n-len(self.pending))),timeout=12000))
+            if not data:raise IOError('empty USB transfer')
+            self.pending.extend(data)
+        out=bytes(self.pending[:n]);del self.pending[:n];return out
+    def send(self,data):
+        if self.dev.write(0x02,data,timeout=5000)!=len(data):
+            raise IOError('short USB write')
+
+def physical(out,image,expected,port):
+    import usb.core,usb.util
+    root=Path(__file__).resolve().parents[1]
+    sys.path.insert(0,str(root/'tools'))
+    from boot import devices,device_id,usb_lock,upload_ram
+    import re,subprocess,tempfile
+    if not re.fullmatch(r'[0-9]+-[0-9]+(?:\.[0-9]+)*',port):
+        raise ValueError('explicit USB sysfs port required (for example 3-1)')
+    image=image.resolve(strict=True)
+    elf=image.with_suffix('.elf')
+    binary=image.read_bytes()
+    if not binary or len(binary)>=0x100000 or hashlib.sha256(binary).hexdigest()!=expected:
+        raise ValueError('recovery binary hash mismatch')
+    with tempfile.TemporaryDirectory() as folder:
+        check=Path(folder)/'check.bin'
+        subprocess.run(['llvm-objcopy','-O','binary',elf,check],check=True)
+        if check.read_bytes()!=binary:raise ValueError('ELF differs from binary')
+    syms=subprocess.check_output(['llvm-nm',elf],text=True)
+    out=out.resolve()
+    if out.is_relative_to(root):raise ValueError('keep NOR backup outside the repo')
+    if not out.parent.is_dir():raise ValueError('output parent directory missing')
+    if out.exists():raise FileExistsError('require fresh private output directory')
+    for symbol in ('nor_program','nor_erase','ab_install','ab_confirm','sd_update_boot'):
+        if any(line.endswith(' '+symbol) for line in syms.splitlines()):raise ValueError('unexpected mutation symbol')
+    if out.exists():raise FileExistsError('require fresh private output directory')
+    tools=Path.home()/'VITA-IV/projetos/02-monitor-pc/bin'
+    with usb_lock():
+        nodes=devices()
+        if len(nodes)>1:raise RuntimeError('multiple devices')
+        old=device_id(nodes[0]) if nodes else None
+        print('READY: read-only RAM recovery, fresh USB 150s, no NOR/SD writes; old',old,flush=True)
+        till=time.monotonic()+150
+        while time.monotonic()<till:
+            nodes=devices()
+            if len(nodes)>1:raise RuntimeError('multiple devices')
+            if nodes and device_id(nodes[0])!=old:
+                chosen=device_id(nodes[0])
+                if chosen.split(':',1)[0]!=port:raise RuntimeError('unexpected USB port')
+                break
+            time.sleep(.08)
+        else:raise RuntimeError('fresh USB connection timeout')
+        upload_ram(tools,image,expected=chosen)
+        till=time.monotonic()+8
+        while time.monotonic()<till:
+            devs=list(usb.core.find(find_all=True,idVendor=0x1782,idProduct=0x4d00))
+            if len(devs)>1:raise RuntimeError('multiple devices')
+            if devs:
+                dev=devs[0]
+                if f'{dev.bus}-'+'.'.join(map(str,dev.port_numbers))!=port:raise RuntimeError('wrong USB port')
+                break
+            time.sleep(.1)
+        else:raise RuntimeError('USB recovery agent absent')
+        try:
+            # FDL1 + SDK agent share the existing configuration; avoid a gratuitous reset.
+            usb.util.claim_interface(dev,0)
+            transfer(Bulk(dev),out)
+        finally:
+            usb.util.dispose_resources(dev)
+
+if __name__=='__main__':
+    p=argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--read-nor',type=Path,required=True,help='fresh PRIVATE output dir for two 4 MiB dumps')
+    p.add_argument('--image',type=Path,default=Path('build-recovery/recovery.bin'))
+    p.add_argument('--sha256',required=True,help='approved RAM-agent binary digest from build')
+    p.add_argument('--port',required=True,help='expected USB sysfs physical port (e.g. 3-1)')
+    args=p.parse_args()
+    physical(args.read_nor,args.image,args.sha256,args.port)

@@ -398,3 +398,11 @@ policy. The kernel's keep-splash predicate passes the valid handoff and
 14 negative/stale/mismatch cases. `make check-vita-reset` runs the ARM suites.
 Only the explicit signed boot/recovery flow accesses NOR; normal logo drawing
 does not write persistent storage.
+
+### Optional blue read-only recovery screen
+
+For diagnostic NOR readback without proprietary FDL2 or a normal
+PiOS boot, see [vita-recovery-readonly.md](vita-recovery-readonly.md).
+The physically tested FDL1 RAM agent provides a blue progress display
+and two CRC/SHA256-checked full reads. It has no flash/SD writing or
+reset operation. Keep the existing factory writer separate.

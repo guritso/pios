@@ -137,7 +137,11 @@ void usb_send_asm(void *dst, const void *src, size_t len);
 void usb_recv_asm(void *dst, const void *src, size_t len);
 
 // len = 0..0x7ff
+#ifdef PIOS_USB_RECOVERY
+static int usb_send(uint32_t ep, const void *src, uint32_t len) {
+#else
 static void usb_send(uint32_t ep, const void *src, uint32_t len) {
+#endif
 	uint32_t i, ctrl, tr_size; uint32_t *fifo;
 	const uint32_t *s = (const uint32_t*)src;
 	USB_BASE_INIT
@@ -167,10 +171,22 @@ static void usb_send(uint32_t ep, const void *src, uint32_t len) {
 
 		if (ep == 4) {
 			// TRANSFER_END
+#ifdef PIOS_USB_RECOVERY
+			extern uint32_t vita_boot_ms(void);
+			uint32_t start=vita_boot_ms();
+			unsigned polls=20000000;
+			while ((USB_CR(INT_STS_ENDP3) & 1 << 9) == 0) {
+				if (!--polls || (uint32_t)(vita_boot_ms()-start)>5000u) return -1;
+			}
+#else
 			while ((USB_CR(INT_STS_ENDP3) & 1 << 9) == 0);
+#endif
 			USB_CR(INT_CLR_ENDP3) |= 1 << 9;
 		}
 	} while (0);
+#ifdef PIOS_USB_RECOVERY
+	return 0;
+#endif
 }
 
 static void usb_recv(uint32_t ep, uint32_t *dst, uint32_t len) {
@@ -376,6 +392,21 @@ int usb_read(void *dst, unsigned len, int wait) {
 	return d - (uint8_t*)dst;
 }
 
+#ifdef PIOS_USB_RECOVERY
+int usb_write(const void *src, unsigned len) {
+	const uint8_t *s=(const uint8_t*)src;
+	unsigned total=len;
+	for(;len>USB_MAXREAD;len-=USB_MAXREAD,s+=USB_MAXREAD)
+		if(usb_send(4,s,USB_MAXREAD))return -1;
+	if(len==USB_MAXREAD){
+		len>>=1;
+		if(usb_send(4,s,len))return -1;
+		s+=len;
+	}
+	if(len && usb_send(4,s,len))return -1;
+	return total;
+}
+#else
 int usb_write(const void *src, unsigned len) {
 	const uint8_t *s = (const uint8_t*)src;
 	for (; len > USB_MAXREAD; len -= USB_MAXREAD) {
@@ -393,3 +424,4 @@ int usb_write(const void *src, unsigned len) {
 	return s - (uint8_t*)src;
 }
 
+#endif

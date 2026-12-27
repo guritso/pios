@@ -388,3 +388,29 @@ check-sector-trial: pan-deps build/pack_reloc
 	$(MAKE) -C build-sector-trial $(ARM_FLAGS) PAN=1 VITA_PROBE=1 SECTOR_TRIAL=1 all
 	python3 tools/check_ram.py build-sector-trial/pios.bin build-sector-trial/arm/pios.elf
 	$(PY) tests/sector_trial.py
+
+# Optional RAM-only readback monitor with independent USB recovery LCD.
+# This target only builds/tests; it never touches a physical handset.
+RECOVERY_OUT ?= build-recovery
+RECOVERY_CC = clang --target=arm-none-eabi -march=armv5te -marm -Oz -ffreestanding -fno-builtin -ffunction-sections -fdata-sections -I. -Iboot/vita/recovery -Ivendor/fpdoom/fpdoom -DCHIP=1 -DPIOS_USB_RECOVERY
+RECOVERY_OBJS = $(addprefix $(RECOVERY_OUT)/,start.o recovery.o recovery_lcd.o recovery_ui.o usbio.o asmcode.o)
+.PHONY: vita-recovery-readonly check-vita-recovery-readonly
+$(RECOVERY_OUT):
+	mkdir -p $@
+$(RECOVERY_OUT)/%.o: boot/vita/recovery/%.c boot/vita/recovery/recovery_ui.h boot/vita/board.h | $(RECOVERY_OUT)
+	$(RECOVERY_CC) -c $< -o $@
+$(RECOVERY_OUT)/recovery_lcd.o: vendor/fpdoom/fpdoom/lcd_vita_iv.h
+$(RECOVERY_OUT)/recovery_ui.o: drivers/video/font.h
+$(RECOVERY_OUT)/start.o: boot/vita/recovery/start.s | $(RECOVERY_OUT)
+	$(RECOVERY_CC) -c $< -o $@
+$(RECOVERY_OUT)/usbio.o: vendor/fpdoom/fpdoom/usbio.c vendor/fpdoom/fpdoom/usbio.h vendor/fpdoom/fpdoom/common.h | $(RECOVERY_OUT)
+	$(RECOVERY_CC) -c $< -o $@
+$(RECOVERY_OUT)/asmcode.o: vendor/fpdoom/fpdoom/asmcode.s | $(RECOVERY_OUT)
+	$(RECOVERY_CC) -c $< -o $@
+vita-recovery-readonly: $(RECOVERY_OBJS) boot/vita/recovery/probe.ld
+	$(RECOVERY_CC) -nostdlib -fuse-ld=lld -Wl,-T,boot/vita/recovery/probe.ld,--gc-sections $(RECOVERY_OBJS) -o $(RECOVERY_OUT)/recovery.elf
+	llvm-objcopy -O binary $(RECOVERY_OUT)/recovery.elf $(RECOVERY_OUT)/recovery.bin
+	sha256sum $(RECOVERY_OUT)/recovery.bin
+check-vita-recovery-readonly: vita-recovery-readonly
+	$(PY) tests/vita_recovery_host.py
+	$(PY) tests/vita_recovery_arm.py $(RECOVERY_OUT)
