@@ -24,6 +24,8 @@ class Board:
         self.flash=bytearray(image)
         self.writes=[]
         self.sr1=0
+        self.sr2=2
+        self.jedec=0xef4016
         self.write_requests=0
         self.wel=False
         self.parameters={0:b'SFDP',8:bytes([0,6,1,16]),12:bytes([32,0,0,255]),
@@ -63,8 +65,8 @@ class Board:
         if op in (6,2,32): self.write_requests+=1
         if op==5: reply=(self.sr1 | int(self.wel)<<1)<<24
         elif op==6: self.wel=True
-        elif op==0x9f: reply=0xef401600
-        elif op==0x35: reply=0x02000000
+        elif op==0x9f: reply=self.jedec<<8
+        elif op==0x35: reply=self.sr2<<24
         elif op in (3,11,0x5a):
             types=self.word(SFC+112)
             if types==0x9901:
@@ -129,7 +131,7 @@ class Reset(unittest.TestCase):
 
     def test_physical_status_and_missing_sfdp(self):
         image=self.fixture()
-        for sr1,missing in ((0x38,True),(0x38,False),(0,True)):
+        for sr1,missing in ((0x38,True),(0x38,False)):
             with self.subTest(sr1=sr1,missing=missing):
                 board=Board(image)
                 board.sr1=sr1
@@ -139,6 +141,21 @@ class Reset(unittest.TestCase):
                 self.assertEqual(board.write_requests,0)
                 self.assertEqual(board.word(SFC+0x204),0)
                 self.assertEqual(board.flash,image)
+
+    def test_legacy_profile(self):
+        image=self.fixture()
+        for id,sr2,expected in ((0xef4016,2,2),(0xef4015,2,1),(0xef4016,0x42,1)):
+            board=Board(image)
+            board.parameters[0]=b'\xff'*4
+            board.jedec=id
+            board.sr2=sr2
+            self.assertEqual(board.boot()[1],expected)
+            if expected==1:
+                self.assertEqual(board.write_requests,0)
+            else:
+                retry=Board(board.flash)
+                retry.parameters[0]=b'\xff'*4
+                self.assertEqual(retry.boot()[1],1)
 
     def test_no_write_unsupported_geometry(self):
         image=self.fixture()

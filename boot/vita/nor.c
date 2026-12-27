@@ -7,6 +7,20 @@
 
 static sfc_base_t *const s = SFC_BASE;
 static unsigned enabled;
+
+/* Drop stale read-only mappings before ab_install_stream verifies the bank.
+ * The reset stage runs uncached. The kernel maps NOR cacheable. */
+static void invalidate(unsigned addr, unsigned size)
+{
+#ifdef PIOS_NOR_BOOT
+    extern void invalidate_marker(uint32_t);
+    unsigned end=NOR_MAP+addr+size;
+    for(unsigned p=(NOR_MAP+addr)&~511u;p<end;p+=512)
+        invalidate_marker(p);
+#else
+    (void)addr; (void)size;
+#endif
+}
 static int command(uint8_t opcode, unsigned address, unsigned bytes,
                    const uint8_t *src, unsigned n, uint32_t *result)
 {
@@ -62,13 +76,38 @@ static int idle(unsigned expected)
     return -1;
 }
 
-/* Refuse unknown geometry. Never unlock block protection or change status. */
+/* EF4016 identifies a family, not a silicon revision. This board profile
+ * requires repeatable ID, matching mapped/SPI reads across the array and
+ * no protection bits. Never write status or infer geometry from size alone. */
+static int matching_reads(void)
+{
+    static const unsigned offsets[]={0,36,SLOT_BASE,2*SLOT_BASE,0x3ffffc};
+    for(unsigned i=0;i<sizeof offsets/sizeof *offsets;i++){
+        unsigned addr=offsets[i];
+        uint32_t word,fast;
+        if(command(3,addr,3,0,4,&word) || command(11,addr<<8,4,0,4,&fast) ||
+           word!=fast || __builtin_bswap32(word)!=REG32(NOR_MAP+addr)) return -1;
+    }
+    return 0;
+}
+
 int nor_probe(void)
 {
-    uint32_t id,magic,head,ptr,features,density,pg;
+    uint32_t id,repeat,sr2,magic,head,ptr,features,density,pg;
     enabled=0;
-    if(idle(0) || command(0x9f,0,0,0,3,&id) || !(id>>8) || (id>>8)==0xffffff ||
-       parameter(0,&magic) || magic!=0x50444653 || parameter(8,&head) ||
+    if(idle(0) || command(0x9f,0,0,0,3,&id) || (id>>8)!=0xef4016 ||
+       command(0x9f,0,0,0,3,&repeat) || (repeat>>8)!=(id>>8) ||
+       command(0x35,0,0,0,1,&sr2) || (sr2>>24)!=2 ||
+       matching_reads() || parameter(0,&magic)) return -1;
+    if(magic==0xffffffffu){
+        /* Only accept the board-specific legacy profile on a PiOS layout.
+         * A malformed or contradictory SFDP table must still fail. */
+        if(REG32(NOR_MAP)!=0xe59ff01c || REG32(NOR_MAP+36)!=0x381000 ||
+           parameter(0,&repeat) || repeat!=magic) return -1;
+        enabled=1;
+        return 0;
+    }
+    if(magic!=0x50444653 || parameter(8,&head) ||
        (head&0xff) || ((head>>16)&255)!=1 || (head>>24)<11 ||
        parameter(12,&ptr) || (ptr>>24)!=255) return -1;
     ptr&=0xffffff;
@@ -94,6 +133,7 @@ int nor_program(unsigned bank,uint32_t off,const uint8_t *data,uint32_t size)
     if (!enabled || bank>1 || !data || !size || off>=SLOT_SIZE ||
         size>SLOT_SIZE-off) return -1;
     unsigned addr=SLOT_BASE+bank*SLOT_SIZE+off;
+    unsigned start=addr;
     while(size){
         unsigned n=256-(addr&255);
         if(n>32)n=32;
@@ -101,6 +141,7 @@ int nor_program(unsigned bank,uint32_t off,const uint8_t *data,uint32_t size)
         if(mutate(2,addr,data,n)) return -1;
         data+=n;addr+=n;size-=n;
     }
+    invalidate(start,addr-start);
     return 0;
 }
 
@@ -110,5 +151,6 @@ int nor_erase(unsigned bank)
     /* Invalidate the commit sector first. */
     for(unsigned end=SLOT_SIZE; end; end-=4096)
         if(mutate(0x20,SLOT_BASE+bank*SLOT_SIZE+end-4096,0,0)) return -1;
+    invalidate(SLOT_BASE+bank*SLOT_SIZE,SLOT_SIZE);
     return 0;
 }
