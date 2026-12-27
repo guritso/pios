@@ -1,5 +1,8 @@
 #include "common.h"
 #include "syscode.h"
+#ifdef PIOS_NOR_BOOT
+#include "../../../boot/vita/splash.h"
+#endif
 
 #include <stdio.h>
 #include <string.h>
@@ -461,6 +464,28 @@ static int is_whtled_on(void) {
 		return (adi_read(0x82001000 + 0x320) & 4) == 0;
 }
 
+/* New NOR loader validates the panel and displays the *same* command
+ * profile before signature verification. Reuse GRAM only if handoff,
+ * board, release, mode, backlight and recent timer all match. Old loaders,
+ * USB builds and inconclusive traces retain the full proven startup. */
+static int vita_keep_splash(void)
+{
+#ifdef PIOS_NOR_BOOT
+    uint32_t token=MEM4(0x143b0000u);
+    return (token&~3u)==0x56414230u &&
+        VITA_TIMING->magic==VITA_TIMING_MAGIC && VITA_TIMING->version==1 &&
+        VITA_TIMING->splash_status==0 && VITA_TIMING->slot==(token&1u) &&
+        VITA_TIMING->release==MEM4(0x143b0004u) &&
+        (uint32_t)(sys_timer_ms()-VITA_TIMING->handoff)<5000u &&
+        sys_data.chip_id==0x65620001u && sys_data.lcd_id==0x7c89f0u &&
+        !sys_data.spi && sys_data.mac==0 &&
+        sys_data.display.w1==128 && sys_data.display.h1==160 &&
+        is_whtled_on();
+#else
+    return 0;
+#endif
+}
+
 static const lcd_config_t* lcm_init(void) {
 	uint32_t id, clk_rate, cs = sys_data.lcd_cs;
 	const lcd_config_t *lcd;
@@ -810,7 +835,7 @@ static void lcd_init(const lcd_config_t *lcd) {
 	sys_data.display.w1 = w;
 	sys_data.display.h1 = h;
 
-	lcm_exec(lcd->cmd_init);
+	if (!vita_keep_splash()) lcm_exec(lcd->cmd_init);
 	if (lcd->id == 0x289328 || lcd->id == 0x5420 || lcd->id == 0x9226) {
 		/* Why can't people use standardized commands? */
 #define X(a, b) LCM_CMD(a >> 8, 0), LCM_CMD(a & 0xff, b)
@@ -952,8 +977,12 @@ static void lcdc_init(void) {
 		lcdc->cap.base_addr = addr >> 2;
 	}
 
-	sys_start_refresh();
-	sys_wait_refresh();
+	/* The unconfigured image plane normally sends a black frame. Keep
+	 * the early GRAM splash until console_boot_logo/PiOS submits its frame. */
+	if (!vita_keep_splash()) {
+		sys_start_refresh();
+		sys_wait_refresh();
+	}
 	lcdc->irq.en &= ~1;
 
 	{
@@ -1295,7 +1324,8 @@ void sys_init(void) {
 }
 
 void sys_start(void) {
-	sys_brightness(sys_data.brightness);
+	if (!(sys_data.brightness==55 && vita_keep_splash()))
+		sys_brightness(sys_data.brightness);
 	if (sys_data.keymap_addr)
 		KEYPAD_BASE->int_clr = 0xfff;
 }

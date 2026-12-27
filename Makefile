@@ -308,6 +308,7 @@ build/ab-arm.elf: $(AB_DEPS) vendor/fpdoom/fpdoom/asmcode.s | build
 	clang --target=arm-none-eabi -march=armv5te -marm -Oz -I. -ffreestanding -ffunction-sections -fdata-sections -nostdlib -fuse-ld=lld -Wl,-Ttext=0x10000,--entry=ab_choose,--undefined=ab_load,--undefined=ab_install,--undefined=ab_confirm,--gc-sections $(AB_SRC) vendor/fpdoom/fpdoom/asmcode.s -o $@
 check-boot-ab: boot-ab
 	$(PY) tests/boot_ab.py
+	$(PY) tests/boot_mincrypto.py
 
 .PHONY: ab-verifier
 AB_OUT ?= build
@@ -319,7 +320,7 @@ ab-verifier: | build
 # Independent reset image. No deployment or device access from these rules.
 VITA_OUT = build-vita
 VITA_CC = clang --target=arm-none-eabi -march=armv5te -marm -Oz -ffreestanding -fno-builtin -fdata-sections -ffunction-sections -I. -I$(VITA_OUT)
-VITA_LOADER = $(addprefix $(VITA_OUT)/,reset.o cold.o stage.o watchdog.o nor.o ab.o monocypher.o)
+VITA_LOADER = $(addprefix $(VITA_OUT)/,reset.o cold.o stage.o splash.o watchdog.o nor.o ab.o monocypher.o)
 .PHONY: vita-loader vita-kernel FORCE_PUBLIC
 $(VITA_OUT):
 	mkdir -p $@
@@ -329,6 +330,8 @@ $(VITA_OUT)/ab_public.inc: FORCE_PUBLIC | $(VITA_OUT)
 $(VITA_OUT)/stage.o: $(VITA_OUT)/ab_public.inc
 $(VITA_OUT)/nor.o: boot/vita/sfc_command.h boot/vita/sfc_poll.h boot/vita/sr_volatile.h vendor/fpdoom/fpdoom/sfc.h
 $(VITA_OUT)/cold.o: vendor/fpdoom/fpdoom/init_sc6531e.h
+$(VITA_OUT)/splash.o: boot/vita/splash.h drivers/video/boot-logo-render.h drivers/video/boot-logo.h vendor/fpdoom/fpdoom/lcd_vita_iv.h
+$(VITA_OUT)/stage.o: boot/vita/splash.h
 $(VITA_OUT)/%.o: boot/vita/%.c boot/vita/board.h boot/ab.h | $(VITA_OUT)
 	$(VITA_CC) -Wall -Wextra -Werror -c $< -o $@
 $(VITA_OUT)/reset.o: boot/vita/reset.s | $(VITA_OUT)
@@ -356,6 +359,7 @@ check-vita-reset: boot-ab vita-kernel
 	PYTHONPATH=tools python3 -c 'import boot_ab; from pathlib import Path; Path("build-vita/test/pub").write_bytes(boot_ab.keys(bytes(range(32)))[1])'
 	$(MAKE) vita-loader AB_PUBLIC=build-vita/test/pub VITA_OUT=build-vita/test
 	$(PY) tests/vita_nor.py
+	$(PY) tests/splash_handoff.py $(VITA_OUT)
 
 .PHONY: vita-probe
 vita-probe: build/pack_reloc

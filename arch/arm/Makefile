@@ -93,7 +93,9 @@ arm/app/ab.o arm/app/sd_update.o: ../boot/ab.h ../boot/vita/board.h
 vpath %.s ../boot/vita
 CFLAGS_NOR = -DPIOS_NOR_BOOT
 arm/app/log.o: ../boot/vita/board.h
-arm/app/console.o: ../drivers/video/boot.h ../drivers/video/boot-logo.h
+arm/app/console.o: ../drivers/video/boot.h ../drivers/video/boot-logo.h ../drivers/video/boot-logo-render.h
+arm/app/main.o arm/sys/syscode.o: ../boot/vita/splash.h
+arm/sys/syscode.o: ../vendor/fpdoom/fpdoom/lcd_vita_iv.h
 override EXTRA_CFLAGS += $(CFLAGS_NOR)
 APP_OBJS1 += arm/app/nor.o arm/app/health.o arm/app/confirm.o arm/app/watchdog.o arm/board_data.o
 arm/app/nor.o: ../boot/vita/sfc_command.h ../boot/vita/sfc_poll.h ../boot/vita/sr_volatile.h $(SYSDIR)/sfc.h

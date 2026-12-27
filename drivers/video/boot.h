@@ -1,5 +1,5 @@
 #pragma once
-#include "drivers/video/boot-logo.h"
+#include "drivers/video/boot-logo-render.h"
 
 #ifdef PIOS_TRIAL_APPROVAL
 /* Only used before proc_init and SD mount. The existing watchdog remains
@@ -39,13 +39,7 @@ void console_boot_logo(int trial)
     int left = (output_width() - 60) / 2, top = (output_height() - 72) / 2;
     for (int y = 0; y < 72; ++y) {
         for (int x = 0; x < 60; ++x) {
-            unsigned pair = logo_alpha[y][x / 2];
-            unsigned a = x & 1 ? pair & 15 : pair >> 4;
-            unsigned r = (y < 48 ? 6 : 31) * a;
-            unsigned g = (y < 48 ? 55 : 63) * a;
-            unsigned b = (y < 48 ? 25 : 31) * a;
-            frame[position(left+x,top+y)] =
-                ((r+7)/15 << 11) | ((g+7)/15 << 5) | ((b+7)/15);
+            frame[position(left+x,top+y)] = pios_logo_pixel(x, y);
         }
     }
 #ifdef PIOS_TRIAL_APPROVAL

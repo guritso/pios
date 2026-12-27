@@ -331,8 +331,11 @@ PiOS booted in RAM with BT=1. No bank, reset vector or loader was installed.
 
 The kernel reports the slot from the loader handoff and checks its release
 against the slot header. A missing or inconsistent handoff reports unknown.
-The boot logo uses the first PIO frame during initialization. The kernel
-cannot display it during the earlier loader signature check. There is no
+The NOR stage now displays the same PiOS logo via a bounded, VITA-IV-specific
+PIO initialization before NOR inspection and signature verification. The
+kernel retains that panel frame only when the recent bootloader handoff,
+board/panel mode and backlight match; otherwise it performs full normal
+initialization. A display failure never blocks the signed boot. There is no
 normal splash timer. Regenerate the checked-in alpha mask with
 `python3 tools/boot_logo.py` (Pillow and rsvg-convert).
 
@@ -349,3 +352,49 @@ health check still has to succeed before the slot is confirmed. Star or
 timeout requests a reset before mounting the card. The loader skips the
 unconfirmed trial on reset. The hardware watchdog remains armed throughout
 the decision. Normal releases and confirmed boots never wait for a key.
+
+
+### Early splash and fast signed startup, 2026-12-27
+
+The loader uses the verified VITA IV panel ID 0x7c89f0, shared ST7735S profile
+and exact existing PiOS logo pixels. It lights the panel once the frame
+is sent. Timeout or unknown panel falls back to secure startup. The kernel
+conservatively keeps the splash until it replaces the frame with provisioning
+output. The bounded metadata-first selector verifies only the chosen confirmed
+payload in RAM, using word-aligned copy and a signed manifest; a newer trial
+still validates a confirmed fallback first and then its own signed RAM payload.
+
+On the physical handset, two RAM-only FDL1 probes measured splash 259/260 ms.
+With the same confirmed B5 payload (1,031,976 B), the previous full A/B
+inspection, byte copy and RAM hash took 15,593 + 3,076 + 4,821 ms.
+The new path measured metadata 10 ms, signature 146 ms, word copy 923 ms
+and RAM hash 4,825 ms; total 5,904 ms. One signature, one copy, one hash,
+zero attempted persistent writes. These phases start after FDL1 initializes
+the board; they are not wall-clock power-button or cold-boot measurements.
+
+The owner requested direct deployment. Release 6 was signed without changing
+the production key; the live 4 MiB NOR was read twice before constructing the
+candidate. Only inactive A (pending release 6, not confirmed in advance)
+and reserved loader bytes changed. B5 confirmed and every factory/NV byte
+were preserved. The 46,484-byte loader and 1,032,488-byte kernel produce
+a 1,032,600-byte signed bundle. A private pre-write backup was retained.
+The single transfer ended with FDL2 0xA4; a separate read-only connection
+read the same 4 MiB candidate twice, SHA256
+dfd6c8e861ec5dc29455d07b94e0fa6619b09f4e50f269d48a01c485356c69ca.
+No reset or repeated flash was sent. The ARM model using the actual signed
+A6/B5 payloads validated the A6 trial and B5 rollback after an unconfirmed trial.
+
+The first battery-powered trial with the card physically booted A and
+reported splash 260 ms, metadata 9 ms, two signatures 291 ms, two copies
+1,846 ms, two hashes 9,653 ms, stage to handoff 12,068 ms.
+An authenticated PAN SSH session read desktop framebuffer open at 4,017 ms
+and boot handoff confirmed at 4,306 ms (kernel timestamps), plus SD/swap
+and Bluetooth link. The trial needs both full payload checks; ordinary confirmed
+boot needs only one. The stage interval excludes ROM/cold initialization.
+
+The 13 ARM reset/NOR regressions cover exact logo RGB565 pixels before the
+first SFC command, fail-open wrong panel, signed trial/rollback and flash
+policy. The kernel's keep-splash predicate passes the valid handoff and
+14 negative/stale/mismatch cases. `make check-vita-reset` runs the ARM suites.
+Only the explicit signed boot/recovery flow accesses NOR; normal logo drawing
+does not write persistent storage.

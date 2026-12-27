@@ -136,27 +136,130 @@ int ab_load(const struct ab_device *d, uint8_t *ram, uint32_t available, uint32_
     return ab_load_boot(d,ram,available,version,&confirmed);
 }
 
+/* Aligned native-word reads use the same memory-mapped NOR access as the
+ * cold loader's own copy. The signature and copied-payload hash are unchanged.
+ * Fall back to byte copies for unaligned caller buffers and arbitrary tail. */
+static void copy_payload(uint8_t *ram,const uint8_t *src,uint32_t n)
+{
+    typedef uint32_t ab_word __attribute__((may_alias));
+    uint32_t j=0;
+    if(!(((uintptr_t)ram | (uintptr_t)src)&3u)){
+        for(;n-j>=4;j+=4)
+            *(ab_word *)(void *)(ram+j)=*(const ab_word *)(const void *)(src+j);
+    }
+    for(;j<n;j++)ram[j]=src[j];
+}
+#ifdef PIOS_AB_BENCH
+/* The RAM-only read-only benchmark calls exactly the production copy. */
+void ab_bench_copy(uint8_t *ram,const uint8_t *src,uint32_t n){copy_payload(ram,src,n);}
+#endif
 int ab_load_boot(const struct ab_device *d, uint8_t *ram, uint32_t available, uint32_t *version, int *confirmed)
 {
-    struct ab_slot s[2];
-    for (unsigned i=0; i<2; ++i) s[i]=ab_inspect(d->slot[i],d->capacity,d->key);
-    *confirmed=ab_select(s[0],s[1],1);
-    if (*confirmed<0) return -1;
-    for (unsigned attempt=0; attempt<2; ++attempt) {
-        int i=ab_select(s[0],s[1],attempt);
-        if (i<0) return -1;
-        const uint8_t *src=d->slot[i];
-        uint32_t n=le32(src+12);
-        if (n>available) continue;
-        for (uint32_t j=0; j<n; ++j) ram[j]=src[AB_HEADER+j];
-        uint8_t digest[32];
-        crypto_blake2b(digest,32,ram,n);
-        if (crypto_verify32(digest,src+16)) continue;
-        if (s[i].state==PENDING && !mark(d,i,1)) continue;
-        *version=s[i].version;
-        return i;
+    return ab_load_boot_observed(d,ram,available,version,confirmed,0);
+}
+/* Read a bounded metadata snapshot to determine *candidate order* only.
+ * Version/length/digest remain untrusted until the manifest signature passes.
+ * Full ab_inspect() remains the policy for installation and public queries. */
+struct boot_slot {
+    struct ab_slot meta;
+    uint32_t length;
+    uint8_t header[AB_HEADER];
+};
+static void peek_slot(const uint8_t *base,uint32_t cap,struct boot_slot *out)
+{
+    out->meta=(struct ab_slot){0,INVALID};
+    out->length=0;
+    if(!base || cap<=AB_HEADER+AB_TRAILER || cap%AB_PAGE)return;
+    const uint8_t *commit=base+cap-AB_TRAILER;
+    const uint8_t *trial=commit+AB_PAGE,*confirm=trial+AB_PAGE;
+    if(!filled(commit,AB_PAGE,0))return;
+    copy_payload(out->header,base,AB_HEADER);
+    uint32_t n=le32(out->header+12),version=le32(out->header+8);
+    if(!n || !version || n>cap-AB_TRAILER-AB_HEADER)return;
+    unsigned state=TRIED;
+    if(filled(trial,AB_PAGE,0xff)&&filled(confirm,AB_PAGE,0xff))state=PENDING;
+    if(filled(trial,AB_PAGE,0)&&filled(confirm,AB_PAGE,0))state=GOOD;
+    out->length=n;
+    out->meta=(struct ab_slot){version,state};
+}
+
+static int boot_auth(const struct boot_slot *s,const uint8_t *key,ab_boot_observer observer)
+{
+    if(observer)observer(AB_BOOT_AUTH_BEGIN);
+    int ok=ab_header_ok(s->header,s->length+AB_HEADER,key);
+    if(observer)observer(AB_BOOT_AUTH_DONE);
+    return ok;
+}
+
+/* The signed digest covers the exact bytes we will execute. Hashing the
+ * source first would repeat the same payload work without adding integrity
+ * to the final RAM bytes. If the caller cannot fit a confirmed fallback,
+ * still authenticate its physical payload before considering a trial,
+ * preserving the old available-buffer and rollback policy. */
+static int boot_payload(const struct boot_slot *s,const uint8_t *slot,uint8_t *ram,
+                        uint32_t available,ab_boot_observer observer)
+{
+    const uint8_t *payload=slot+AB_HEADER;
+    if(s->length<=available){
+        if(observer)observer(AB_BOOT_COPY_BEGIN);
+        copy_payload(ram,payload,s->length);
+        if(observer)observer(AB_BOOT_COPY_DONE);
+        payload=ram;
     }
-    return -1;
+    uint8_t digest[32];
+    if(observer)observer(AB_BOOT_HASH_BEGIN);
+    crypto_blake2b(digest,32,payload,s->length);
+    if(observer)observer(AB_BOOT_VERIFY_DONE);
+    return crypto_verify32(digest,s->header+16)==0;
+}
+
+int ab_load_boot_observed(const struct ab_device *d,uint8_t *ram,uint32_t available,
+                         uint32_t *version,int *confirmed,ab_boot_observer observer)
+{
+    if(!confirmed)return -1;
+    *confirmed=-1;
+    if(!d || !d->key || !ram || !version)return -1;
+    struct boot_slot s[2];
+    peek_slot(d->slot[0],d->capacity,&s[0]);
+    peek_slot(d->slot[1],d->capacity,&s[1]);
+    if(observer)observer(AB_BOOT_INSPECT);
+
+    /* Validate the newest candidate GOOD image; if its signature or payload
+     * fails, invalidate it locally and try the other GOOD image. Only a
+     * proven stable slot may serve as rollback. */
+    int good=-1;
+    for(unsigned attempt=0;attempt<2;attempt++){
+        int i=ab_select(s[0].meta,s[1].meta,1);
+        if(i<0)return -1;
+        if(boot_auth(&s[i],d->key,observer) &&
+           boot_payload(&s[i],d->slot[i],ram,available,observer)){
+            good=i;break;
+        }
+        s[i].meta.state=INVALID;
+    }
+    if(good<0)return -1;
+    *confirmed=good;
+    int good_in_ram=s[good].length<=available;
+    int other=1-good;
+    /* A trial must be newer than the authenticated stable release and fit
+     * RAM. Never write a trial marker until its signature AND RAM hash pass. */
+    if(s[other].meta.state==PENDING && s[other].meta.version>s[good].meta.version &&
+       s[other].length<=available && boot_auth(&s[other],d->key,observer)){
+        good_in_ram=0; /* trial copy overwrites the previous verified image */
+        if(boot_payload(&s[other],d->slot[other],ram,available,observer) &&
+           d->program && mark(d,other,1)){
+            *version=s[other].meta.version;return other;
+        }
+    }
+    /* Reuse the previously validated stable RAM image in the ordinary boot.
+     * A failed trial may have replaced it; recopy and hash against the pinned
+     * signed manifest again (no second EdDSA calculation is needed). */
+    if(!good_in_ram){
+        if(s[good].length>available ||
+           !boot_payload(&s[good],d->slot[good],ram,available,observer))return -1;
+    }
+    *version=s[good].meta.version;
+    return good;
 }
 
 int ab_confirm(const struct ab_device *d, unsigned running, uint32_t version)

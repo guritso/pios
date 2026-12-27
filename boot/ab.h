@@ -28,6 +28,14 @@ int ab_load(const struct ab_device *, uint8_t *ram, uint32_t available, uint32_t
 /* Return the rollback bank from the same verified snapshot used to load. */
 int ab_load_boot(const struct ab_device *, uint8_t *ram, uint32_t available,
                  uint32_t *version, int *confirmed);
+enum ab_boot_phase {
+    AB_BOOT_INSPECT, AB_BOOT_AUTH_BEGIN, AB_BOOT_AUTH_DONE,
+    AB_BOOT_COPY_BEGIN, AB_BOOT_COPY_DONE, AB_BOOT_HASH_BEGIN, AB_BOOT_VERIFY_DONE
+};
+typedef void (*ab_boot_observer)(enum ab_boot_phase);
+int ab_load_boot_observed(const struct ab_device *d, uint8_t *ram, uint32_t available,
+                         uint32_t *version, int *confirmed, ab_boot_observer observer);
+
 int ab_confirm(const struct ab_device *, unsigned running, uint32_t version);
 
 /* Seekable SD or staged transport. Return zero only after reading all n

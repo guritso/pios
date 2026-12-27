@@ -159,11 +159,24 @@ drains writes and invalidates the instruction cache after copying the RAM
 stage. Instruction caching then accelerates verification while data accesses
 to the memory-mapped NOR remain uncached.
 
-ab_load_boot returns the confirmed bank alongside the selected bank from
-one inspection of both slots. This avoids a second signature and payload
-verification on the normal path. It still hashes the copy in RAM before
-marking a trial. A failed watchdog setup forces a fresh inspection because
-the attempted bank's marker has changed.
+ab_load_boot returns the authenticated confirmed bank alongside the selected
+bank. It first snapshots bounded, untrusted headers and marker pages to order
+candidates. It verifies the selected signed manifest and BLAKE2b digest of
+the exact copied RAM payload. A bad confirmed candidate falls back to the
+other confirmed candidate. The normal confirmed boot requires one signature
+and one payload hash; it does not pre-hash the NOR source or the unused bank.
+A newer pending release is eligible only after authenticating a confirmed
+rollback image. Its own signed header and RAM hash must pass before the trial
+marker is written. If trial verification or marking fails, recopy and hash
+the confirmed image against its pinned authenticated manifest. A failed
+watchdog setup forces a fresh inspection of the changed marker. Installer
+and confirmation policies still perform complete verification; no crypto
+primitive, signed data, marker or rollback guarantee is removed.
+
+`make check-boot-ab` includes a test-only eager verification oracle and 1,024
+differential cases for forged or corrupt headers/payloads, torn markers,
+same/reversed releases, small/unaligned RAM and program failure. The test
+counts actual signature and hash calls through linker wrappers.
 
 On the VITA, an instrumented RAM handoff reported the write-buffer drain
 and I-cache invalidation, then stopped before the marker following

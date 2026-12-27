@@ -39,6 +39,7 @@ __attribute__((used, noinline)) size_t app_mem_reserve(void *start, size_t size)
 
 #ifdef PIOS_NOR_BOOT
 #include "boot/vita/board.h"
+#include "boot/vita/splash.h"
 #include "pios/pkg.h"
 
 extern const unsigned char board_data[] __attribute__((aligned(4)));
@@ -67,6 +68,24 @@ out:
     return ok;
 }
 
+static void report_boot_timing(void)
+{
+    if((REG32(0x143b0000)&~3u)!=BOOT_MAGIC ||
+       VITA_TIMING->magic!=VITA_TIMING_MAGIC || VITA_TIMING->version!=1)return;
+    char msg[80];
+    snprintf(msg,sizeof msg,"splash=%u ms rc=%d; probe=%u ms",
+        VITA_TIMING->splash-VITA_TIMING->stage,(int)VITA_TIMING->splash_status,
+        VITA_TIMING->probe-VITA_TIMING->splash);
+    klog("boot","loader",msg);
+    snprintf(msg,sizeof msg,"meta=%u sig=%u copy=%u hash=%u ms; tries=%u",
+        VITA_TIMING->inspect-VITA_TIMING->probe,
+        VITA_TIMING->auth_ms,VITA_TIMING->copy_ms,VITA_TIMING->hash_ms,VITA_TIMING->copies);
+    klog("boot","loader",msg);
+    snprintf(msg,sizeof msg,"stage to handoff %u ms (excludes ROM/cold init)",
+        VITA_TIMING->handoff-VITA_TIMING->stage);
+    klog("boot","loader",msg);
+    VITA_TIMING->magic=0;
+}
 static void provision(void)
 {
     char status[40];
@@ -195,6 +214,9 @@ int main(void)
     audio_boot_pmu_init();
 #endif
     proc_init();
+#ifdef PIOS_NOR_BOOT
+    report_boot_timing();
+#endif
     console_boot_status(0, "Initialized", "processes");
 #ifndef PIOS_NOR_BOOT
     printf("PiOS: proc_init returned, starting USB provisioning\n");

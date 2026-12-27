@@ -4,7 +4,7 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
-from unicorn import UC_HOOK_CODE, Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_MEM_WRITE
+from unicorn import UC_HOOK_CODE, Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_MEM_WRITE, UC_HOOK_MEM_READ
 from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_PC, UC_ARM_REG_LR, UC_ARM_REG_SP, UC_CPU_ARM_926
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'tools'))
 import boot_ab as ab
@@ -20,8 +20,15 @@ pack=lambda value: struct.pack('<I',value)
 
 
 class Board:
-    def __init__(self, image, chip=6):
+    def __init__(self, image, chip=6, panel_id=0):
         self.flash=bytearray(image)
+        self.panel_id=panel_id
+        self.panel_bytes=[]
+        self.lcm_cmds=[]
+        self.in_window=False
+        self.timer_reads=0
+        self.panel_read=0
+        self.splash_at_first_sfc=None
         self.writes=[]
         self.volatile=False
         self.transitions=[]
@@ -39,18 +46,42 @@ class Board:
         for start,size in [(0,0x400000),(BASE,0x400000),(RAM,0x400000),
                            (0x40000000,0x10000),(0x20000000,0x1000),
                            (0x20500000,0x1000),(0x8b000000,0x3000),
-                           (0x8d200000,0x1000),(SFC,4096),(ADI,8192)]:
+                           (0x8d200000,0x1000),(SFC,4096),(ADI,8192),
+                           (0x20501000,0x1000),(0x8c000000,0x1000),(0x20800000,0x1000),
+                           (0x81003000,0x1000),(0x60000000,0x1000),(0x60020000,0x1000)]:
             cpu.mem_map(start,size)
         for base in (0,BASE):
             cpu.mem_write(base,bytes(image))
         cpu.mem_write(RAM+1,bytes([chip]))
         cpu.mem_write(0x8b00035c,struct.pack('<III',0x36320000,0x53433635,1))
         cpu.mem_write(ADI+4,pack(1<<21))
+        cpu.mem_write(0x8200153c,pack(1)) # dark panel at reset
+        cpu.hook_add(UC_HOOK_MEM_READ,self.clock,begin=0x8100300c,end=0x8100300c)
+        cpu.hook_add(UC_HOOK_MEM_WRITE,self.lcm,begin=0x60000000,end=0x60000000)
+        cpu.hook_add(UC_HOOK_MEM_WRITE,self.lcm,begin=0x60020000,end=0x60020000)
+        cpu.hook_add(UC_HOOK_MEM_READ,self.panel,begin=0x60020000,end=0x60020000)
         cpu.hook_add(UC_HOOK_MEM_WRITE,self.adi,begin=ADI,end=ADI+8191)
         cpu.hook_add(UC_HOOK_MEM_WRITE,self.sfc,begin=SFC,end=SFC+255)
 
     def word(self,addr):
         return int.from_bytes(self.cpu.mem_read(addr,4),'little')
+
+    def clock(self,cpu,access,addr,size,val,ctx):
+        cpu.mem_write(addr,pack(self.timer_reads//2))
+        self.timer_reads+=1
+
+    def lcm(self,cpu,access,addr,size,val,ctx):
+        if addr==0x60000000:
+            self.lcm_cmds.append(val)
+            if val==0x04:self.panel_read=0
+            self.in_window=val==0x2c
+        elif self.in_window:
+            self.panel_bytes.append(val&255)
+
+    def panel(self,cpu,access,addr,size,val,ctx):
+        response=self.panel_id.to_bytes(4,"big")
+        cpu.mem_write(addr,bytes([response[self.panel_read%4],0]))
+        self.panel_read+=1
 
     def adi(self,cpu,access,addr,size,val,ctx):
         if addr==ADI+8:
@@ -63,6 +94,8 @@ class Board:
             cpu.mem_write(SFC+16,pack(0))
         if addr!=SFC+4:
             return
+        if self.splash_at_first_sfc is None:
+            self.splash_at_first_sfc=(len(self.panel_bytes),self.word(0x8200153c)&1)
         op=self.word(SFC+64)
         offset=self.word(SFC+68)
         reply=0
@@ -155,6 +188,37 @@ class Reset(unittest.TestCase):
         self.assertEqual(observed,[0x1000])  # I-cache on, D-cache and MMU off
         # Unicorn accepts the prefetch operation that stopped the real VITA.
         self.assertNotIn(pack(0xee070f95),board.cpu.mem_read(0x14280000,20))
+
+    def test_early_splash_matches_kernel_and_precedes_nor(self):
+        import re
+        board=Board(self.fixture(),panel_id=0x7c89f0)
+        self.assertEqual(board.boot(),(0x56414233,2))
+        self.assertEqual(board.splash_at_first_sfc,(128*160*2,0))
+        self.assertEqual(board.word(HANDOFF+0x30),0x5654494d)
+        self.assertEqual(board.word(HANDOFF+0x30+10*4),0) # splash rc
+        self.assertEqual(board.word(0x8200153c)&0x1f,16)
+        # Same alpha asset, same rotation and RGB565 values as kernel.
+        alpha=[int(x) for x in re.findall(r"\d+",Path("drivers/video/boot-logo.h").read_text().split("= {",1)[1])]
+        self.assertEqual(len(alpha),2160)
+        expected=bytearray(128*160*2)
+        for y in range(72):
+            for x in range(60):
+                pair=alpha[y*30+x//2];a=(pair&15) if x&1 else pair>>4
+                r=(6 if y<48 else 31)*a;g=(55 if y<48 else 63)*a;b=(25 if y<48 else 31)*a
+                pixel=((r+7)//15<<11)|((g+7)//15<<5)|((b+7)//15)
+                pos=((x+50)*128+127-(y+28))*2
+                expected[pos:pos+2]=pixel.to_bytes(2,"big")
+        self.assertEqual(bytes(board.panel_bytes),expected)
+        self.assertIn(0x11,board.lcm_cmds)
+        self.assertIn(0x29,board.lcm_cmds)
+
+    def test_unknown_panel_fails_open(self):
+        board=Board(self.fixture(),panel_id=0x111111)
+        self.assertEqual(board.boot(),(0x56414233,2))
+        self.assertEqual(board.splash_at_first_sfc,(0,1))
+        self.assertEqual(board.word(HANDOFF+0x30+10*4),0xfffffffb)
+        self.assertEqual(board.word(0x8200153c)&1,1)
+        self.assertNotIn(0x29,board.lcm_cmds)
 
     def test_trial_reset(self):
         image=self.fixture()
