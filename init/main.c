@@ -37,6 +37,52 @@ __attribute__((used, noinline)) size_t app_mem_reserve(void *start, size_t size)
     return heap_bytes;
 }
 
+#ifdef PIOS_NOR_BOOT
+#include "boot/vita/board.h"
+#include "pios/pkg.h"
+
+extern const unsigned char board_data[] __attribute__((aligned(4)));
+extern const unsigned board_data_len;
+
+/* Advance the secret before any consumer gets bytes. Never use a fixed
+ * image key, wall clock or device identifier as SSH entropy. */
+static int boot_secret(uint8_t secret[32])
+{
+    const char *path="1:/etc/boot.rng";
+    uint8_t *old=NULL, *check=NULL, expanded[64], blank[32]={0};
+    unsigned n=0,m=0;
+    int ok=0;
+    fs_init();
+    if(sd_health("rng") || store_load(path,&old,&n) || n!=32 ||
+       !crypto_verify32(old,blank)) goto out;
+    crypto_blake2b(expanded,sizeof expanded,old,n);
+    if(store_write(path,expanded,32) || store_load(path,&check,&m) ||
+       m!=32 || crypto_verify32(check,expanded)) goto out;
+    memcpy(secret,expanded+32,32);
+    ok=1;
+out:
+    if(old){crypto_wipe(old,n);free(old);}
+    if(check){crypto_wipe(check,m);free(check);}
+    crypto_wipe(expanded,sizeof expanded);
+    return ok;
+}
+
+static void provision(void)
+{
+    char status[40];
+    uint8_t secret[32];
+    if (board_data_len!=sizeof(struct bt_packet) || memcmp(board_data,"VBT1",4))
+        return;
+    if(!boot_secret(secret)){
+        klog("pan","boot.rng","unavailable");
+        return;
+    }
+    bt_test((const struct bt_packet *)board_data,status);
+    klog("bt","firmware",status);
+    if(!strcmp(status,"BT 17.47.4")) ready=pan_start(secret);
+    crypto_wipe(secret,32);
+}
+#else
 static int read_usb(void *f, uint8_t *buf, unsigned n) { return fread(buf, 1, n, f); }
 
 static void provision(void)
@@ -87,6 +133,7 @@ done:
     crypto_wipe(buf, capacity);
     free(buf);
 }
+#endif
 #ifndef PIOS_PAN
 void channel_request(const uint8_t *data, unsigned n) { remote_enqueue(data, n); }
 
@@ -141,8 +188,10 @@ int main(void)
 #endif
     proc_init();
     console_boot_status(0, "Initialized", "processes");
+#ifndef PIOS_NOR_BOOT
     printf("PiOS: proc_init returned, starting USB provisioning\n");
     fflush(stdout);
+#endif
     refresh();
     provision();
     console_boot_status(ready ? 0 : -1, ready ? "Provisioned" : "Provision", "BT");
@@ -161,11 +210,28 @@ int main(void)
     console_boot_status(supervisor_pid>0?0:-1,"Spawned","service supervisor");
 #endif
     klog("bt", "provision", ready ? "ready" : "unavailable");
+#ifdef PIOS_NOR_BOOT
+    /* A missing card may disable networking. Local rescue must still boot. */
+    int awaiting_health=1;
+#else
     printf("PiOS USB done, BT=%d\n", ready);
     fflush(stdout);
+#endif
     unsigned start = sys_timer_ms();
-    while (!shutdown_pending)
-        schedule(sys_timer_ms() - start);
+    while (!shutdown_pending) {
+        unsigned elapsed=sys_timer_ms()-start;
+        schedule(elapsed);
+#ifdef PIOS_NOR_BOOT
+        /* Require the user-mode supervisor to have reached its event loop.
+         * A stalled scheduler, failed spawn or dead service never confirms. */
+        if(awaiting_health && elapsed>=3000 && !shutdown_pending &&
+           supervisor_pid>0 && service_user_owner()==supervisor_pid &&
+           service_user_ready()){
+            awaiting_health=0;
+            klog("boot","handoff",boot_health_ok() ? "failed" : "confirmed");
+        }
+#endif
+    }
 #ifdef PIOS_PAN
     mic_shutdown();
     audio_shutdown();

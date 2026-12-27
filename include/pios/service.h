@@ -33,6 +33,9 @@ int service_name_valid(const char *name);
 int service_is_builtin(const char *name);
 int service_user_claim(int pid);
 int service_user_owner(void);
+#ifdef PIOS_NOR_BOOT
+int service_user_ready(void);
+#endif
 void service_user_release(int pid);
 void service_user_reset(void);
 int service_user_publish(int pid, const struct service_unit_info *info);

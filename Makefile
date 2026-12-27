@@ -315,3 +315,42 @@ ab-verifier: | build
 	mkdir -p "$(AB_OUT)"
 	python3 -c 'import pathlib,sys; k=pathlib.Path(sys.argv[1]).read_bytes(); assert len(k)==32 and any(k); print(",".join(map(str,k)))' "$(AB_PUBLIC)" >"$(AB_OUT)/ab_public.inc"
 	clang --target=arm-none-eabi -march=armv5te -marm -Oz -I. -Iinclude -Iusr -I"$(AB_OUT)" -ffreestanding -ffunction-sections -fdata-sections -nostdlib -fuse-ld=lld -Wl,-T,arch/arm/user.ld,--entry=_start,--gc-sections,-z,max-page-size=4096,--strip-all boot/verify.c $(AB_SRC) vendor/fpdoom/fpdoom/asmcode.s -o "$(AB_OUT)/abverify.elf"
+
+# Independent reset image. No deployment or device access from these rules.
+VITA_OUT = build-vita
+VITA_CC = clang --target=arm-none-eabi -march=armv5te -marm -Oz -ffreestanding -fno-builtin -fdata-sections -ffunction-sections -I. -I$(VITA_OUT)
+VITA_LOADER = $(addprefix $(VITA_OUT)/,reset.o cold.o stage.o watchdog.o nor.o ab.o monocypher.o)
+.PHONY: vita-loader vita-kernel FORCE_PUBLIC
+$(VITA_OUT):
+	mkdir -p $@
+$(VITA_OUT)/ab_public.inc: FORCE_PUBLIC | $(VITA_OUT)
+	@python3 -c 'import pathlib,sys; k=pathlib.Path(sys.argv[1]).read_bytes(); assert len(k)==32 and any(k); print(",".join(map(str,k)))' "$(AB_PUBLIC)" >$@.new
+	@cmp -s $@.new $@ || mv $@.new $@
+$(VITA_OUT)/stage.o: $(VITA_OUT)/ab_public.inc
+$(VITA_OUT)/cold.o: vendor/fpdoom/fpdoom/init_sc6531e.h
+$(VITA_OUT)/%.o: boot/vita/%.c boot/vita/board.h boot/ab.h | $(VITA_OUT)
+	$(VITA_CC) -Wall -Wextra -Werror -c $< -o $@
+$(VITA_OUT)/reset.o: boot/vita/reset.s | $(VITA_OUT)
+	$(VITA_CC) -c $< -o $@
+$(VITA_OUT)/ab.o: boot/ab.c boot/ab.h | $(VITA_OUT)
+	$(VITA_CC) -c $< -o $@
+$(VITA_OUT)/monocypher.o: crypto/monocypher.c crypto/monocypher.h | $(VITA_OUT)
+	$(VITA_CC) -c $< -o $@
+vita-loader: $(VITA_LOADER) boot/vita/loader.ld
+	$(VITA_CC) -nostdlib -fuse-ld=lld -Wl,-T,boot/vita/loader.ld,--gc-sections,--undefined=vita_install $(VITA_LOADER) vendor/fpdoom/fpdoom/asmcode.s -o $(VITA_OUT)/loader.elf
+	llvm-objcopy -O binary $(VITA_OUT)/loader.elf $(VITA_OUT)/loader.bin
+	llvm-size $(VITA_OUT)/loader.elf
+$(VITA_OUT)/board_data.c: tools/embed.py tools/vita_board.py tools/bt_packet.py tools/bluetooth_probe.py backup/leitura1.bin backup/leitura2.bin | $(VITA_OUT)
+	$(PY) tools/vita_board.py "$(FPHELPER)" $(VITA_OUT)/board.bin
+	python3 tools/embed.py $(VITA_OUT)/board.bin $@ board_data --align4
+vita-kernel: pan-deps build/pack_reloc $(VITA_OUT)/board_data.c | $(VITA_OUT)
+	install -D build/pack_reloc $(VITA_OUT)/pack_reloc
+	$(MAKE) -C $(VITA_OUT) $(ARM_FLAGS) PAN=1 VITA_NOR=1 all
+	python3 tools/check_ram.py $(VITA_OUT)/pios.bin $(VITA_OUT)/arm/pios.elf
+
+.PHONY: check-vita-reset
+check-vita-reset: boot-ab vita-kernel
+	@mkdir -p build-vita/test
+	PYTHONPATH=tools python3 -c 'import boot_ab; from pathlib import Path; Path("build-vita/test/pub").write_bytes(boot_ab.keys(bytes(range(32)))[1])'
+	$(MAKE) vita-loader AB_PUBLIC=build-vita/test/pub VITA_OUT=build-vita/test
+	$(PY) tests/vita_nor.py

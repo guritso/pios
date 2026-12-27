@@ -63,6 +63,10 @@ static int user_describe(struct managed_unit *u,char *out)
                          : snprintf(out,MSG,"%s %s",u->info.name,user_state(u));
     return n<0||n>=MSG?-E2BIG_:0;
 }
+#ifdef PIOS_NOR_BOOT
+static int supervisor_ready;
+int service_user_ready(void) { return supervisor_ready; }
+#endif
 int service_user_owner(void) { return supervisor; }
 int service_user_claim(int pid)
 {
@@ -74,6 +78,9 @@ void service_user_release(int pid)
 {
     if(pid!=supervisor)return;
     supervisor=reload_requested=0;
+#ifdef PIOS_NOR_BOOT
+    supervisor_ready=0;
+#endif
     for(struct managed_unit *u=managed;u;u=u->next) {
         if(u->request||u->info.state!=SERVICE_OFF){u->info.status=128+SIGKILL;u->info.state=SERVICE_USER_FAILED;}
         u->request=0;u->info.pid=0;
@@ -83,6 +90,9 @@ void service_user_reset(void)
 {
     while(managed){struct managed_unit *next=managed->next;free(managed);managed=next;}
     supervisor=reload_requested=0;
+#ifdef PIOS_NOR_BOOT
+    supervisor_ready=0;
+#endif
 }
 int service_user_publish(int pid,const struct service_unit_info *info)
 {
@@ -106,6 +116,9 @@ int service_user_pending(void)
 int service_user_next(int pid,struct service_unit_request *req)
 {
     if(pid!=supervisor)return -EPERM_;
+#ifdef PIOS_NOR_BOOT
+    supervisor_ready=1;
+#endif
     memset(req,0,sizeof *req);
     if(reload_requested){reload_requested=0;req->action=SERVICE_USER_RELOAD;return 1;}
     for(struct managed_unit *u=managed;u;u=u->next)if(u->request) {

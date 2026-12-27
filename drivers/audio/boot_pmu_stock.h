@@ -17,6 +17,14 @@ static const uint16_t pmu_target[7]={
     0x00bfu,0x00e7u,0x000eu,0x0100u,0x0020u,0x4000u,0x004bu
 };
 #define PMU_WDG_CTRL 0x82001048u
+static int pmu_watchdog_valid(uint32_t mode)
+{
+#ifdef PIOS_NOR_BOOT
+    /* The loader owns the 60-second boot trial. Preserve its reset mode. */
+    if ((*(volatile uint32_t *)0x143b0000u & ~1u)==0x56414232u) return mode==14;
+#endif
+    return !(mode&0xbu);
+}
 static int pmu_read_stable(uint32_t addr,uint32_t *v)
 {
     uint32_t a,b;
@@ -103,12 +111,12 @@ __attribute__((used,noinline)) static void boot_pmu_run(void)
     /* Watchdog gates included in stock group. No WDG control writes.
        Require idle before enabling and again after the APB gate, before
        opening its RTC clock. Cold reset WDG_RUN=0 (§5.13.5.2.3). */
-    if(!pmu_read_stable(PMU_WDG_CTRL,&wdg)||(wdg&0xbu)){
+    if(!pmu_read_stable(PMU_WDG_CTRL,&wdg)||!pmu_watchdog_valid(wdg)){
         pmu_stop(8,PMU_WDG_CTRL);goto finish;
     }
     audio_pmu_boot.watchdog_before=wdg;
     if(!pmu_set(0,pmu_mask[0],pmu_target[0],b[0]))goto finish;
-    if(!pmu_read_stable(PMU_WDG_CTRL,&wdg)||(wdg&0xbu)){
+    if(!pmu_read_stable(PMU_WDG_CTRL,&wdg)||!pmu_watchdog_valid(wdg)){
         pmu_stop(8,PMU_WDG_CTRL);goto finish;
     }
     audio_pmu_boot.watchdog_after=wdg;
@@ -131,7 +139,7 @@ __attribute__((used,noinline)) static void boot_pmu_run(void)
             pmu_stop(6,pmu_addr[i]);goto finish;
         }
     }
-    if(!pmu_read_stable(PMU_WDG_CTRL,&wdg)||(wdg&0xbu)){
+    if(!pmu_read_stable(PMU_WDG_CTRL,&wdg)||!pmu_watchdog_valid(wdg)){
         pmu_stop(8,PMU_WDG_CTRL);goto finish;
     }
     audio_pmu_boot.watchdog_after=wdg;

@@ -111,7 +111,7 @@ struct _IO_FILE {
 #include "usbio.h"
 
 void _debug_msg(const char *msg) {
-#if LIBC_SDIO >= 3
+#if LIBC_SDIO >= 3 || defined(PIOS_NOR_BOOT)
 	(void)msg;
 #else
 	union { uint8_t u8[4]; uint16_t u16[2]; } buf;
@@ -257,6 +257,9 @@ int fclose(FILE *f) X(fat_fclose)
 #endif
 #else
 static size_t _read_raw(int handle, size_t size, void *dst) {
+#ifdef PIOS_NOR_BOOT
+	(void)handle; (void)size; (void)dst; return 0;
+#else
 	union { uint8_t u8[6]; uint16_t u16[3]; } buf;
 	unsigned tmp; int ret;
 
@@ -283,9 +286,19 @@ static size_t _read_raw(int handle, size_t size, void *dst) {
 		exit(253);
 	}
 	return ret;
+#endif
 }
 
 static size_t _write_raw(int handle, size_t size, const void *src) {
+#ifdef PIOS_NOR_BOOT
+	/* Keep SDK startup diagnostics in RAM without a USB peer. */
+	static volatile unsigned cursor;
+	static volatile unsigned char trace[1024];
+	if (handle != 1 && handle != 2) return 0;
+	for (size_t i=0; i<size; ++i)
+		trace[cursor++ % sizeof trace] = ((const unsigned char *)src)[i];
+	return size;
+#else
 	union { uint8_t u8[6]; uint16_t u16[3]; } buf;
 	unsigned tmp;
 
@@ -299,9 +312,13 @@ static size_t _write_raw(int handle, size_t size, const void *src) {
 	usb_write(src, size);
 	usb_read(buf.u16, 2, USB_WAIT);
 	return buf.u16[0];
+#endif
 }
 
 static int _close_raw(int handle) {
+#ifdef PIOS_NOR_BOOT
+	(void)handle; return -1;
+#else
 	union { uint8_t u8[4]; uint16_t u16[2]; } buf;
 	unsigned tmp;
 
@@ -313,6 +330,7 @@ static int _close_raw(int handle) {
 	usb_write(buf.u16, 4);
 	usb_read(buf.u8, 1, USB_WAIT);
 	return (char)buf.u8[0];
+#endif
 }
 
 #if 1
@@ -489,6 +507,9 @@ size_t fwrite(const void *src, size_t size, size_t count, FILE *f) {
 }
 
 int fseek(FILE *f, long offset, int origin) {
+#ifdef PIOS_NOR_BOOT
+	(void)f; (void)offset; (void)origin; return -1;
+#else
 #if LIBC_SDIO
 	if (f && (f->flags & _IO_SDIO))
 		return fat_fseek((fatfile_t*)f, offset, origin);
@@ -515,9 +536,13 @@ int fseek(FILE *f, long offset, int origin) {
 	usb_read(buf.u8, 1, USB_WAIT);
 	return (char)buf.u8[0];
 #endif
+#endif
 }
 
 long ftell(FILE *f) {
+#ifdef PIOS_NOR_BOOT
+	(void)f; return -1;
+#else
 #if LIBC_SDIO
 	if (f && (f->flags & _IO_SDIO))
 		return fat_ftell((fatfile_t*)f);
@@ -543,9 +568,13 @@ long ftell(FILE *f) {
 */
 	return ret;
 #endif
+#endif
 }
 
 FILE *fopen(const char *name, const char *mode) {
+#ifdef PIOS_NOR_BOOT
+	(void)name; (void)mode; return NULL;
+#else
 #if LIBC_SDIO
 	fatfile_t *f = fat_fopen(name, mode);
 	if (f) f->flags |= _IO_SDIO;
@@ -579,6 +608,7 @@ FILE *fopen(const char *name, const char *mode) {
 	f = _file_alloc(tmp, flags);
 	if (!f) _close_raw(tmp);
 	return f;
+#endif
 #endif
 }
 

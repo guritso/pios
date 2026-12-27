@@ -85,6 +85,16 @@ endif
 vpath rtc.c ../drivers/rtc
 APP_OBJS1 += arm/app/rtc.o
 arm/app/rtc.o arm/app/time.o arm/app/proc.o: ../drivers/rtc/rtc.h ../include/pios/clock.h
+ifeq ($(VITA_NOR),1)
+vpath %.c ../boot/vita
+vpath %.s ../boot/vita
+CFLAGS_NOR = -DPIOS_NOR_BOOT
+override EXTRA_CFLAGS += $(CFLAGS_NOR)
+APP_OBJS1 += arm/app/nor.o arm/app/health.o arm/app/confirm.o arm/app/watchdog.o arm/board_data.o
+arm/app/nor.o arm/app/watchdog.o arm/app/health.o: ../boot/vita/board.h
+arm/board_data.o: board_data.c | objdir
+	$(CC) $(CFLAGS) $(APP_CFLAGS) -c $< -o $@
+endif
 include $(SDK)/build_sc6531.make
 PACK_RELOC = ./pack_reloc
 LDSCRIPT = ../arch/arm/vita.ld

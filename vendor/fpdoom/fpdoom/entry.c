@@ -163,7 +163,7 @@ void entry_main(char *image_addr, uint32_t image_size, uint32_t bss_size) {
 	_chip = chip;
 #endif
 
-#if LIBC_SDIO < 3
+#if LIBC_SDIO < 3 && !defined(PIOS_NOR_BOOT)
 	{
 		static const uint8_t fdl_ack[8] = {
 			0x7e, 0, 0x80, 0, 0, 0xff, 0x7f, 0x7e };
@@ -275,7 +275,13 @@ void entry_main(char *image_addr, uint32_t image_size, uint32_t bss_size) {
 	PRINT_ARGS(argc1)
 #endif
 #else
+#ifdef PIOS_NOR_BOOT
+	static char *local_args[] = { "--bright", "55", "vita", NULL };
+	argv = local_args;
+	argc1 = 3;
+#else
 	argc1 = _argv_init(&argv, 0);
+#endif
 #endif
 	argc = argc1;
 
