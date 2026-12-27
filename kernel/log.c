@@ -4,6 +4,9 @@
 #include "pios/proc.h"
 #ifdef __arm__
 #include "pios/storage.h"
+#ifdef PIOS_NOR_BOOT
+#include "boot/vita/board.h"
+#endif
 #endif
 
 /* Cooperative, bounded and allocation-free. Only constant event names and
@@ -56,8 +59,23 @@ __attribute__((noinline, used)) void console_boot_begin(void)
         boot_clock = 1;
     }
     boot_console = BOOT_INIT;
-    console_boot_row(platform == VITA_BOARD ? "PiOS boot USB" : "PiOS ARM emulator", 0, 0);
-    klog("kernel", "boot", platform == VITA_BOARD ? "USB" : "ARM emulator");
+    const char *source = "ARM emulator";
+    if (platform == VITA_BOARD) {
+#ifdef PIOS_NOR_BOOT
+        unsigned token = REG32(0x143b0000);
+        source = "unknown";
+        if ((token & ~3u) == BOOT_MAGIC &&
+            REG32(0x143b0004) == REG32(SLOT_ADDR(token & 1u) + 8)) {
+            source = token & 1u ? "NOR B" : "NOR A";
+        }
+#else
+        source = "USB";
+#endif
+    }
+    char line[WIDTH];
+    snprintf(line, sizeof line, "PiOS boot %s", source);
+    console_boot_row(platform == VITA_BOARD ? line : "PiOS ARM emulator", 0, 0);
+    klog("kernel", "boot", source);
 }
 
 /* /etc is stored on the SD volume. Respect an empty MOTD and never create
