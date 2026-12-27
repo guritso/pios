@@ -21,6 +21,9 @@
 #include "drivers/input/keypad.h"
 #include "drivers/input/keylight.h"
 #include "drivers/power/power.h"
+#ifdef PIOS_NOR_BOOT
+#include "drivers/video/boot.h"
+#endif
 
 enum { COMMANDS=16, SCROLLBACK=64, LOCAL_VTS=4, HISTORY_BYTES=2048 };
 enum { OVERLAY_NONE, OVERLAY_TEXT, OVERLAY_TOP };

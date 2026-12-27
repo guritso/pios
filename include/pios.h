@@ -24,6 +24,7 @@ int ram_usage_bytes(unsigned *used, unsigned *total);
 int sync_wall(const char *);
 void klog(const char *, const char *, const char *);
 void console_boot_begin(void);
+void console_boot_logo(int trial);
 int console_boot_active(void);
 int console_boot_initializing(void);
 void console_boot_handoff(void);

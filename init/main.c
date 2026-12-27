@@ -184,6 +184,10 @@ int main(void)
        every subsequent query and keypad adjustment. */
     light = sys_data.brightness;
     console_boot_begin();
+#ifdef PIOS_NOR_BOOT
+    unsigned token = REG32(0x143b0000);
+    console_boot_logo((token & ~1u) == (BOOT_MAGIC | 2u));
+#endif
     console_boot_status(0, "Initialized", "display");
     printf("PiOS: LCD started, entering proc_init\n");
     fflush(stdout);
@@ -195,9 +199,8 @@ int main(void)
 #ifndef PIOS_NOR_BOOT
     printf("PiOS: proc_init returned, starting USB provisioning\n");
     fflush(stdout);
-#endif
     refresh();
-#ifdef PIOS_NOR_BOOT
+#else
     sd_update_boot();
 #endif
     provision();

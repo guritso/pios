@@ -326,3 +326,26 @@ with the same algorithm. The difference predates the program command.
 Its location and cause are unknown. Take a new live backup before any
 installation and retain the stock comparison and factory-tail guard.
 PiOS booted in RAM with BT=1. No bank, reset vector or loader was installed.
+
+### NOR logo and optional local trial decision
+
+The kernel reports the slot from the loader handoff and checks its release
+against the slot header. A missing or inconsistent handoff reports unknown.
+The boot logo uses the first PIO frame during initialization. The kernel
+cannot display it during the earlier loader signature check. There is no
+normal splash timer. Regenerate the checked-in alpha mask with
+`python3 tools/boot_logo.py` (Pillow and rsvg-convert).
+
+Build a separate interactive preview with a fresh output directory:
+
+```
+make vita-kernel VITA_OUT=build-preview-nor CFLAGS_NOR='-DPIOS_NOR_BOOT -DPIOS_TRIAL_APPROVAL'
+uv run --no-project --with unicorn python -B tests/boot_logo.py
+```
+
+Only a trial in this optional build asks for local approval. Press and
+release OK within 30 seconds to continue boot. The ordinary supervisor
+health check still has to succeed before the slot is confirmed. Star or
+timeout requests a reset before mounting the card. The loader skips the
+unconfirmed trial on reset. The hardware watchdog remains armed throughout
+the decision. Normal releases and confirmed boots never wait for a key.
