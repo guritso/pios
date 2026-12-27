@@ -33,7 +33,7 @@ static int padded(const uint8_t *p, unsigned size)
 
 static unsigned stride(const uint8_t *data) { return data[7] == '2' ? WIDE : RECORD; }
 
-static int validate(const uint8_t *data, unsigned size)
+static int validate(const uint8_t *data, unsigned size, int stored)
 {
     if (size < INDEX_HEADER + SIGNATURE || size > REPO_MAX_INDEX ||
         (memcmp(data, "PIOSIDX1", 8) && memcmp(data, "PIOSIDX2", 8))) return -EINVAL_;
@@ -43,8 +43,17 @@ static int validate(const uint8_t *data, unsigned size)
         return -EINVAL_;
     static const uint8_t zero[32];
     if (!memcmp(repo_source.key, zero, 32)) return -EACCES_;
-    if (!seq || seq < repo_source.floor ||
-        crypto_eddsa_check(data + size - SIGNATURE, repo_source.key, data, size - SIGNATURE))
+    /* The retired key is scoped to pre-rotation snapshots on disk.
+     * Never use it for network updates or other provisioned repositories. */
+    static const uint8_t active[32] = PIOS_REPO_KEY;
+    static const uint8_t previous[32] = PIOS_REPO_PREVIOUS_KEY;
+    const uint8_t *key = repo_source.key;
+    if (seq < repo_source.floor) {
+        if (!stored || seq > 119 || repo_source.floor != 120 ||
+            memcmp(key, active, sizeof active)) return -EACCES_;
+        key = previous;
+    }
+    if (!seq || crypto_eddsa_check(data + size - SIGNATURE, key, data, size - SIGNATURE))
         return -EACCES_;
     for (unsigned i = 0; i < count; ++i) {
         const char *name = (const char *)data + INDEX_HEADER + step * i;
@@ -239,7 +248,7 @@ static void index_path(char *path, unsigned id)
 
 int repo_accept_index(uint8_t *data, unsigned size)
 {
-    int rc = validate(data, size);
+    int rc = validate(data, size, 0);
     if (rc) return rc;
     if (tmp_sd_path() && !mounted && !index_data)
         repo_restore();
@@ -274,7 +283,7 @@ static int read_index(unsigned id, uint8_t **out)
     unsigned size;
     int rc = store_load(path, out, &size);
     if (rc) return rc;
-    rc = validate(*out, size);
+    rc = validate(*out, size, 1);
     if (rc || le32(*out + 8) != id) {
         free(*out);
         return rc ? rc : -EINVAL_;
