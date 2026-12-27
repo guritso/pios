@@ -85,6 +85,7 @@ static int private_name(const char *s, int top)
     return !*s || s[0] == '.' || s[0] == ' ' || suffix(s,".part") ||
            suffix(s,".swp") || !strcasecmp(s,"swapfile") ||
            (top && (!strcasecmp(s,"etc") || !strcasecmp(s,"root") ||
+                    !strcasecmp(s,"usr") || !strcasecmp(s,"var") || !strcasecmp(s,"boot") ||
                     !strcasecmp(s,"PIOS-TMP") || !strcasecmp(s,"PKG.CONF") ||
                     !strcasecmp(s,"REPO.URL") || !strcasecmp(s,"System Volume Information")));
 }

@@ -1200,7 +1200,7 @@ static int fd_getdents_meta(struct proc *p, int fd, char *name, uint32_t cap, in
         return -EINVAL_;
     struct kdir *d = &kdirs[e->index];
     if (d->kind != KDIR_FAT) {
-        static const char *const root_names[] = {"tmp", "sd", "internal", "stock", "proc", "bin", "etc", "dev", "root"};
+        static const char *const root_names[] = {"tmp", "sd", "internal", "stock", "proc", "bin", "etc", "dev", "root", "usr", "var", "boot", "home", "mnt"};
         static const char *const proc_names[] = {"version", "uptime", "meminfo", "memstat", "sdio",
                                                  "tasks",   "net",    "kmsg", "console-actions", "battery"
 #ifdef PIOS_PAN
@@ -1244,7 +1244,7 @@ static int fd_getdents_meta(struct proc *p, int fd, char *name, uint32_t cap, in
             return -ENAMETOOLONG_;
         memcpy(name, s, n + 1);
         if(entry){
-            char path[32]="/";
+            char path[PATH_CAP]="/";
             if(d->kind==KDIR_BIN)strcpy(path,"/bin/");
             else if(d->kind==KDIR_PROC)strcpy(path,"/proc/");
             else if(d->kind==KDIR_DEV)strcpy(path,"/dev/");

@@ -168,11 +168,29 @@ static int path_base(const char *base, const char *s, char *p)
         memcpy(tail, start, n);
         tail[n] = 0;
     }
+    /* One executable namespace, including on recovery boots without SD. */
+    if (!strncmp(p,"/usr/bin",8) && (!p[8] || p[8]=='/'))
+        memmove(p,p+4,strlen(p+4)+1);
     return 1;
+}
+
+static const char *const sd_roots[] = {
+    "/etc", "/root", "/home", "/boot", "/var", "/usr", "/mnt"
+};
+
+static int sd_root(const char *p, int exact)
+{
+    for (unsigned i=0;i<sizeof sd_roots/sizeof *sd_roots;i++) {
+        unsigned n=strlen(sd_roots[i]);
+        if (!strncmp(p,sd_roots[i],n) && (!p[n] || (!exact && p[n]=='/')))
+            return 1;
+    }
+    return 0;
 }
 
 static int mount_root_path(const char *p)
 {
+    if (sd_root(p,1)) return 1;
     for (unsigned d=0;d<FF_VOLUMES;++d)
         if (!strcmp(p,roots[d])) return 1;
     return 0;
@@ -188,6 +206,20 @@ static int tmp_path(const char *p)
  * handle locks alone do not prevent an ancestor rename. */
 int vfs_tmp_protected(const char *rooted)
 {
+    const char *p=!strncmp(rooted,"/sd/",4)?rooted+3:rooted;
+    /* FAT short and long names are case insensitive. Block writes to
+       executable and package metadata trees through either spelling. */
+    const char *protected[] = {"/usr", "/var/lib", "/boot"};
+    for (unsigned i=0;i<sizeof protected/sizeof *protected;i++) {
+        unsigned j=0;
+        while (protected[i][j]) {
+            char c=p[j];
+            if (c>='A' && c<='Z') c+='a'-'A';
+            if (c!=protected[i][j]) break;
+            j++;
+        }
+        if (!protected[i][j] && (!p[j] || p[j]=='/')) return 1;
+    }
     return (tmp_sd_path() || tmp_mount_pending()) && tmp_sd_reserved(rooted);
 }
 
@@ -208,8 +240,7 @@ int tmp_sd_reserved(const char *rooted)
  * when the temporary volume has a longer native backing path. */
 static int drive(const char *p, char *native)
 {
-    if ((!strncmp(p,"/etc",4) && (!p[4] || p[4] == '/')) ||
-        (!strncmp(p,"/root",5) && (!p[5] || p[5] == '/'))) {
+    if (sd_root(p,0)) {
         if (strlen(p)+2 >= PATH_CAP) return -ENAMETOOLONG_;
         strcpy(native,"1:");
         strcat(native,p);
@@ -482,8 +513,8 @@ static const char *find_names(int tty, struct matches *m, char *parent, int dirs
             candidate(m, roots[i] + 1, 1);
         candidate(m, "proc", 1);
         candidate(m, "bin", 1);
-        candidate(m, "etc", 1);
-        candidate(m, "root", 1);
+        for (unsigned i=0;i<sizeof sd_roots/sizeof *sd_roots;i++)
+            candidate(m,sd_roots[i]+1,1);
         candidate(m, "dev", 1);
         return NULL;
     }
@@ -625,7 +656,7 @@ static const char *dispatch(enum terminal tty, const char *cmd, char *arg, char 
     if (!first || (!*first && !IS("ls")) || !path(tty, first, full))
         return "EINVAL";
     if (IS("ls") && !strcmp(full, "/"))
-        return "/tmp /sd /internal /stock /proc /bin /etc /root";
+        return "/tmp /sd /internal /stock /proc /bin /etc /root /usr /var /boot /home /mnt";
     if (IS("ls") && !strcmp(full, "/proc"))
         return "version uptime meminfo tasks net kmsg console-actions battery";
     if (IS("ls") && !strcmp(full, "/bin")) {
