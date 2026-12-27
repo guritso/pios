@@ -77,7 +77,7 @@ systemctl --user stop pios-usb
 uv run --offline --no-project --python /usr/bin/python3 --with unicorn --with pynacl \
   python -u -B tools/usb_watch.py "$HOME/.local/libexec/pi-os/fphelper" \
   --backup backup --bin "$HOME/VITA-IV/projetos/02-monitor-pc/bin" \
-  --image "$D/unused.bin" --ab "$D/slots" "$D/pub"
+  --ab "$D/slots" "$D/pub"
 # After Ctrl+C
 systemctl --user start pios-usb
 ```

@@ -123,8 +123,9 @@ def loop(args):
                 child = subprocess.Popen(
                     [sys.executable, "-u", "-B", str(Path(__file__).with_name("boot.py")),
                      str(args.fphelper), "--backup", str(args.backup), "--bin", str(args.bin),
-                     "--image", str(args.image), "--connected", identity,
-                     *(["--ab", *map(str, args.ab)] if args.ab else [])],
+                     "--connected", identity,
+                     *(["--ab", *map(str, args.ab)] if args.ab else
+                       ["--image", str(args.image)])],
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
                 )
                 sel.register(child.stdout, selectors.EVENT_READ)
@@ -137,8 +138,9 @@ def main():
     parser.add_argument("fphelper", type=Path)
     parser.add_argument("--backup", type=Path, required=True)
     parser.add_argument("--bin", type=Path, required=True)
-    parser.add_argument("--image", type=Path, required=True)
-    parser.add_argument("--ab", type=Path, nargs=2, metavar=("SLOTS", "PUBLIC_KEY"))
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--image", type=Path)
+    source.add_argument("--ab", type=Path, nargs=2, metavar=("SLOTS", "PUBLIC_KEY"))
     loop(parser.parse_args())
 
 
