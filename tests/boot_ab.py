@@ -50,6 +50,7 @@ class BootTest(unittest.TestCase):
         self.a = ab.sign(b"stable", 1, self.seed)
         self.b = ab.sign(b"trial", 2, self.seed)
         self.slots.install(self.a, True)
+
     def test_mapped_flash(self):
         import ctypes as c
         u, p = c.c_uint32, c.c_void_p
@@ -83,6 +84,40 @@ class BootTest(unittest.TestCase):
 
         def load():
             return lib.ab_load(d, ram, len(ram), c.byref(version))
+
+        # Exercise the entire slot and every page boundary. A different
+        # second read must never publish an unauthenticated bundle.
+        source = ab.sign(b"x" * (ab.END - ab.START), 2, self.seed)
+        read_at = c.CFUNCTYPE(c.c_int, p, u, p, u)
+        for fault in ("missing", "corrupt", "changed", "interrupted", None):
+            clear(1)
+            c.memset(addresses[1], 0x77, 1)
+            reads = []
+            passes = 0
+
+            @read_at
+            def read(_, offset, dst, n):
+                nonlocal passes
+                if offset == ab.START:
+                    passes += 1
+                reads.append(n)
+                if (fault == "missing" and offset > 1024 or
+                        fault == "interrupted" and passes == 2 and offset > 1024):
+                    return -1
+                c.memmove(dst, source[offset:offset+n], n)
+                if offset == ab.START and (fault == "corrupt" or
+                        fault == "changed" and passes == 2):
+                    c.memset(dst, 0, 1)
+                return 0
+
+            result = lib.ab_install_stream(d, read, None, len(source))
+            self.assertEqual(result, -1 if fault else 1)
+            self.assertLessEqual(max(reads), ab.PAGE)
+            if fault in ("missing", "corrupt"):
+                self.assertEqual(banks[1][0], b"w")
+            self.assertEqual(lib.ab_choose(stable, banks[1], ab.SIZE, self.key, 0),
+                             0 if fault else 1)
+            self.assertEqual(banks[0].raw[:ab.SIZE], stable)
 
         for fail in (0, ab.END, ab.END+ab.PAGE, ab.END+2*ab.PAGE, None):
             clear(1)

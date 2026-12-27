@@ -73,14 +73,43 @@ static int mark(const struct ab_device *d, unsigned slot, unsigned phase)
            filled(d->slot[slot]+off, AB_PAGE, 0);
 }
 
+static int read_ram(const void *image, uint32_t offset, uint8_t *dst, uint32_t n)
+{
+    const uint8_t *src = (const uint8_t *)image + offset;
+    for (uint32_t i=0; i<n; ++i) dst[i]=src[i];
+    return 0;
+}
+
 int ab_install(const struct ab_device *d, const uint8_t *image, uint32_t size)
 {
-    if (d->capacity <= AB_TRAILER || size > d->capacity-AB_TRAILER ||
-        !ab_verify(image,size,d->key)) return -1;
+    return image ? ab_install_stream(d,read_ram,image,size) : -1;
+}
+
+int ab_install_stream(const struct ab_device *d, ab_read_at read_at,
+                      const void *handle, uint32_t size)
+{
+    uint8_t header[AB_HEADER], page[AB_PAGE], digest[32];
+    if (!d || !read_at || !d->erase || !d->program || !d->slot[0] ||
+        !d->slot[1] || d->slot[0]==d->slot[1] ||
+        d->capacity <= AB_TRAILER || d->capacity % AB_PAGE ||
+        size <= AB_HEADER || size > d->capacity-AB_TRAILER ||
+        read_at(handle,0,header,AB_HEADER) ||
+        !ab_header_ok(header,size,d->key)) return -1;
+    /* Do not erase even the inactive bank for a corrupt download. */
+    crypto_blake2b_ctx ctx;
+    crypto_blake2b_init(&ctx,32);
+    for (uint32_t off=AB_HEADER; off<size;) {
+        uint32_t n=size-off > AB_PAGE ? AB_PAGE : size-off;
+        if (read_at(handle,off,page,n)) return -1;
+        crypto_blake2b_update(&ctx,page,n);
+        off+=n;
+    }
+    crypto_blake2b_final(&ctx,digest);
+    if (crypto_verify32(digest,header+16)) return -1;
     struct ab_slot a = ab_inspect(d->slot[0],d->capacity,d->key);
     struct ab_slot b = ab_inspect(d->slot[1],d->capacity,d->key);
     int stable = ab_select(a,b,1);
-    uint32_t ver = le32(image+8);
+    uint32_t ver = le32(header+8);
     if (stable < 0 || ver <= a.version || ver <= b.version ||
         a.state == PENDING || b.state == PENDING) return -1;
     unsigned target = 1-stable;
@@ -88,7 +117,12 @@ int ab_install(const struct ab_device *d, const uint8_t *image, uint32_t size)
     if (!dst || d->erase(target) || !filled(dst,d->capacity,0xff)) return -1;
     for (uint32_t off=0; off<size;) {
         uint32_t n = size-off > AB_PAGE ? AB_PAGE : size-off;
-        if (d->program(target,off,image+off,n)) return -1;
+        /* Pin the authenticated header. A changed source payload will
+         * fail mapped readback before the commit page is programmed. */
+        uint32_t prefix = off ? 0 : AB_HEADER;
+        for (uint32_t i=0; i<prefix; ++i) page[i]=header[i];
+        if (read_at(handle,off+prefix,page+prefix,n-prefix) ||
+            d->program(target,off,page,n)) return -1;
         off += n;
     }
     if (!ab_verify(dst,size,d->key) || le32(dst+8)!=ver || !mark(d,target,0))

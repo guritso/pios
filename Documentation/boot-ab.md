@@ -135,3 +135,20 @@ a trial and supply the running slot and version from a trusted handoff.
 The host test injects torn payload and marker writes into memory arrays.
 ARM compilation includes these entry points. The Unicorn selector test
 covers slot choice. A concrete SC6531E NOR backend is still required.
+
+### Streaming installation and USB ownership
+
+ab_install_stream reads a seekable signed bundle through an exact-read
+callback with a maximum request of 512 bytes. It verifies the signed header
+and payload before erase, then programs from a second pass with the original
+header pinned. Mapped readback must verify before commit. The page buffer,
+header, digest and hash context are separate from the signature verifier's
+stack. ab_install is a wrapper for a contiguous input image. This code still
+requires board erase and program callbacks. The physical PAN verifier uses
+its own read-only implementation.
+
+The USB A/B loader takes the exclusive USB monitor lock before consuming
+the trial. Connecting a powered-off phone, including shutting down with
+the cable attached, can trigger USB enumeration. Check for the legacy
+pi-os-usb-watch.service before a manual trial. Do not run both watchers.
+A normal pios-usb.service using --image bypasses host slot selection.
