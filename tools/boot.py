@@ -1,7 +1,7 @@
 """One USB boot and its authenticated bridge. Managed by usb_watch.py if configured."""
 
 import argparse
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 import fcntl
 import os
 import socket
@@ -117,6 +117,20 @@ def queued_direct(path, image):
     return path.with_name(hashlib.sha256(image).hexdigest() + ".direct").is_file()
 
 
+USB_LOCK = "/tmp/vita-iv-usb.lock"
+
+
+@contextmanager
+def usb_lock():
+    fd = os.open(USB_LOCK, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "r+b") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("USB is in use by another monitor")
+        yield
+
+
 def main():
     configure("bridge")
     parser = argparse.ArgumentParser()
@@ -142,7 +156,8 @@ def main():
             if len(nodes) != 1:
                 raise SystemExit("Expected a single VITA")
             args.connected = device_id(nodes[0])
-        with locked(*args.ab) as slots:
+        # Reserve the physical transport before consuming a trial.
+        with usb_lock(), locked(*args.ab) as slots:
             slots.boot(lambda data: boot_image(args, data, True))
         return
     boot_image(args, args.image.read_bytes())
@@ -168,17 +183,9 @@ def boot_image(args, payload, signed=False):
             listener.setsockopt(274, 4, bytes([1, 0]))
             listener.bind((addr, 0x1003))
             listener.listen(1)
-        fd = os.open(
-            "/tmp/vita-iv-usb.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600
-        )
-        with (
-            os.fdopen(fd, "r+b") as lock,
-            tempfile.TemporaryDirectory(dir="/dev/shm") as folder,
-        ):
-            try:
-                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise SystemExit("USB is in use by another monitor")
+        if not signed:
+            stack.enter_context(usb_lock())
+        with tempfile.TemporaryDirectory(dir="/dev/shm") as folder:
             if devices() and not args.connected:
                 raise SystemExit("Disconnect the VITA before starting the boot loader")
             (Path(folder) / "live.bin").write_bytes(
