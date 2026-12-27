@@ -158,3 +158,12 @@ at 60 seconds. The USB connection closed immediately and 1782:4d00
 enumerated again two seconds later. The panel stayed dark. This is
 consistent with watchdog reset, but does not establish cold boot, a
 successful retry from NOR or physical A/B rollback.
+
+The second RAM run started with SFC_IEN=0 and SFC_STATUS=2. Enabling
+CS0 completion during each command and restoring the mask afterwards
+yielded JEDEC ef4016 twice and SR1 38 (hex). SFDP offset zero returned
+ffffffff. This does not establish the exact NOR revision or prove a lack
+of SFDP support. The probe continued into PiOS and USB reported BT=1.
+The reset driver now rejects unexpected SR1 bits even with valid SFDP.
+Unicorn reproduces both observations together and separately, checking
+that a confirmed bank wins and no write-enable request is issued.

@@ -91,6 +91,7 @@ vpath %.s ../boot/vita
 CFLAGS_NOR = -DPIOS_NOR_BOOT
 override EXTRA_CFLAGS += $(CFLAGS_NOR)
 APP_OBJS1 += arm/app/nor.o arm/app/health.o arm/app/confirm.o arm/app/watchdog.o arm/board_data.o
+arm/app/nor.o: ../boot/vita/sfc_poll.h $(SYSDIR)/sfc.h
 arm/app/nor.o arm/app/watchdog.o arm/app/health.o: ../boot/vita/board.h
 arm/board_data.o: board_data.c | objdir
 	$(CC) $(CFLAGS) $(APP_CFLAGS) -c $< -o $@

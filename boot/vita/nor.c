@@ -3,11 +3,14 @@
 #include "board.h"
 #include "vendor/fpdoom/fpdoom/sfc.h"
 
+#include "sfc_poll.h"
+
 static sfc_base_t *const s = SFC_BASE;
 static unsigned enabled;
 static int command(uint8_t opcode, unsigned address, unsigned bytes,
                    const uint8_t *src, unsigned n, uint32_t *result)
 {
+    unsigned mask=sfc_poll_begin();
     uint32_t saved=s->cmd_set;
     s->tbuf_clr=1;
     s->cmd_set=saved & ~31u;
@@ -37,6 +40,7 @@ static int command(uint8_t opcode, unsigned address, unsigned bytes,
     while (!(s->status&1) && --timeout) {}
     if (timeout && result) *result=s->cmd[7];
     s->cmd_set=saved;
+    sfc_poll_end(mask);
     return timeout?0:-1;
 }
 
@@ -53,7 +57,7 @@ static int idle(unsigned expected)
     for(unsigned i=0;i<100000;i++){
         uint32_t sr;
         if(command(5,0,0,0,1,&sr)) return -1;
-        if(!(sr & (1u<<24))) return ((sr>>24)&2)==expected?0:-1;
+        if(!(sr & (1u<<24))) return (sr>>24)==expected?0:-1;
     }
     return -1;
 }

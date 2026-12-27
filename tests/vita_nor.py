@@ -23,6 +23,8 @@ class Board:
     def __init__(self, image, chip=6):
         self.flash=bytearray(image)
         self.writes=[]
+        self.sr1=0
+        self.write_requests=0
         self.wel=False
         self.parameters={0:b'SFDP',8:bytes([0,6,1,16]),12:bytes([32,0,0,255]),
                          32:pack(0x2001),36:pack(0x1ffffff),72:pack(128)}
@@ -58,7 +60,8 @@ class Board:
         op=self.word(SFC+64)
         offset=self.word(SFC+68)
         reply=0
-        if op==5: reply=int(self.wel)<<25
+        if op in (6,2,32): self.write_requests+=1
+        if op==5: reply=(self.sr1 | int(self.wel)<<1)<<24
         elif op==6: self.wel=True
         elif op==0x9f: reply=0xef401600
         elif op==0x5a: reply=int.from_bytes(self.parameters[offset>>8],'big')
@@ -80,7 +83,7 @@ class Board:
             cpu.mem_write(BASE+offset,data)
         else: raise AssertionError(hex(op))
         cpu.mem_write(SFC+92,pack(reply))
-        cpu.mem_write(SFC+16,pack(1))
+        cpu.mem_write(SFC+16,pack(self.word(SFC+0x204)&1))
 
     def boot(self):
         self.cpu.emu_start(0,RAM,timeout=90000000,count=1500000000)
@@ -114,6 +117,19 @@ class Reset(unittest.TestCase):
         self.assertEqual(Board(board.flash,13).boot(),(0x56414230,1))
         self.assertEqual(board.flash[:2*ab.SIZE],image[:2*ab.SIZE])
         self.assertEqual(board.flash[3*ab.SIZE:],image[3*ab.SIZE:])
+
+    def test_physical_status_and_missing_sfdp(self):
+        image=self.fixture()
+        for sr1,missing in ((0x38,True),(0x38,False),(0,True)):
+            with self.subTest(sr1=sr1,missing=missing):
+                board=Board(image)
+                board.sr1=sr1
+                if missing:
+                    board.parameters[0]=bytes.fromhex('ffffffff')
+                self.assertEqual(board.boot(),(0x56414230,1))
+                self.assertEqual(board.write_requests,0)
+                self.assertEqual(board.word(SFC+0x204),0)
+                self.assertEqual(board.flash,image)
 
     def test_no_write_unsupported_geometry(self):
         image=self.fixture()
