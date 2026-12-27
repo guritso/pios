@@ -23,12 +23,11 @@ int vita_install(ab_read_at read,const void *handle,uint32_t size)
 void stage(void)
 {
     uint32_t version;
-    int good=ab_choose(device.slot[0],device.slot[1],SLOT_SIZE,public_key,1);
-    if(good<0) goto halt;
+    int good;
     /* With an unsupported NOR profile a confirmed bank remains bootable.
      * nor_program rejects a trial marker and ab_load falls back. */
     int writable=!nor_probe();
-    int selected=ab_load(&device,(void *)KERNEL_BASE,SLOT_SIZE,&version);
+    int selected=ab_load_boot(&device,(void *)KERNEL_BASE,SLOT_SIZE,&version,&good);
     if(selected<0) goto halt;
     int trial=selected!=good;
     if(trial && (!writable || boot_watchdog(1))){

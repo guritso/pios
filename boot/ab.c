@@ -132,8 +132,16 @@ int ab_install_stream(const struct ab_device *d, ab_read_at read_at,
 
 int ab_load(const struct ab_device *d, uint8_t *ram, uint32_t available, uint32_t *version)
 {
+    int confirmed;
+    return ab_load_boot(d,ram,available,version,&confirmed);
+}
+
+int ab_load_boot(const struct ab_device *d, uint8_t *ram, uint32_t available, uint32_t *version, int *confirmed)
+{
     struct ab_slot s[2];
     for (unsigned i=0; i<2; ++i) s[i]=ab_inspect(d->slot[i],d->capacity,d->key);
+    *confirmed=ab_select(s[0],s[1],1);
+    if (*confirmed<0) return -1;
     for (unsigned attempt=0; attempt<2; ++attempt) {
         int i=ab_select(s[0],s[1],attempt);
         if (i<0) return -1;

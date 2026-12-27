@@ -25,6 +25,9 @@ struct ab_device {
 };
 int ab_install(const struct ab_device *, const uint8_t *image, uint32_t size);
 int ab_load(const struct ab_device *, uint8_t *ram, uint32_t available, uint32_t *version);
+/* Return the rollback bank from the same verified snapshot used to load. */
+int ab_load_boot(const struct ab_device *, uint8_t *ram, uint32_t available,
+                 uint32_t *version, int *confirmed);
 int ab_confirm(const struct ab_device *, unsigned running, uint32_t version);
 
 /* Seekable SD or staged transport. Return zero only after reading all n
