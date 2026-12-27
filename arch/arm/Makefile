@@ -94,7 +94,7 @@ vpath %.s ../boot/vita
 CFLAGS_NOR = -DPIOS_NOR_BOOT
 override EXTRA_CFLAGS += $(CFLAGS_NOR)
 APP_OBJS1 += arm/app/nor.o arm/app/health.o arm/app/confirm.o arm/app/watchdog.o arm/board_data.o
-arm/app/nor.o: ../boot/vita/sfc_poll.h $(SYSDIR)/sfc.h
+arm/app/nor.o: ../boot/vita/sfc_poll.h ../boot/vita/sr_volatile.h $(SYSDIR)/sfc.h
 arm/app/nor.o arm/app/watchdog.o arm/app/health.o: ../boot/vita/board.h
 arm/board_data.o: board_data.c | objdir
 	$(CC) $(CFLAGS) $(APP_CFLAGS) -c $< -o $@
@@ -105,7 +105,7 @@ ifeq ($(SR_TRIAL),1)
 vpath sr_trial.c ../boot/vita
 arm/app/probe.o: APP_CFLAGS += -DPIOS_SR_TRIAL
 APP_OBJS1 += arm/app/sr_trial.o
-arm/app/sr_trial.o: ../boot/vita/sfc_poll.h ../boot/vita/board.h
+arm/app/sr_trial.o: ../boot/vita/sfc_poll.h ../boot/vita/sr_volatile.h ../boot/vita/board.h
 endif
 override EXTRA_CFLAGS += -DPIOS_NOR_DIAGNOSTIC
 APP_OBJS1 += arm/app/probe.o

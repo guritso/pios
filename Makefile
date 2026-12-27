@@ -327,7 +327,7 @@ $(VITA_OUT)/ab_public.inc: FORCE_PUBLIC | $(VITA_OUT)
 	@python3 -c 'import pathlib,sys; k=pathlib.Path(sys.argv[1]).read_bytes(); assert len(k)==32 and any(k); print(",".join(map(str,k)))' "$(AB_PUBLIC)" >$@.new
 	@cmp -s $@.new $@ || mv $@.new $@
 $(VITA_OUT)/stage.o: $(VITA_OUT)/ab_public.inc
-$(VITA_OUT)/nor.o: boot/vita/sfc_poll.h vendor/fpdoom/fpdoom/sfc.h
+$(VITA_OUT)/nor.o: boot/vita/sfc_poll.h boot/vita/sr_volatile.h vendor/fpdoom/fpdoom/sfc.h
 $(VITA_OUT)/cold.o: vendor/fpdoom/fpdoom/init_sc6531e.h
 $(VITA_OUT)/%.o: boot/vita/%.c boot/vita/board.h boot/ab.h | $(VITA_OUT)
 	$(VITA_CC) -Wall -Wextra -Werror -c $< -o $@

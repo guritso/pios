@@ -66,17 +66,17 @@ at the low end of the boot stack. The stack must not reach those words.
 
 ## Trial and update policy
 
-SFC CS0 requires EF4016 twice, SR1 zero, SR2 02 and matching mapped,
+SFC CS0 requires EF4016 twice, SR2 02 and matching mapped,
 normal and fast reads at five offsets. A readable SFDP must report 4 MiB,
 3-byte addressing support, 4 KiB erase opcode 20h and 256-byte pages.
 Two all-ones SFDP signatures permit the legacy profile only with the
 PiOS reset vector and loader address. The profile assumes the same
-geometry. JEDEC alone cannot identify the revision. Protected boards
-including SR1 38h remain read-only, even for the slot marked pending.
+geometry. JEDEC alone cannot identify the revision. Require SR1 zero
+except on the legacy profile, where 38h is also accepted. See below
+for the temporary protection change on bank A.
 The controller sends at most 32 bytes per transaction. Physical partial
 page programming limits, timing, SFC mode and write protection still
-need to be checked against the actual NOR. Protection bits are never
-changed. The RAM recovery entry vita_install accepts an exact-read
+need to be checked against the actual NOR. The RAM recovery entry vita_install accepts an exact-read
 callback, rejects erasure of the confirmed slot and commits last.
 It is exercised by a test reader. The running OS has no flash update
 syscall or physical recovery transport bound to this entry.
@@ -168,9 +168,8 @@ CS0 completion during each command and restoring the mask afterwards
 yielded JEDEC ef4016 twice and SR1 38 (hex). SFDP offset zero returned
 ffffffff. This does not establish the exact NOR revision or prove a lack
 of SFDP support. The probe continued into PiOS and USB reported BT=1.
-The reset driver now rejects unexpected SR1 bits even with valid SFDP.
-Unicorn reproduces both observations together and separately, checking
-that a confirmed bank wins and no write-enable request is issued.
+The current driver treats valid SFDP and the specific all-ones legacy
+profile separately. See the protection experiment below.
 
 The extended probe reads SR2 (35h) and compares mapped words at offsets
 0 and 36 with normal (03h) and fast (0Bh) reads. Fast and SFDP (5Ah)
@@ -250,8 +249,8 @@ the tail starting at 0x3a8000. A local merge preserved that tail byte
 for byte. No firmware write was requested. After FDL reset and the next
 RAM probe, EF4016, SR1 38h, SR2 02h and both all-ones SFDP responses
 were unchanged. This does not show the status during FDL execution.
-USB PiOS reported BT=1. Keep deployment on hold. A protected slot A
-cannot participate in alternating updates under this policy. Neither
+USB PiOS reported BT=1. At that checkpoint the driver
+rejected SR1 38h for both banks. Neither
 physical rollback nor a successful restore has been established.
 
 ### Isolated volatile protection experiment
@@ -269,3 +268,23 @@ ordinary write enable is part of the experiment. The final state is
 read twice before continuing. A failed final check halts in RAM.
 The experiment cannot prove the protection boundaries or endurance of
 the installed part. Never infer successful programming from status alone.
+
+The physical trial on the original firmware layout reported
+`before=0238 temporary=0234 final=0238 rc=0` and continued to PiOS
+with BT=1. No array erase or program was issued. This measured immediate
+status readback, without a power-loss experiment.
+
+For an installed legacy-profile PiOS layout, bank B writes keep 0238.
+Bank A erase and program callbacks use the same volatile status helper
+as the trial. Each callback checks both status registers, requests 0234
+and verifies it before any ordinary write enable. Cleanup waits for
+idle and clears WEL before attempting restoration. If the chip remains
+busy, the controller times out or the restore is rejected, restoration
+cannot be guaranteed. The operation fails and further mutations through
+that driver instance are disabled until reprobe. A fresh probe rejects
+0234. Status bits alone cannot establish the actual writable range.
+
+ARM tests model both directions of installation, trial and rollback,
+including denied status transitions, failed restoration and a program
+timeout with WEL still set. These tests do not establish physical
+programming, erase granularity, endurance, or recovery.

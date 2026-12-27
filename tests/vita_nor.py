@@ -23,6 +23,10 @@ class Board:
     def __init__(self, image, chip=6):
         self.flash=bytearray(image)
         self.writes=[]
+        self.volatile=False
+        self.transitions=[]
+        self.reject=None
+        self.fail_program=False
         self.sr1=0
         self.sr2=2
         self.jedec=0xef4016
@@ -64,7 +68,22 @@ class Board:
         reply=0
         if op in (6,2,32): self.write_requests+=1
         if op==5: reply=(self.sr1 | int(self.wel)<<1)<<24
-        elif op==6: self.wel=True
+        elif op==4:
+            self.wel=self.volatile=False
+        elif op==0x50:
+            assert not self.wel
+            self.volatile=True
+        elif op==1:
+            assert self.volatile and not self.wel
+            assert self.word(SFC+112)==0x10101 and self.word(SFC+72)==2
+            assert offset in (0x34,0x38)
+            self.transitions.append(offset)
+            self.volatile=False
+            if offset!=self.reject:
+                self.sr1=offset
+        elif op==6:
+            assert not self.volatile
+            self.wel=True
         elif op==0x9f: reply=self.jedec<<8
         elif op==0x35: reply=self.sr2<<24
         elif op in (3,11,0x5a):
@@ -78,6 +97,9 @@ class Board:
             reply=int.from_bytes(data,'big')
         elif op in (2,32):
             assert self.wel and ab.SIZE<=offset<3*ab.SIZE
+            assert self.sr1==0 or self.sr1==(0x34 if offset<2*ab.SIZE else 0x38)
+            if self.fail_program:
+                return  # completion timeout with WEL still set
             self.wel=False
             if op==32:
                 assert offset%4096==0
@@ -131,7 +153,7 @@ class Reset(unittest.TestCase):
 
     def test_physical_status_and_missing_sfdp(self):
         image=self.fixture()
-        for sr1,missing in ((0x38,True),(0x38,False)):
+        for sr1,missing in ((0x34,True),(0x38,False),(0x3a,True)):
             with self.subTest(sr1=sr1,missing=missing):
                 board=Board(image)
                 board.sr1=sr1
@@ -141,6 +163,39 @@ class Reset(unittest.TestCase):
                 self.assertEqual(board.write_requests,0)
                 self.assertEqual(board.word(SFC+0x204),0)
                 self.assertEqual(board.flash,image)
+
+    def test_volatile_trial_and_rollback(self):
+        image=self.fixture()
+        a,b=image[ab.SIZE:2*ab.SIZE],image[2*ab.SIZE:3*ab.SIZE]
+        for target in (0,1):
+            data=image if target else image[:ab.SIZE]+b+a+image[3*ab.SIZE:]
+            board=Board(data)
+            board.sr1=0x38
+            board.parameters[0]=b'\xff'*4
+            self.assertEqual(board.boot(),(0x56414232|target,2))
+            self.assertEqual(board.transitions,[] if target else [0x34,0x38])
+            self.assertEqual(board.sr1,0x38)
+            retry=Board(board.flash)
+            retry.sr1=0x38
+            retry.parameters[0]=b'\xff'*4
+            self.assertEqual(retry.boot(),(0x56414230|(1-target),1))
+            self.assertEqual(retry.transitions,[])
+
+    def test_protection_faults(self):
+        image=self.fixture()
+        data=image[:ab.SIZE]+image[2*ab.SIZE:3*ab.SIZE]+image[ab.SIZE:2*ab.SIZE]+image[3*ab.SIZE:]
+        for reject in (0x34,0x38,None):
+            board=Board(data)
+            board.sr1=0x38
+            board.parameters[0]=b'\xff'*4
+            board.reject=reject
+            board.fail_program=reject is None
+            self.assertEqual(board.boot(),(0x56414231,1))
+            self.assertEqual(board.flash[2*ab.SIZE:],data[2*ab.SIZE:])
+            self.assertFalse(board.wel or board.volatile)
+            self.assertEqual(board.sr1,0x34 if reject==0x38 else 0x38)
+            if reject==0x34:
+                self.assertEqual(board.write_requests,0)
 
     def test_legacy_profile(self):
         image=self.fixture()
@@ -170,13 +225,23 @@ class Reset(unittest.TestCase):
     def test_kernel_update(self):
         self.install(True)
 
-    def install(self,kernel):
+    def test_kernel_update_protected_a(self):
+        self.install(True,0)
+
+    def install(self,kernel,target=1):
         # Only emulate storage for the source callback. The ARM code does
         # signature checks, SFC command packing, erase, program and readback.
         image=bytearray(self.fixture())
-        image[2*ab.SIZE:3*ab.SIZE]=ab.EMPTY
+        if not target:
+            image[2*ab.SIZE:3*ab.SIZE]=image[ab.SIZE:2*ab.SIZE]
+        start=(target+1)*ab.SIZE
+        end=start+ab.SIZE
+        image[start:end]=ab.EMPTY
         board=Board(image)
-        self.assertEqual(board.boot(),(0x56414230,1))
+        if kernel:
+            board.sr1=0x38
+            board.parameters[0]=b'\xff'*4
+        self.assertEqual(board.boot(),(0x56414230|(1-target),1))
         cpu=board.cpu
         symbols=subprocess.check_output(['llvm-nm',ROOT/'test/loader.elf'],text=True)
         entry=int(next(l.split()[0] for l in symbols.splitlines() if l.endswith(' vita_install')),16)
@@ -206,10 +271,16 @@ class Reset(unittest.TestCase):
         cpu.reg_write(UC_ARM_REG_R2,len(source))
         cpu.emu_start(entry,RAM+0x240000,count=120000000)
         self.assertEqual(cpu.reg_read(UC_ARM_REG_PC),RAM+0x240000)
-        self.assertEqual(cpu.reg_read(UC_ARM_REG_R0),1)
-        self.assertEqual(board.flash[:2*ab.SIZE],image[:2*ab.SIZE])
-        self.assertEqual(board.flash[3*ab.SIZE:],image[3*ab.SIZE:])
-        self.assertEqual(Board(board.flash).boot(),(0x56414233,3))
+        self.assertEqual(cpu.reg_read(UC_ARM_REG_R0),target)
+        self.assertEqual(board.flash[:start],image[:start])
+        self.assertEqual(board.flash[end:],image[end:])
+        if kernel:
+            self.assertEqual(board.sr1,0x38)
+            self.assertEqual(board.transitions,[] if target else [0x34,0x38]*5)
+        trial=Board(board.flash)
+        trial.sr1=board.sr1
+        trial.parameters=board.parameters
+        self.assertEqual(trial.boot(),(0x56414232|target,3))
 
     def test_kernel_confirmation(self):
         board=Board(self.fixture(True))
