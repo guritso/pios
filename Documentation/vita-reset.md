@@ -1,7 +1,7 @@
 # SC6531E reset build
 
-Experimental, for offline verification. The normal build, USB queue and
-host A/B directory remain separate. This is not an installer. A factory
+Experimental, with a separate factory USB tool. The normal build, USB queue and
+host A/B directory remain separate. Building never deploys an image. A factory
 flash failure can remove the only working boot path. Keep the two original
 NOR reads and recovery tooling off the device.
 
@@ -61,14 +61,18 @@ trial phase. The stage loads a signed kernel at 0x14000000. The kernel
 entry uses the existing ARM stack, MMU, board pin scan, panel, keyboard,
 PMU and scheduler paths. Only the NOR build omits USB argument retrieval,
 the SDK's USB console and live.bin. The CM4 firmware is in the signed
-kernel. The first eight bytes at 0x143b0000 carry the slot and release
+kernel. The first 40 bytes at 0x143b0000 carry slot, release and verification key
 at the low end of the boot stack. The stack must not reach those words.
 
 ## Trial and update policy
 
-SFC CS0 uses bounded polling. Probe requires readable JEDEC ID and
-SFDP basic parameters for 4 MiB, 3-byte addressing, 4 KiB erase with
-opcode 0x20 and 256-byte pages. Unsupported geometry prevents writes.
+SFC CS0 requires EF4016 twice, SR1 zero, SR2 02 and matching mapped,
+normal and fast reads at five offsets. A readable SFDP must report 4 MiB,
+3-byte addressing support, 4 KiB erase opcode 20h and 256-byte pages.
+Two all-ones SFDP signatures permit the legacy profile only with the
+PiOS reset vector and loader address. The profile assumes the same
+geometry. JEDEC alone cannot identify the revision. Protected boards
+including SR1 38h remain read-only, even for the slot marked pending.
 The controller sends at most 32 bytes per transaction. Physical partial
 page programming limits, timing, SFC mode and write protection still
 need to be checked against the actual NOR. Protection bits are never
@@ -173,8 +177,7 @@ The extended probe reads SR2 (35h) and compares mapped words at offsets
 queries compare a four-byte address/dummy transfer with independent
 three-byte address and one-byte dummy transfers. A matching fast read
 checks framing but cannot prove SFDP support. The probe logs raw status
-without changing protection. The reset loader retains its original SFDP
-format and strict status and geometry requirements.
+without changing protection. See the current legacy profile above.
 
 ### Physical extended probe
 
@@ -189,3 +192,64 @@ If the part implements the W25Q32FV protection table (Winbond section
 including the loader and slot A. Slot B alone cannot provide alternating
 updates. Treat this as a hypothesis until the actual revision and
 protection semantics are established. No status change or write tested.
+
+## Factory transport and recovery
+
+Use tools/vita_install.py with PyUSB, libusb and the normal boot tool
+dependencies. Use an exclusive USB session with both watchers stopped.
+The adapter is tools/debug/loader.py from LoS-OS commit
+8a52e5c2b30cf97ffe56cc4b6369149be2fe0c06. Supply it with --adapter,
+and point --uniflash to the Luxferre UniFlash directory containing
+unicmd.py and fdls/sc6531efm_generic_0x{40004000,14000000}_fdl{1,2}.bin
+respectively. The adapter and those three inputs are hash pinned.
+Every action needs a fresh --out directory. Even backup and verify run
+the proprietary FDL2, which may change status registers. Disconnect other
+Spreadtrum devices and remove the microSD before booting the vendor ROM.
+
+* backup saves before.bin and compares a second independent full dump.
+* install checks --image and --sha256 against local loader, kernel,
+  production public key, signed A, empty B and the original board dump.
+  It requires a live stock match below 0x3a8000 and preserves the current
+  remainder. The final bytes and digest are saved separately as expected.bin.
+* verify checks the exact expected.bin and its own SHA256, without sending
+  another image. A mismatch or interrupted transfer must be investigated.
+* restore accepts an original before.bin and its SHA256 only when the live
+  factory tail still matches. It requires a working BootROM and FDL path.
+
+Both write modes transfer 4 MiB once, save after.bin and require full
+equality before requesting reset. A factory write has no A/B protection.
+Power failure can destroy the reset vector. A successful readback cannot
+establish that the flash status allows subsequent PiOS updates.
+
+## Updating an installed system
+
+Sign build-vita/pios.bin with the NOR seed and an increasing release via
+tools/boot_ab.py sign SEED RELEASE build-vita/pios.bin update.ab.
+Use SFTP over PAN to upload under a temporary name in the SD root,
+then rename to update.ab only after transfer completes. The same file
+can be copied to a mounted card. Keep the private seed on the host.
+
+On a confirmed NOR boot, before radio startup, the kernel claims
+/sd/update.ab as /sd/update.run. It validates the running signed bank,
+checks flash policy, streams the signed update twice and commits the
+inactive bank after mapped readback. See dmesg for the result. Retain
+update.run for diagnosis, then explicitly remove it before staging
+another package. The next reset attempts the trial. A failed attempt
+does not automatically reinstall the file. USB RAM boots ignore it.
+The SD read callback and the real flash write timing still require
+device testing. Host installer tests use a fake transport. ARM tests
+use modeled SFC/ADI and inject the update source at the read callback.
+
+### Physical backup, 2026-12-27
+
+UniFlash FDL1 and FDL2 completed two identical 4 MiB dumps in backup
+mode. The archived SHA256 is
+2812075f272dcfb30b52f9cb8993dee8e7e7bb6d07e358544d821bfb7243f758.
+Compared with the original baseline, all 134590 changed bytes were in
+the tail starting at 0x3a8000. A local merge preserved that tail byte
+for byte. No firmware write was requested. After FDL reset and the next
+RAM probe, EF4016, SR1 38h, SR2 02h and both all-ones SFDP responses
+were unchanged. This does not show the status during FDL execution.
+USB PiOS reported BT=1. Keep deployment on hold. A protected slot A
+cannot participate in alternating updates under this policy. Neither
+physical rollback nor a successful restore has been established.
