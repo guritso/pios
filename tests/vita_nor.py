@@ -153,6 +153,8 @@ class Reset(unittest.TestCase):
         board.cpu.hook_add(UC_HOOK_CODE,enter_stage,begin=0x14280000,end=0x14280000)
         self.assertEqual(board.boot(),(0x56414233,2))
         self.assertEqual(observed,[0x1000])  # I-cache on, D-cache and MMU off
+        # Unicorn accepts the prefetch operation that stopped the real VITA.
+        self.assertNotIn(pack(0xee070f95),board.cpu.mem_read(0x14280000,20))
 
     def test_trial_reset(self):
         image=self.fixture()

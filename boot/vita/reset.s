@@ -40,6 +40,7 @@ jump_kernel:
     mov r0,#0
     mcr p15,0,r0,c7,c10,4
     mcr p15,0,r0,c7,c5,0
-    mcr p15,0,r0,c7,c5,4
+    @ The taken branch refills the ARM926 pipeline. Do not issue the
+    @ c7,c5,4 here. The VITA stopped before the next trace marker.
     ldr pc,=0x14000000
 .ltorg
