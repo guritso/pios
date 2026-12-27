@@ -150,3 +150,17 @@ the trial. Connecting a powered-off phone, including shutting down with
 the cable attached, can trigger USB enumeration. Check for the legacy
 pi-os-usb-watch.service before a manual trial. Do not run both watchers.
 A normal pios-usb.service using --image bypasses host slot selection.
+
+### VITA reset and authentication
+
+The reset stub enables upper IRAM before copying the cold routine. The
+routine sets up ADI and the first NOR chip boundary before remapping. It
+drains writes and invalidates the instruction cache after copying the RAM
+stage. Instruction caching then accelerates verification while data accesses
+to the memory-mapped NOR remain uncached.
+
+ab_load_boot returns the confirmed bank alongside the selected bank from
+one inspection of both slots. This avoids a second signature and payload
+verification on the normal path. It still hashes the copy in RAM before
+marking a trial. A failed watchdog setup forces a fresh inspection because
+the attempted bank's marker has changed.

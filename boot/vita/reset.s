@@ -11,7 +11,18 @@ vita_reset:
     bic r1,r1,#5
     bic r1,r1,#0x1000
     mcr p15,0,r1,c1,c0,0
-    ldr sp,=0x40004000
+    /* The mask ROM has already used low IRAM. Do not depend on the
+       upper ARM/DSP banks being enabled by the USB download path. */
+    ldr sp,=0x40002000
+    ldr r4,=0x8b0001a0
+    ldr r5,[r4]
+    orr r5,r5,#(7<<19)
+    str r5,[r4]
+    mcr p15,0,r0,c7,c10,4
+    ldr r5,[r4]
+    and r5,r5,#(7<<19)
+    cmp r5,#(7<<19)
+    bne 2f
     ldr r0,=__cold_src
     ldr r1,=__cold
     ldr r2,=__cold_end
@@ -20,6 +31,7 @@ vita_reset:
     cmp r1,r2
     blo 1b
     ldr pc,=cold
+2:  b 2b
 .ltorg
 
 .section .handoff,"ax"

@@ -140,6 +140,20 @@ class Reset(unittest.TestCase):
         b=trial.ljust(ab.END,b'\xff')+ab.ZERO+b'\xff'*1024
         return compose(self.stock,self.loader,stable,b)
 
+    def test_cold_execution_environment(self):
+        board=Board(self.fixture())
+        observed=[]
+        def iram_write(cpu,access,address,size,value,user):
+            if board.word(0x8b0001a0)&(7<<19)!=7<<19:
+                self.fail("upper IRAM written before enable")
+        def enter_stage(cpu,address,size,user):
+            ctl=cpu.cpr_read(15,0,1,0,0,0,0)
+            observed.append(ctl & 0x1005)
+        board.cpu.hook_add(UC_HOOK_MEM_WRITE,iram_write,begin=0x40004000,end=0x40008fff)
+        board.cpu.hook_add(UC_HOOK_CODE,enter_stage,begin=0x14280000,end=0x14280000)
+        self.assertEqual(board.boot(),(0x56414233,2))
+        self.assertEqual(observed,[0x1000])  # I-cache on, D-cache and MMU off
+
     def test_trial_reset(self):
         image=self.fixture()
         board=Board(image)
