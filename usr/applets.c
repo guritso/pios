@@ -1,4 +1,9 @@
 /* The resident applet ELF. Every name runs in its own USR-mode process. */
+#ifdef PIOS_COREUTILS
+#include "cli.h"
+#include "pios/bin.h"
+PIOS_PACKAGE_VERSION(CLI_VERSION);
+#endif
 #include "pkg_cli.h"
 #include "env.h"
 #include "pios/service.h"
@@ -1307,11 +1312,25 @@ __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
 {
     if (argc > 0 && argv && argv[0]) {
         const char *name = basename(argv[0]);
+#ifdef PIOS_COREUTILS
+        if (str_eq(name, "coreutils")) {
+            if (argc == 1 || cli_info("coreutils", argv[1], "coreutils COMMAND [ARG]", 1)) {
+                if (argc == 1) put("coreutils COMMAND [ARG]\n");
+                sys_exit(0);
+            }
+            --argc;
+            name = *++argv;
+        }
+#define UTILITY(cmd) if (str_eq(name, #cmd)) { dispatch(APP_##cmd, argc, argv, envp); sys_exit(!success); }
+#include "pios/coreutils.def"
+#undef UTILITY
+#else
         for (unsigned i = 0; i < APP_COUNT; ++i)
             if (str_eq(name, names[i])) {
                 dispatch((enum applet)i, argc, argv, envp);
                 sys_exit(!success);
             }
+#endif
     }
     put_err(-ENOENT_);
     sys_exit(127);

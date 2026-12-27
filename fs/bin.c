@@ -97,6 +97,20 @@ struct bin_image *bin_lookup(const char *path)
         return &shell_image;
     }
     if (system > 0) {
+        /* Only the file and text utilities are supplied by this package.
+         * Keep their resident implementations available for recovery. */
+        static const char *const utilities[] = {
+#define UTILITY(name) #name,
+#include "pios/coreutils.def"
+#undef UTILITY
+        };
+        for (unsigned i=0; i<sizeof utilities/sizeof *utilities; ++i)
+            if (!strcmp(n,utilities[i])) {
+                for (unsigned j=0; j<capacity; ++j)
+                    if (installed[j].image && !strcmp(installed[j].name,"coreutils"))
+                        return installed[j].image;
+                break;
+            }
         applet_image.data = apps_elf;
         applet_image.size = apps_elf_len;
         return &applet_image;

@@ -206,6 +206,22 @@ class Repository(unittest.TestCase):
             boot()
             for name in names[:6] + names[-1:]:
                 self.assertEqual(cmd("pkg -Q " + name), name + " 1.0.0")
+            # Optional signed multicall package from the sibling publisher.
+            if os.environ.get("PIOS_COREUTILS_ELF"):
+                utility = Path(os.environ["PIOS_COREUTILS_ELF"]).read_bytes()
+                obj = digest(utility)
+                (root / "pool" / (obj + ".elf")).write_bytes(utility)
+                raw = struct.pack("<8sII61s10sxI32s4x", b"PIOSIDX2", 5, 1,
+                                  b"coreutils", b"1.0.0", len(utility), bytes.fromhex(obj))
+                c.crypto_eddsa_sign(sig, key, raw, len(raw))
+                index.write_bytes(raw + sig.raw)
+                self.assertIn("synchronized", transfer("pkg -Sy", "index.bin"))
+                self.assertIn("installed", transfer("pkg -S coreutils", f"pool/{obj}.elf"))
+                self.assertIn("hello", cmd("coreutils echo hello"))
+                boot()
+                self.assertIn("hello", cmd("/usr/bin/echo hello"))
+                self.assertIn("removed", cmd("pkg -R coreutils"))
+                self.assertIn("hello", cmd("echo hello"))
             self.assertIn("Hello from", cmd(names[-1]))
             # Corruption must never be accepted as an executable on reboot.
             v.close()
