@@ -155,7 +155,48 @@ const char *repo_version(const uint8_t *p)
 /* FatFs calls are serialized by the kernel. Keep sector buffers off the
  * exception stack. A file is published only after close and readback. */
 static FIL store_file;
-static int mounted;
+static int mounted, layout;
+int repo_layout(void) { return layout; }
+const char *repo_store(void) { return layout ? PKG_STORE : PKG_LEGACY; }
+
+/* Existing installations switch only after the migration tool publishes
+ * the final marker. Fresh cards never adopt a pre-existing package DB. */
+static FRESULT prepare_layout(void)
+{
+    static const char *const dirs[] = {
+        "1:/usr", "1:/usr/bin", "1:/usr/lib", "1:/usr/share",
+        "1:/var", "1:/var/lib", "1:/var/cache", "1:/var/cache/pkg",
+        "1:/var/log", "1:/boot", "1:/home", "1:/mnt"
+    };
+    FILINFO info;
+    layout=0;
+    FRESULT fr=f_stat(PKG_STORE "V2.READY",&info);
+    if (fr==FR_OK) {
+        if (info.fsize!=8 || (info.fattrib&AM_DIR)) return FR_INVALID_OBJECT;
+        uint8_t *data=NULL;
+        unsigned size=0;
+        int rc=store_load(PKG_STORE "V2.READY",&data,&size);
+        int valid=!rc && size==8 && !memcmp(data,"PIOSPKG2",8);
+        free(data);
+        if (!valid) return FR_INVALID_OBJECT;
+        layout=1;
+        return FR_OK;
+    }
+    if (fr!=FR_NO_FILE && fr!=FR_NO_PATH) return fr;
+    fr=f_stat("1:/PIOS-TMP/PKG",&info);
+    if (!fr) return (info.fattrib&AM_DIR)?FR_OK:FR_INVALID_OBJECT;
+    if (fr!=FR_NO_PATH && fr!=FR_NO_FILE) return fr;
+    for (unsigned i=0;i<sizeof dirs/sizeof *dirs;i++) {
+        fr=f_mkdir(dirs[i]);
+        if (fr==FR_EXIST && !f_stat(dirs[i],&info) && (info.fattrib&AM_DIR)) continue;
+        if (fr) return fr;
+    }
+    fr=f_mkdir("1:/var/lib/pkg");
+    if (fr) return fr;
+    if (store_write(PKG_STORE "V2.READY","PIOSPKG2",8)) return FR_DISK_ERR;
+    layout=1;
+    return FR_OK;
+}
 
 int store_load(const char *path, uint8_t **data, unsigned *size)
 {
@@ -193,7 +234,7 @@ int store_write(const char *path, const void *data, unsigned size)
 
 static void index_path(char *path, unsigned id)
 {
-    sprintf(path, PKG_STORE "%08X.IDX", id);
+    sprintf(path, "%s%08X.IDX", repo_store(), id);
 }
 
 int repo_accept_index(uint8_t *data, unsigned size)
@@ -210,9 +251,10 @@ int repo_accept_index(uint8_t *data, unsigned size)
         if (!mounted) return -EIO_;
         char path[40];
         index_path(path, seq);
-        rc = store_write(PKG_STORE "INDEX.NEW", data, size);
+        const char *temp = layout ? PKG_STORE "INDEX.NEW" : PKG_LEGACY "INDEX.NEW";
+        rc = store_write(temp, data, size);
         if (rc) return rc;
-        FRESULT fr = f_rename(PKG_STORE "INDEX.NEW", path);
+        FRESULT fr = f_rename(temp, path);
         if (fr) return fs_errno(fr);
     }
     activate(data);
@@ -245,11 +287,8 @@ void repo_restore(void)
     static DIR dir;
     static FILINFO info;
     repo_detach();
-    FRESULT fr = f_opendir(&dir, "1:/PIOS-TMP/PKG");
-    if (fr == FR_NO_PATH || fr == FR_NO_FILE) {
-        fr = f_mkdir("1:/PIOS-TMP/PKG");
-        if (!fr) fr = f_opendir(&dir, "1:/PIOS-TMP/PKG");
-    }
+    FRESULT fr = prepare_layout();
+    if (!fr) fr=f_opendir(&dir,layout?"1:/var/lib/pkg":"1:/PIOS-TMP/PKG");
     if (fr) { klog("pkg", "store", fs_error(fr)); return; }
     unsigned best = 0;
     while (!(fr = f_readdir(&dir, &info)) && info.fname[0]) {
@@ -267,11 +306,12 @@ void repo_restore(void)
     FRESULT close = f_closedir(&dir);
     if (fr || close) { klog("pkg", "scan", "EIO"); return; }
     mounted = 1;
-    if (!best) return;
+    if (!best) { bin_restore(); return; }
     uint8_t *data;
     int rc = read_index(best, &data);
     if (!rc) activate(data);
     klog("pkg", "index", errno_text(rc));
+    bin_restore();
 }
 
 /* An installed version can predate the current catalog. Authenticate its

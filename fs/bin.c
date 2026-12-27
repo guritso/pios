@@ -394,6 +394,32 @@ int bin_can_publish(const char *name, int update)
     int slot = bin_slot(name, update);
     return slot < 0 ? slot : 0;
 }
+/* Move a live generation away from its public FAT name before changing
+ * the registry. Existing process references follow the same bin_image.
+ * A reboot between renames resolves the committed object by ID first. */
+static int retire(struct bin_image *p)
+{
+    if (!p || !p->persistent || !repo_layout()) return 0;
+    char dest[40];
+    sprintf(dest, PKG_STORE "%08X.ELF",p->object_id);
+    if (!strcmp(dest,p->disk_path)) return 0;
+    FRESULT fr=f_rename(p->disk_path,dest);
+    if (fr) return fs_errno(fr);
+    strcpy(p->disk_path,dest);
+    return 0;
+}
+
+static void publish_name(struct bin_image *p,const char *name)
+{
+    if (!repo_layout() || !p || !p->persistent) return;
+    char dest[sizeof p->disk_path];
+    sprintf(dest,PKG_BIN "%s",name);
+    if (!strcmp(dest,p->disk_path)) return;
+    FRESULT fr=f_rename(p->disk_path,dest);
+    if (!fr) strcpy(p->disk_path,dest);
+    else klog("pkg","retain object by id",fs_error(fr));
+}
+
 int bin_publish(const char *name, int update, struct bin_image *p)
 {
     if (!p || (!p->verified && !restoring))
@@ -424,17 +450,21 @@ int bin_publish(const char *name, int update, struct bin_image *p)
         FRESULT fr;
         do {
             if (sequence == 0x0fffffff) return -ENOSPC_;
-            sprintf(dest, PKG_STORE "%08X.ELF", ++sequence);
+            sprintf(dest, "%s%08X.ELF", repo_store(), ++sequence);
+            if (old && old->object_id==sequence) { fr=FR_EXIST; continue; }
             fr = f_rename(p->disk_path, dest);
         } while (fr == FR_EXIST);
         if (fr) return fs_errno(fr);
         strcpy(p->disk_path, dest);
         p->object_id = sequence;
         p->source_serial = repo_serial();
+        int rc=retire(old);
+        if (rc) return rc;
         *slot = p;
-        int rc = commit_bindings();
-        if (rc) { *slot = old; return rc; }
+        rc = commit_bindings();
+        if (rc) { *slot = old; publish_name(old,name); return rc; }
         p->persistent = 1;
+        publish_name(p,name);
     }
     bin_hold(p);
     *slot = p;
@@ -467,10 +497,12 @@ int bin_manage(unsigned op, const char *name, char *out)
         if (op) {
             if (!image)
                 return -EROFS_;
+            int retired=retire(image);
+            if (retired) return retired;
             *slot = NULL;
             if (image->persistent) {
                 int rc = commit_bindings();
-                if (rc) { *slot = image; return rc; }
+                if (rc) { *slot = image; publish_name(image,n); return rc; }
                 image->persistent = 0;
             }
             bin_release(image);
@@ -505,6 +537,7 @@ static int registry_failed;
 
 static const char *registry_path(unsigned g)
 {
+    if (!repo_layout()) return g & 1 ? PKG_LEGACY "STATE1.DB" : PKG_LEGACY "STATE0.DB";
     return g & 1 ? PKG_STORE "STATE1.DB" : PKG_STORE "STATE0.DB";
 }
 
@@ -574,7 +607,13 @@ static int restore_one(const struct receipt *row)
     p->refs = p->persistent = 1;
     p->object_id = row->object;
     p->source_serial = row->serial;
-    sprintf(p->disk_path, PKG_STORE "%08X.ELF", row->object);
+    sprintf(p->disk_path,"%s%08X.ELF",repo_store(),row->object);
+    if (repo_layout()) {
+        FILINFO info;
+        FRESULT fr=f_stat(p->disk_path,&info);
+        if (fr==FR_NO_FILE) sprintf(p->disk_path,PKG_BIN "%s",row->name);
+        else if (fr) { free(p); return fs_errno(fr); }
+    }
     disk_images++;
     /* Authenticate the record at boot. Defer full file verification until
      * first read, before any ELF header or payload reaches the loader. */
@@ -583,6 +622,7 @@ static int restore_one(const struct receipt *row)
     rc = disk_open(p);
     if (!rc) rc = fs_errno(f_close(&read_file));
     if (!rc) rc = bin_publish(row->name, !strcmp(row->name, "pkg"), p);
+    if (!rc) publish_name(p,row->name);
     bin_release(p);
     return rc;
 }
@@ -613,7 +653,7 @@ void bin_restore(void)
         int rc = restore_one(&best->rows[i]);
         if (rc) {
             klog("pkg", "restore", errno_text(rc));
-            if (rc == -ENOMEM_) registry_failed = 1;
+            registry_failed = 1;
         }
     }
     restoring = 0;

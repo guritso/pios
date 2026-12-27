@@ -174,6 +174,7 @@ class Repository(unittest.TestCase):
             self.assertEqual(cmd("pkg -Sl 2"), "hello@1.0.0")
             self.assertEqual(cmd("pkg -Q hello"), "hello 1.0.0")
             self.assertIn("Hello from", cmd("hello"))
+            self.assertIn("Hello from", cmd("/usr/bin/hello"))
             self.assertEqual(transfer("pkg -S hello", f"pool/{h}.elf"), "done\nupdated /bin/hello 1.0.0 -> 1.0.0")
             boot()
             self.assertIn("Hello from", cmd("hello"))

@@ -800,7 +800,7 @@ static int tmp_scan_step(void)
             console_boot_result(0, "Mounted", "/tmp");
         }
 #endif
-        if (repo_enabled()) { repo_restore(); bin_restore(); }
+        if (repo_enabled()) { repo_restore(); }
         /* The userspace dependency includes the restored /bin bindings,
          * not merely completion of directory enumeration. */
         tmp_scanning = 0;

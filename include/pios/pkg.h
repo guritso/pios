@@ -19,7 +19,11 @@ int repo_proof(unsigned serial, const char *name, unsigned *size, uint8_t digest
 void bin_restore(void);
 int store_write(const char *path, const void *data, unsigned size);
 int store_load(const char *path, uint8_t **data, unsigned *size);
-#define PKG_STORE "1:/PIOS-TMP/PKG/"
+#define PKG_LEGACY "1:/PIOS-TMP/PKG/"
+#define PKG_STORE "1:/var/lib/pkg/"
+#define PKG_BIN "1:/usr/bin/"
+int repo_layout(void);
+const char *repo_store(void);
 /* Ownership of data passes to the catalog only on success. */
 int repo_accept_index(uint8_t *data, unsigned size);
 const uint8_t *repo_record(const char *name);

@@ -12,7 +12,7 @@ enum { BIN_MAX_BYTES = 0x7fffffff, BIN_NAME = 60 };
 struct bin_image {
     const uint8_t *data;
     unsigned size, refs;
-    char disk_path[36]; /* Empty for embedded or RAM images. */
+    char disk_path[BIN_NAME+16]; /* Empty for embedded or RAM images. */
     char version[10];
     int verified;
     unsigned object_id, source_serial;
