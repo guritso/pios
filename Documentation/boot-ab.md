@@ -108,10 +108,8 @@ directory and public key from untrusted modification.
 
 boot/ab.c is the shared freestanding selector. build/ab-arm.elf is a
 test harness entry with a C calling convention, not a reset image.
-The physical NOR layout, reset and RAM initialization, watchdog,
-power-safe flash programming, protected trust root, independent entropy,
-Bluetooth firmware provisioning and transfer of control remain open.
-Do not flash the ELF, slot, bundle, or current pios.bin to the device.
+The separate [SC6531E reset build](vita-reset.md) is for offline testing.
+Do not flash the ELF, slot, bundle or USB pios.bin to the device.
 
 ## Mapped slot backend
 
@@ -134,7 +132,7 @@ a trial and supply the running slot and version from a trusted handoff.
 
 The host test injects torn payload and marker writes into memory arrays.
 ARM compilation includes these entry points. The Unicorn selector test
-covers slot choice. A concrete SC6531E NOR backend is still required.
+covers slot choice. See boot/vita/nor.c for the experimental SC6531E backend.
 
 ### Streaming installation and USB ownership
 
