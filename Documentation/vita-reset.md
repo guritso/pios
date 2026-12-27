@@ -175,3 +175,17 @@ three-byte address and one-byte dummy transfers. A matching fast read
 checks framing but cannot prove SFDP support. The probe logs raw status
 without changing protection. The reset loader retains its original SFDP
 format and strict status and geometry requirements.
+
+### Physical extended probe
+
+The second diagnostic variant returned EF4016 twice, SR1=38 and SR2=02
+(hex). Mapped, 03h and both 0Bh reads agreed at offsets 0 and 0x24
+(e59ff01c and 000869cc). Both SFDP layouts returned ffffffff. USB
+confirmed PiOS boot and BT=1. The separate PMU-BOOT diagnostic logged
+STOP error=1 writes=0. The normal USB watcher resumed.
+
+If the part implements the W25Q32FV protection table (Winbond section
+7, CMP=0), SEC/TB/BP2/BP1/BP0 = 0/1/1/1/0 protects 0 through 0x1fffff,
+including the loader and slot A. Slot B alone cannot provide alternating
+updates. Treat this as a hypothesis until the actual revision and
+protection semantics are established. No status change or write tested.
