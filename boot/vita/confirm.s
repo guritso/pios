@@ -21,3 +21,14 @@ invalidate_marker:
     cmp r0,r1
     blo 1b
     bx lr
+
+.global install_masked
+.type install_masked,%function
+install_masked:
+    push {r4,lr}
+    mrs r4,cpsr
+    orr r3,r4,#0xc0
+    msr cpsr_c,r3
+    bl install_staged
+    msr cpsr_c,r4
+    pop {r4,pc}

@@ -13,4 +13,5 @@ int nor_probe(void);
 int nor_program(unsigned bank,uint32_t off,const uint8_t *data,uint32_t size);
 int nor_erase(unsigned bank);
 int boot_watchdog(int enable);
+void sd_update_boot(void);
 int boot_health_ok(void);

@@ -39,6 +39,7 @@ void stage(void)
     }
     REG32(0x143b0000)=BOOT_MAGIC | selected | (trial<<1);
     REG32(0x143b0004)=version;
+    for(unsigned i=0;i<32;i++) ((volatile uint8_t *)0x143b0008)[i]=public_key[i];
     jump_kernel();
 halt:
     for(;;) __asm__ volatile("nop");

@@ -87,6 +87,9 @@ APP_OBJS1 += arm/app/rtc.o
 arm/app/rtc.o arm/app/time.o arm/app/proc.o: ../drivers/rtc/rtc.h ../include/pios/clock.h
 ifeq ($(VITA_NOR),1)
 vpath %.c ../boot/vita
+vpath ab.c ../boot
+APP_OBJS1 += arm/app/ab.o arm/app/sd_update.o
+arm/app/ab.o arm/app/sd_update.o: ../boot/ab.h ../boot/vita/board.h
 vpath %.s ../boot/vita
 CFLAGS_NOR = -DPIOS_NOR_BOOT
 override EXTRA_CFLAGS += $(CFLAGS_NOR)

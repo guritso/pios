@@ -197,6 +197,9 @@ int main(void)
     fflush(stdout);
 #endif
     refresh();
+#ifdef PIOS_NOR_BOOT
+    sd_update_boot();
+#endif
     provision();
     console_boot_status(ready ? 0 : -1, ready ? "Provisioned" : "Provision", "BT");
     refresh(); /* Offer an actual startup frame; a busy LCD returns immediately. */

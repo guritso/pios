@@ -351,6 +351,7 @@ vita-kernel: pan-deps build/pack_reloc $(VITA_OUT)/board_data.c | $(VITA_OUT)
 
 .PHONY: check-vita-reset
 check-vita-reset: boot-ab vita-kernel
+	python3 -B tests/vita_install.py
 	@mkdir -p build-vita/test
 	PYTHONPATH=tools python3 -c 'import boot_ab; from pathlib import Path; Path("build-vita/test/pub").write_bytes(boot_ab.keys(bytes(range(32)))[1])'
 	$(MAKE) vita-loader AB_PUBLIC=build-vita/test/pub VITA_OUT=build-vita/test

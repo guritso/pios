@@ -165,6 +165,12 @@ class Reset(unittest.TestCase):
         self.assertEqual(board.flash,image)
 
     def test_sfc_install(self):
+        self.install(False)
+
+    def test_kernel_update(self):
+        self.install(True)
+
+    def install(self,kernel):
         # Only emulate storage for the source callback. The ARM code does
         # signature checks, SFC command packing, erase, program and readback.
         image=bytearray(self.fixture())
@@ -174,6 +180,13 @@ class Reset(unittest.TestCase):
         cpu=board.cpu
         symbols=subprocess.check_output(['llvm-nm',ROOT/'test/loader.elf'],text=True)
         entry=int(next(l.split()[0] for l in symbols.splitlines() if l.endswith(' vita_install')),16)
+        if kernel:
+            symbols=subprocess.check_output(['llvm-nm',ROOT/'arm/pios.elf'],text=True)
+            entry=int(next(l.split()[0] for l in symbols.splitlines() if l.endswith(' install_masked')),16)
+            cpu.mem_write(RAM,self.kernel)
+            cpu.ctl_remove_cache(RAM,RAM+len(self.kernel))
+            cpu.reg_write(UC_ARM_REG_SP,RAM+0x230000)
+            self.assertEqual(cpu.mem_read(HANDOFF+8,32),ab.keys(self.seed)[1])
         source=ab.sign(bytes(range(251))*5,3,self.seed)
         callback=RAM+0x220000
         cpu.mem_write(callback,pack(0xe12fff1e))  # bx lr
@@ -191,7 +204,7 @@ class Reset(unittest.TestCase):
         cpu.reg_write(UC_ARM_REG_R0,callback)
         cpu.reg_write(UC_ARM_REG_R1,0)
         cpu.reg_write(UC_ARM_REG_R2,len(source))
-        cpu.emu_start(entry,RAM+0x240000,count=30000000)
+        cpu.emu_start(entry,RAM+0x240000,count=120000000)
         self.assertEqual(cpu.reg_read(UC_ARM_REG_PC),RAM+0x240000)
         self.assertEqual(cpu.reg_read(UC_ARM_REG_R0),1)
         self.assertEqual(board.flash[:2*ab.SIZE],image[:2*ab.SIZE])
