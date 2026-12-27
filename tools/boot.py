@@ -45,7 +45,7 @@ def device_id(node):
     return f"{node.name}:{(node / 'busnum').read_text().strip()}:{(node / 'devnum').read_text().strip()}"
 
 
-def load(tools, folder, image, expected=None):
+def upload_ram(tools, image, expected=None):
     print("With the VITA powered off, hold 1 and connect USB", flush=True)
     while not (nodes := devices()):
         if expected:
@@ -83,6 +83,10 @@ def load(tools, folder, image, expected=None):
             print("USB handshake failed before FDL1; retryable", flush=True)
             raise SystemExit(75)
         raise SystemExit("Boot could not be confirmed; reconnect to retry")
+
+
+def load(tools, folder, image, expected=None):
+    upload_ram(tools, image, expected)
     env = dict(os.environ, VITA_CAPTURAS=folder)
     with subprocess.Popen(
         [

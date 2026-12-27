@@ -95,6 +95,12 @@ arm/app/nor.o arm/app/watchdog.o arm/app/health.o: ../boot/vita/board.h
 arm/board_data.o: board_data.c | objdir
 	$(CC) $(CFLAGS) $(APP_CFLAGS) -c $< -o $@
 endif
+ifeq ($(VITA_PROBE),1)
+vpath probe.c ../boot/vita
+override EXTRA_CFLAGS += -DPIOS_NOR_DIAGNOSTIC
+APP_OBJS1 += arm/app/probe.o
+arm/app/probe.o: ../boot/vita/sfc_poll.h ../boot/vita/board.h
+endif
 include $(SDK)/build_sc6531.make
 PACK_RELOC = ./pack_reloc
 LDSCRIPT = ../arch/arm/vita.ld

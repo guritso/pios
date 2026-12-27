@@ -354,3 +354,17 @@ check-vita-reset: boot-ab vita-kernel
 	PYTHONPATH=tools python3 -c 'import boot_ab; from pathlib import Path; Path("build-vita/test/pub").write_bytes(boot_ab.keys(bytes(range(32)))[1])'
 	$(MAKE) vita-loader AB_PUBLIC=build-vita/test/pub VITA_OUT=build-vita/test
 	$(PY) tests/vita_nor.py
+
+.PHONY: vita-probe
+vita-probe: build/pack_reloc
+	mkdir -p build-probe
+	$(MAKE) -C build-probe $(filter-out -f ../arch/arm/Makefile,$(ARM_FLAGS)) -f ../boot/vita/diagnostic.mk all
+.PHONY: check-vita-probe
+check-vita-probe: vita-probe
+	$(PY) tests/vita_probe.py
+
+.PHONY: vita-probe-os
+vita-probe-os: pan-deps build/pack_reloc
+	install -D build/pack_reloc build-probe-os/pack_reloc
+	$(MAKE) -C build-probe-os $(ARM_FLAGS) PAN=1 VITA_PROBE=1 all
+	python3 tools/check_ram.py build-probe-os/pios.bin build-probe-os/arm/pios.elf

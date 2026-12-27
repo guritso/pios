@@ -171,6 +171,10 @@ int main(void)
         sys_data.display.h2 != HEIGHT)
         return 1;
 #ifdef PIOS_PAN
+#ifdef PIOS_NOR_DIAGNOSTIC
+    extern void vita_probe(void);
+    vita_probe();
+#endif
     vita_ahb_init();
 #endif
     sys_data.page_reset = 1;

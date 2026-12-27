@@ -134,3 +134,27 @@ Sources in the workspace include the board dumps, reverse-vita/boot,
 SC6531E manual sections 5.13 and 10, fpdoom/init_sc6531e.h, sfc.c and
 syscode.c. The board-specific ADI watchdog base follows the SDK and
 earlier PMU observations.
+
+## USB RAM diagnostics
+
+Run `make check-vita-probe` to exercise the ARM command filter in Unicorn.
+With the USB watcher stopped and the handset unplugged, the isolated
+`tools/vita_probe.py --bin "$BIN" --watchdog` uses the same FDL upload as
+the regular loader. BIN points to the directory containing spd_dump,
+nor_fdl1.bin and servidor. The standalone probe has no OS or power-key
+handler and stops in RAM if the watchdog is omitted or fails. For normal
+read-only inspection use `make vita-probe-os` and load
+`build-probe-os/pios.bin` via tools/boot.py --direct with the usual
+fphelper, backup and bin arguments. That variant continues into PAN PiOS
+with normal microSD access and never runs the watchdog experiment.
+Neither target replaces the USB boot queue.
+
+On the VITA IV after FDL1, the initial probe observed chip 0x65620001,
+map 3, SMC ID register 0x609, AHB +0xb4 0x08080808 and NOR words
+0xe59ff01c and 0x000869cc at offsets 0 and 36. The first SFC status
+request timed out before JEDEC identification. The ADI control read
+0x000e. The counter decreased by 0x28000 every five seconds to 0x0000000d
+at 60 seconds. The USB connection closed immediately and 1782:4d00
+enumerated again two seconds later. The panel stayed dark. This is
+consistent with watchdog reset, but does not establish cold boot, a
+successful retry from NOR or physical A/B rollback.

@@ -30,3 +30,5 @@ live.bin
 /build-services/
 /build-services-test/
 /build-vita/
+/build-probe/
+/build-probe-os/
