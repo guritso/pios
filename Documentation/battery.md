@@ -243,3 +243,10 @@ disconnected, A6 reported ADC 3118, 3733 mV, 27 percent. B7 reported
 3117, 3983 mV, 71 percent using stock-ram. The percentage change is a
 recalculation. CTRL0/1/2 read 0x400/0x00e/0x000 unplugged. These are
 the documented reset codes, with fine code 16 and CC enable clear.
+
+With the charger attached at 04:58:49–04:58:54, three B7 snapshots
+reported external=1, vchg_ready=1, cv_low=1 and both OV flags clear.
+ADC 3181/3181/3182 gave 4065/4065/4066 mV. CTRL0/1/2 remained
+0x400/0x00e/0x000 in all three. The observed fine code differs from
+stock's software input 37. Neither actual current nor termination was
+measured. No charger control writes were performed.
