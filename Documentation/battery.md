@@ -18,7 +18,7 @@ settings, protection thresholds or the raw drop counter.
 | adc | Median of up to seven freshly completed 12-bit battery conversions. A single sample is used as-is; two middle samples are averaged when the count is even. |
 | adc_status, adc_samples | Acquisition result and number of fresh conversions completed. Normally `ok`, 7; `partial` means the four-millisecond per-attempt budget was reached after one or more conversions. No previous snapshot is reused. |
 | adc_ref_was_on, adc_reset_retry | Whether the analog die's 26 MHz output was enabled before the request, and whether a timed-out, initially disabled and unowned ADC needed its one reset/retry. These are acquisition diagnostics, not a battery health test. |
-| mV | Terminal voltage, calculated from factory ADC calibration on this board. |
+| mV | Voltage estimate using mirrored NV points. See the stock RAM comparison below. |
 | estimated_pct | Voltage-based single-cell estimate, not a fuel or coulomb gauge. It may fall under game/radio load and recover afterwards. |
 
 A field can be **unknown** independently of the others. Removing the battery
@@ -141,7 +141,7 @@ There is no new shutdown threshold.
 ## VITA IV USB charging observation, 2026-12-28
 
 Over PAN, 514 consecutive 30-second samples with external power present
-covered 00:14:26–04:30:56 local time. Voltage rose from 3243 mV to
+covered 00:14:26–04:30:56 local time. The PiOS estimate rose from 3243 mV to
 3809 mV when cv_low first asserted at 00:53:26. The 436 samples from
 then through the last connected reading ranged from 3808 to 3813 mV
 (median 3810). The first disconnected sample was 3802 mV, then 3792 mV
@@ -162,3 +162,49 @@ A second compatible supply produced 3812, 3810, 3810 and 3810 mV in
 its first four samples (04:34:49–04:35:20), each with cv_low asserted.
 This short comparison reproduced the plateau on both supplies. Neither
 the actual cell voltage nor current was independently measured.
+
+## Stock ARM replay and charger audit, 2026-12-28
+
+Run locally with the original NOR and the physical December 23 stock RAM
+capture. The tool checks both hashes and executes only the conversion and
+curve lookup in Unicorn. It maps no peripherals. Keep dumps and traces private.
+
+    uv run --with unicorn python tools/compare_battery.py --stock ~/Documentos/vita curve.csv > replay.csv
+
+Both systems select ADC channel 2 (low seven control bits 0x62) and
+normally take the median of seven conversions (stock 0x2b384, 0x1103e).
+Matching channel selection does not independently verify the analog reference.
+PiOS uses NV item 0x18e. Stock's live coefficients at 0x042b3900 instead
+contain 3288, 4200, 1271, 1000 and source tag 2. The initialization path
+at 0x1f952 uses the eFuse reader via 0x9eb6 and copies the calibration via
+0x2b7ac. Stock 0x2b204 computes 4200 + trunc((adc - 3288) * 1271 / 1000)
+in the observed range. These coefficients belong to this unit.
+
+The table reuses the same physical ADC medians in both columns. The final
+column runs 0x2b2cc independently per sample with previous percentage
+cleared. It cannot reproduce the whole charging state machine or UI.
+
+| Observation | PiOS mV | Stock replay mV | Curve % |
+| --- | ---: | ---: | ---: |
+| First sample | 3243 | 3470 | 0 |
+| First supply, 436 CV samples, median | 3810 | 4066 | 90 |
+| Two minutes unplugged | 3790 | 4044 | 88 |
+| Second supply, five CV samples, median | 3810 | 4066 | 90 |
+
+The first CV interval spans 4063–4068 mV in replay. The active table at
+0x042b3920 reaches 100 at 4145 mV. The separate stock snapshot at
+0x042ff444 contains 4066 mV and 90 percent during charging. It is not
+a stock end-of-charge measurement.
+
+Stock 0x2b634 configures constant current, fine and coarse voltage trim
+and current selection. RAM holds fine code 37 at 0x042b38e4 and policy
+values 4160 and 4210 at 0x042b3980. These are software inputs only.
+Stock counts qualifying CV observations at 0x2b4fa and requests stop
+at 0x2b528. The shutdown path uses 0x2b91a and 0x3f9ae.
+The SC6531E manual sections 12.3.2, 12.3.6 and 13.1.1.85–88 describe
+software standby, voltage calibration and control/status registers.
+PiOS reads CHGR_STATUS at 0x8200155c. No equivalent charge management
+was found in the normal boot path. Actual control register values remain
+unknown. Read them passively and compare the ADC against independent
+voltage and current measurements before changing any charging policy.
+Do not map the 3810 mV plateau to full.
