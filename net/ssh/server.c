@@ -6,6 +6,7 @@
 #include "pios/storage.h"
 #include "pios.h"
 #include "config.h"
+#include "pios/sysconfig.h"
 #include <wolfssl/wolfcrypt/coding.h>
 #include "pios/service.h"
 #include "pios/proc.h"
@@ -299,9 +300,10 @@ static int ssh_start(void)
 {
     int initialized = 0;
     uint8_t host[256];
-    int n = fat_read_record("1:/etc/host.der", host, sizeof host);
+    const struct sysconfig *paths = sysconfig_read();
+    int n = paths ? fat_read_record(paths->host, host, sizeof host) : 0;
     if (!n || !ssh_config_load(&cfg) ||
-        (cfg.password && fat_read_record("1:/etc/ssh.pwd", password, 48) != 48) ||
+        (cfg.password && fat_read_record(paths->password, password, 48) != 48) ||
         wolfSSH_Init() != WS_SUCCESS)
         goto failed;
     initialized = 1;
@@ -337,7 +339,7 @@ failed:
     context = NULL;
     if (initialized)
         wolfSSH_Cleanup();
-    klog("sshd", "start", "check host.der, ssh.pwd and memory");
+    klog("sshd", "start", "check card layout, SSH credentials and memory");
     return 0;
 }
 static int retry(struct ssh_client *c, int rc)

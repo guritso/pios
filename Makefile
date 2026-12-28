@@ -433,3 +433,15 @@ check-trim-probe: pan-deps build/pack_reloc
 	$(MAKE) -C build-trim $(ARM_FLAGS) PAN=1 all
 	python3 tools/check_ram.py build-trim/pios.bin build-trim/arm/pios.elf
 	$(PY) tests/trim_probe.py
+
+# Native storage adapter for safe offline migration on disposable regular images.
+build/syscfg-fat.so: tools/syscfg_image.c vendor/fatfs/ff.c vendor/fatfs/ffunicode.c vendor/fatfs/ffconf.h | build
+	$(CC) -shared -fPIC -O2 -I. tools/syscfg_image.c vendor/fatfs/ff.c vendor/fatfs/ffunicode.c -o $@
+
+.PHONY: check-sysconfig
+check-sysconfig: build/syscfg-fat.so pan-test-build emu-arm-clock
+	python3 -B tests/sysconfig_layout.py
+	uv run --no-project --with unicorn --with pynacl python -B tests/sysconfig_arm.py
+	$(MAKE) -C "$(PIOS_APPS)/speedtest" $(APP_FIXTURE) all
+	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_bonds.py --syscfg3
+	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_ssh.py --syscfg3

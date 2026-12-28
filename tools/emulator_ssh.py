@@ -77,15 +77,37 @@ class EmulatorSSH:
 
                 with PyFatFS(str(self.card)) as fs:
                     def fat_name(path, name):
-                        matches = [entry for entry in fs.listdir(path) if entry.casefold() == name]
+                        matches = [entry for entry in fs.listdir(path) if entry.casefold() == name.casefold()]
                         if len(matches) > 1:
                             raise ValueError("Ambiguous SSH name in virtual SD image")
                         return matches[0] if matches else name
 
-                    etc = "/" + fat_name("/", "etc")
-                    fs.makedir(etc, recreate=True)
-                    for name, data in keys.items():
-                        fs.writebytes(etc + "/" + fat_name(etc, name), data)
+                    from syscfg_schema import MAGIC, READY, RECORDS, ROOT as CONFIG_ROOT
+                    def resolved(path):
+                        parent="/"
+                        for part in path.split("/"):
+                            if not fs.isdir(parent): return None
+                            parent=parent.rstrip("/")+"/"+fat_name(parent,part)
+                        return parent if fs.exists(parent) else None
+
+                    v3 = resolved(CONFIG_ROOT) is not None
+                    marker = resolved(READY)
+                    if v3 and (not marker or not fs.isfile(marker) or fs.getsize(marker) != len(MAGIC)
+                               or fs.readbytes(marker) != MAGIC):
+                        raise ValueError("Finish the source card configuration migration first")
+                    if any(resolved(RECORDS[k][int(not v3)]) for k in ("host","password","seed","target")):
+                        raise ValueError("Conflicting system layouts on source card")
+                    # Rotate the throwaway clone only, including its virtual
+                    # NAP; no personal host identity or real bond is imported.
+                    for key, data in (("host", keys["host.der"]), ("password", keys["ssh.pwd"]),
+                                      ("target", b"\x02PiOS2")):
+                        parts = RECORDS[key][int(v3)].split("/")
+                        folder_path = "/"
+                        for part in parts[:-1]:
+                            name = fat_name(folder_path, part)
+                            folder_path = folder_path.rstrip("/") + "/" + name
+                            fs.makedir(folder_path, recreate=True)
+                        fs.writebytes(folder_path + "/" + fat_name(folder_path, parts[-1]), data)
             self.record = b"PAN1" + b"\x02PiOS2" + keys["ssh.pwd"] + keys["host.der"]
             if len(self.record) != 179:
                 raise RuntimeError("Unexpected emulator credential record")

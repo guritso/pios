@@ -3,11 +3,20 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import shutil
 from pyfatfs.PyFatFS import PyFatFS
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from arm import Vita
 
+
+def fat_name(fs,path):
+    # PyFatFS does not fold names marked lowercase in FAT short-name flags.
+    cur = "/"
+    for part in path.strip("/").split("/"):
+        name = next((x for x in fs.listdir(cur) if x.casefold()==part.casefold()), part)
+        cur = cur.rstrip("/")+"/"+name
+    return cur
 
 def boot(card):
     v = Vita(card, build="build-pan-test")
@@ -43,6 +52,13 @@ with tempfile.TemporaryDirectory() as folder:
         fs.makedirs("/etc")
         fs.writebytes("/etc/nap.key", a)
         fs.writebytes("/etc/nap.mac", a[:6])
+    v3 = "--syscfg3" in sys.argv
+    if v3:
+        backup = card.with_name("backup.img")
+        shutil.copyfile(card, backup)
+        subprocess.run([sys.executable,"tools/migrate_sysconfig.py",str(backup),"--image",
+                        str(card),"--apply","--all-readers-v3"],check=True)
+    target = "/etc/bluetooth/nap.mac" if v3 else "/etc/nap.mac"
     v = boot(card)
     check(3, a)
     check(1, b)
@@ -53,7 +69,8 @@ with tempfile.TemporaryDirectory() as folder:
     v.close()
     with PyFatFS(str(card)) as fs:
         assert not fs.exists("/etc/nap.key")
-        assert fs.readbytes("/etc/nap.mac") == a[:6]
+        assert fs.readbytes(fat_name(fs,target)) == a[:6]
+        if v3: assert not fs.exists(fat_name(fs,"/etc/nap.mac"))
         for r in (a, b):
             assert fs.readbytes("/etc/bluetooth/" + r[:6].hex() + ".key") == r
         fs.writebytes("/etc/bluetooth/abcdef123456.key", b)
@@ -98,4 +115,8 @@ with tempfile.TemporaryDirectory() as folder:
     v = boot(card)
     assert command("bt paired") == "No saved devices"
     v.close()
+    if v3:
+        with PyFatFS(str(card)) as fs:
+            assert not fs.exists(fat_name(fs,"/etc/nap.auto"))
+            assert fs.readbytes(fat_name(fs,"/etc/bluetooth/nap.auto"))==b"0"
     print("ARM bond migration, rotation, recovery, selection, reboot and scoped forget passed")

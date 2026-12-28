@@ -12,6 +12,7 @@
 #endif
 #include "pios/fd.h"
 #include "pios/storage.h"
+#include "pios/sysconfig.h"
 
 /* One USB-provisioned key per boot. The counter survives L2CAP reconnects.
  * Nonce = LE64(sequence) || direction || zeroes. */
@@ -44,7 +45,8 @@ __attribute__((noinline,used)) int remote_direct(const uint8_t *seed)
     fs_init();
     FIL f;
     UINT n = 0;
-    FRESULT rc = f_open(&f, "1:/etc/vita.key", FA_READ);
+    const struct sysconfig *paths = sysconfig_read();
+    FRESULT rc = paths ? f_open(&f, paths->remote, FA_READ) : FR_DISK_ERR;
     if (!rc) {
         if (f_size(&f) == sizeof record) rc = f_read(&f, record, sizeof record, &n);
         if (f_close(&f)) rc = FR_DISK_ERR;
@@ -54,7 +56,7 @@ __attribute__((noinline,used)) int remote_direct(const uint8_t *seed)
         !memcmp(record+20,(uint8_t[32]){0},32) ||
         f_stat("1:/root",&info) || !(info.fattrib & AM_DIR)) {
         crypto_wipe(record,sizeof record);
-        klog("remoted","check /etc/vita.key and /root","login disabled");
+        klog("remoted","check card layout, VBT2 key and /root","login disabled");
         return 0;
     }
     memcpy(boot_id, seed, sizeof boot_id);

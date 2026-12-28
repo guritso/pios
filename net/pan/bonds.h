@@ -3,8 +3,8 @@
 #include "pios/memory.h"
 #include <stdlib.h>
 #define BOND_DIR "1:/etc/bluetooth"
-#define LEGACY_KEY "1:/etc/nap.key"
-#define NAP_FILE "1:/etc/nap.mac"
+#define LEGACY_KEY (pan_paths->old_bond)
+#define NAP_FILE (pan_paths->target)
 
 struct bond {
     struct bond *next;
@@ -91,7 +91,7 @@ static int bond_write(const uint8_t *r)
     bond_path(path, r, "key");
     bond_path(tmp, r, "tmp");
     bond_path(bak, r, "bak");
-    return valid_key(r) && ensure_dir("1:/etc") && ensure_dir(BOND_DIR) &&
+    return valid_key(r) && sysconfig_read()==pan_paths && ensure_dir("1:/etc") && ensure_dir(BOND_DIR) &&
            replace_record(path, tmp, bak, r, 23) && bond_index(r);
 }
 

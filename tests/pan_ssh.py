@@ -2,6 +2,7 @@
 import logging
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
@@ -35,6 +36,22 @@ def run(folder):
         fs.writebytes("/etc/ssh/sshd_config", b"Port 22\nPubkeyAuthentication yes\nPasswordAuthentication yes\nPermitRootLogin yes\nAuthorizedKeysFile .ssh/authorized_keys\n")
         fs.writebytes("speed.elf", Path("build/speedtest.elf").read_bytes())
     setup = setup_record(bytes(range(6)), "testpass")
+    if "--syscfg3" in sys.argv:
+        # Upgrade a previously provisioned card, no new identity. Pin the
+        # exact pre-migration host key for the real OpenSSH handshake below.
+        with PyFatFS(str(card)) as fs:
+            for path, value in [("/etc/host.der",setup[58:179]),("/etc/ssh.pwd",setup[10:58]),
+                                ("/etc/nap.mac",setup[4:10])]:
+                fs.writebytes(path,value)
+        backup=folder / "pre-layout.img"
+        shutil.copyfile(card,backup)
+        subprocess.run([sys.executable,"tools/migrate_sysconfig.py",str(backup),"--image",
+                        str(card),"--apply","--all-readers-v3"],check=True)
+    pem=subprocess.run(["openssl","ec","-inform","DER","-pubout"],input=setup[58:179],
+                       capture_output=True,check=True).stdout
+    known=subprocess.run(["ssh-keygen","-i","-m","PKCS8","-f","/dev/stdin"],input=pem,
+                         capture_output=True,check=True).stdout
+    (folder/"hosts").write_bytes(b"pios-syscfg-fixture "+known)
     vita = Vita(card, build="build-pan-test")
     vita.call("fstab_boot")
     vita.cpu.mem_write(vita.buffer, os.urandom(32) + setup)
@@ -158,7 +175,8 @@ fi
             else:
                 raise AssertionError("No DHCP lease")
             print("DHCP lease acquired", flush=True)
-            cmd = ["ssh", "-F", "/dev/null", "-tt", "-o", "StrictHostKeyChecking=accept-new",
+            cmd = ["ssh", "-F", "/dev/null", "-tt", "-o", "StrictHostKeyChecking=yes",
+                   "-o", "HostKeyAlias=pios-syscfg-fixture",
                    "-o", "UserKnownHostsFile=" + str(folder / "hosts"), "-o",
                    "PreferredAuthentications=publickey,password", "-o", "IdentitiesOnly=yes",
                    "-o", "IdentityAgent=none", "-i", str(wrong), "-p", str(port),

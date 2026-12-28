@@ -1,7 +1,7 @@
 /* Rotation only runs between PAN attempts, after the previous ACL closes.
  * Keep the preferred destination independent from the current radio peer. */
-#define FALLBACK_PATH "1:/etc/nap.auto"
-#define FALLBACK_BAK "1:/etc/nap.abk"
+#define FALLBACK_PATH (pan_paths->fallback)
+#define FALLBACK_BAK (pan_paths->fallback_bak)
 static bd_addr_t preferred;
 static uint32_t lease_start;
 static int awaiting_lease;
@@ -36,8 +36,8 @@ static int lease_timed_out(unsigned now, int up)
 static void fallback_set(int enable)
 {
     uint8_t flag=enable?'1':'0';
-    fallback_error=!ensure_dir("1:/etc") ||
-        !replace_record(FALLBACK_PATH,"1:/etc/nap.anw",FALLBACK_BAK,&flag,1);
+    fallback_error=!prepare_pan_dirs(pan_paths) ||
+        !replace_record(FALLBACK_PATH,pan_paths->fallback_tmp,FALLBACK_BAK,&flag,1);
     if (fallback_error) {
         output("BT fallback: SD error");
         klog("pan","fallback","SD error");

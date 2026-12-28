@@ -12,6 +12,7 @@
 #include "syscode.h"
 #include "pios.h"
 #include "pios/storage.h"
+#include "pios/sysconfig.h"
 #include "pios/swap.h"
 #include "pios/layout.h"
 #include "pios/proc.h"
@@ -51,15 +52,16 @@ extern const unsigned board_data_len;
  * image key, wall clock or device identifier as SSH entropy. */
 static int boot_secret(uint8_t secret[32])
 {
-    const char *path="1:/etc/boot.rng";
     uint8_t *old=NULL, *check=NULL, expanded[64], blank[32]={0};
     unsigned n=0,m=0;
     int ok=0;
     fs_init();
-    if(sd_health("rng") || store_load(path,&old,&n) || n!=32 ||
+    if(sd_health("rng")) goto out;
+    const struct sysconfig *paths=sysconfig_read();
+    if(!paths || store_load(paths->seed,&old,&n) || n!=32 ||
        !crypto_verify32(old,blank)) goto out;
     crypto_blake2b(expanded,sizeof expanded,old,n);
-    if(store_write(path,expanded,32) || store_load(path,&check,&m) ||
+    if(store_write(paths->seed,expanded,32) || store_load(paths->seed,&check,&m) ||
        m!=32 || crypto_verify32(check,expanded)) goto out;
     memcpy(secret,expanded+32,32);
     ok=1;
@@ -137,7 +139,7 @@ static void provision(void)
                 if (!memcmp(buf + sizeof(struct bt_packet), (uint8_t[6]){0}, 6)) {
                     if (!remote_direct(buf + size - 32)) {
                         klog("bt", "provision", "key unavailable");
-                        output("Check /etc/vita.key");
+                        output("Check Bluetooth login credentials");
                         goto done;
                     }
                 } else remote_init(buf + size - 32);

@@ -5,6 +5,7 @@
 #include "pios.h"
 #include "pios/proc.h"
 #include "pios/storage.h"
+#include "pios/sysconfig.h"
 #include "drivers/rtc/rtc.h"
 #include "lwip/dns.h"
 #include "lwip/tcp.h"
@@ -51,7 +52,8 @@ static unsigned monthlen(unsigned y, unsigned m)
 static int clock_prepare(void)
 {
     FIL f; UINT n = 0; char text[18];
-    if (f_open(&f,"1:/etc/tls.utc-offset",FA_READ)) return -1;
+    const struct sysconfig *paths=sysconfig_read();
+    if (!paths || f_open(&f,paths->zone,FA_READ)) return -1;
     FRESULT fr = f_read(&f,text,sizeof text-1,&n);
     int eof = f_eof(&f); f_close(&f);
     if (fr || !n || !eof) return -1;
@@ -256,7 +258,7 @@ static void dns_done(const char *name,const ip_addr_t *addr,void *arg)
 
 static int prepare(void)
 {
-    if(clock_prepare()){error_text("set RTC and /etc/tls.utc-offset",0);return -1;}
+    if(clock_prepare()){error_text("check RTC and TLS UTC offset",0);return -1;}
     if(wolfSSL_Init()!=WOLFSSL_SUCCESS){error_text("TLS init failed",0);return -1;}
     tls.initialised=1;
     tls.ctx=wolfSSL_CTX_new(wolfTLSv1_2_client_method());

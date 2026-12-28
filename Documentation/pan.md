@@ -29,8 +29,10 @@ and their upstream license files live under `build-pan-src/` after `make arm`.
 2. Enable Bluetooth tethering on the phone that will provide internet.
    Leave its Bluetooth settings open to make it discoverable.
 3. For a new card, run `python3 tools/pan_card.py MOUNTPOINT` on Linux
-   and enter a unique root password. This creates /root, /etc/host.der
-   (P-256 host key) and /etc/ssh.pwd (salt and PBKDF2-HMAC-SHA256 verifier).
+   and enter a unique root password. This preserves an existing identity. On
+   a [promoted card](system-layout.md) the P-256 DER host key is
+   `/etc/ssh/host.der` and the salted password verifier is
+   `/etc/ssh/password.ver`; unmarked cards keep their original flat paths.
    An optional Classic Bluetooth address preselects a gateway. Existing
    credentials are preserved. Unmount cleanly and insert the card.
 4. Ensure the USB watcher is stopped before loading manually. With the
@@ -93,7 +95,8 @@ in the BTstack cache. One PAN connection is supported at a time.
 
 A valid legacy `/etc/nap.key` is moved on startup if the destination
 does not exist. Previously overwritten bonds cannot be recovered.
-`/etc/nap.mac` remembers the most recent peer to open a PAN channel.
+The preferred gateway (`/etc/bluetooth/nap.mac`, or `/etc/nap.mac` on an
+unmarked card) remembers the most recent peer to open a PAN channel.
 Pairing alone does not change the boot target. Replacement writes use
 a read-back check and a backup rename. Startup can recover a missing
 destination from its backup. This cannot guarantee power-loss atomicity

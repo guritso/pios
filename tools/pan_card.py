@@ -5,6 +5,7 @@ import hashlib
 import os
 from pathlib import Path
 import subprocess
+from syscfg_schema import provision_paths
 
 
 def credentials(password):
@@ -31,28 +32,35 @@ def main():
     if not args.mount.is_dir() or (addr is not None and (len(addr) != 6 or not any(addr))):
         parser.error("invalid address or mount")
     os.umask(0o077)
+    try:
+        paths = provision_paths(args.mount)
+    except ValueError as err:
+        parser.error(str(err))
     folder = args.mount / "etc"
     folder.mkdir(exist_ok=True)
     (args.mount / "root").mkdir(exist_ok=True)
     files = {}
     if not (folder / "profile").exists():
-        files["profile"] = (b"# PiOS login shell defaults\n"
-                            b"# Uncomment to disable the status-colored prompt:\n"
-                            b"# PROMPT_STATUS_COLOR=0\n")
-    if not (folder / "host.der").exists() and not (folder / "ssh.pwd").exists():
+        files[folder / "profile"] = (b"# PiOS login shell defaults\n"
+                                     b"# Uncomment to disable the status-colored prompt:\n"
+                                     b"# PROMPT_STATUS_COLOR=0\n")
+    host, verifier, target = (paths[key] for key in ("host", "password", "target"))
+    if not host.exists() and not verifier.exists():
         password = getpass.getpass("New SSH password for root: ")
         if not 1 <= len(password.encode()) <= 256 or password != getpass.getpass("Repeat: "):
             parser.error("invalid or mismatched password")
-        files.update(credentials(password))
-    elif not all((folder / name).is_file() for name in ("host.der", "ssh.pwd")):
-        parser.error("incomplete SSH credentials")
-    if addr is not None and (folder / "nap.mac").exists():
-        if (folder / "nap.mac").read_bytes() != addr:
-            parser.error("move the old etc/nap.mac aside before changing peers")
+        generated = credentials(password)
+        files.update({host: generated["host.der"], verifier: generated["ssh.pwd"]})
+    elif not (host.is_file() and verifier.is_file()):
+        parser.error("incomplete SSH credentials; restore the missing original")
+    if addr is not None and target.exists():
+        if not target.is_file() or target.stat().st_size != 6 or target.read_bytes() != addr:
+            parser.error("the saved peer differs; change it with the PiOS Bluetooth controls")
     elif addr is not None:
-        files["nap.mac"] = addr
-    for name, data in files.items():
-        with (folder / name).open("xb") as f:
+        files[target] = addr
+    for path, data in files.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with path.open("xb") as f:
             f.write(data)
             f.flush()
             os.fsync(f.fileno())

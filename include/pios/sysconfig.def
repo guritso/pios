@@ -1,0 +1,14 @@
+/* The name is the stable transaction ID. Both paths are relative to the
+ * FAT volume, not the virtual root. Bound every copied record on the host. */
+SYSCFG(seed, "etc/boot.rng", "var/lib/pios/boot.rng", 32)
+SYSCFG(host, "etc/host.der", "etc/ssh/host.der", 256)
+SYSCFG(password, "etc/ssh.pwd", "etc/ssh/password.ver", 48)
+SYSCFG(target, "etc/nap.mac", "etc/bluetooth/nap.mac", 6)
+SYSCFG(target_tmp, "etc/nap.tmp", "etc/bluetooth/nap.tmp", 6)
+SYSCFG(target_bak, "etc/nap.bak", "etc/bluetooth/nap.bak", 6)
+SYSCFG(fallback, "etc/nap.auto", "etc/bluetooth/nap.auto", 1)
+SYSCFG(fallback_tmp, "etc/nap.anw", "etc/bluetooth/nap.anw", 1)
+SYSCFG(fallback_bak, "etc/nap.abk", "etc/bluetooth/nap.abk", 1)
+SYSCFG(old_bond, "etc/nap.key", "etc/bluetooth/legacy.key", 23)
+SYSCFG(zone, "etc/tls.utc-offset", "etc/tls/utc-offset", 17)
+SYSCFG(remote, "etc/vita.key", "etc/bluetooth/vita.key", 52)

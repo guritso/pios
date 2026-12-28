@@ -19,6 +19,7 @@
 #include "pios.h"
 #include "pios/proc.h"
 #include "pios/storage.h"
+#include "pios/sysconfig.h"
 #include "syscode.h"
 #include <stdio.h>
 #include <string.h>
@@ -243,7 +244,13 @@ static void mailbox(void)
     }
 }
 
+static const struct sysconfig *pan_paths;
 static int ensure_dir(const char *);
+static int prepare_pan_dirs(const struct sysconfig *paths)
+{
+    return paths && paths == sysconfig_read() && ensure_dir("1:/etc") &&
+           (paths->version == 2 || ensure_dir("1:/etc/bluetooth"));
+}
 #include "bonds.h"
 
 static int selected;
@@ -543,10 +550,10 @@ int pan_control(unsigned op, unsigned index, char *out)
 static void remember_target(void)
 {
     uint8_t old[6];
-    if (fat_read_record("1:/etc/nap.mac", old, 6) == 6 && !memcmp(old, nap, 6))
+    if (fat_read_record(NAP_FILE, old, 6) == 6 && !memcmp(old, nap, 6))
         return;
-    if (!ensure_dir("1:/etc") ||
-        !replace_record(NAP_FILE, "1:/etc/nap.tmp", "1:/etc/nap.bak", nap, 6)) {
+    if (!prepare_pan_dirs(pan_paths) ||
+        !replace_record(NAP_FILE, pan_paths->target_tmp, pan_paths->target_bak, nap, 6)) {
         klog("pan","action","BT target not saved");
         klog("pan", "nap.mac", "write error");
     }
@@ -598,9 +605,10 @@ static void manage(void)
     }
     if (op == BT_OP_FORGET || op == BT_OP_SAVED_FORGET) {
         bd_addr_t addr, target;
+        if (sysconfig_read()!=pan_paths) { klog("pan","forget","card layout changed"); return; }
         memcpy(addr, saved ? saved->addr : nap, 6);
         if (fat_read_record(NAP_FILE, target, 6) == 6 && !memcmp(target, addr, 6) &&
-            (!remove_file("1:/etc/nap.bak") || !remove_file(NAP_FILE))) {
+            (!remove_file(pan_paths->target_bak) || !remove_file(NAP_FILE))) {
             klog("pan","action","BT target: SD error");
             return;
         }
@@ -918,11 +926,13 @@ static void event(uint8_t type, uint16_t cid, uint8_t *p, uint16_t len)
         break;
     }
 }
-static void pan_controller_init(void)
+static int pan_controller_init(void)
 {
+    pan_paths = sysconfig_read();
+    if (!pan_paths) { klog("pan", "card layout", "missing or unfinished"); return 0; }
     FILINFO info;
     if (f_stat(NAP_FILE, &info) == FR_NO_FILE)
-        f_rename("1:/etc/nap.bak", NAP_FILE);
+        f_rename(pan_paths->target_bak, NAP_FILE);
     selected = fat_read_record(NAP_FILE, nap, 6) == 6 && memcmp(nap, (uint8_t[6]){0}, 6);
     paused = !selected;
     btstack_memory_init();
@@ -933,6 +943,7 @@ static void pan_controller_init(void)
     bond_init();
     fallback_init();
     if (selected) bond_load();
+    return 1;
 }
 
 #ifdef PAN_TEST
@@ -942,7 +953,7 @@ int loop_bond(unsigned op, uint8_t *data)
 {
     if (op == 0) {
         fs_init();
-        pan_controller_init();
+        if (!pan_controller_init()) return -1;
         working = 1;
         return 0;
     }
@@ -983,7 +994,7 @@ int pan_start(const uint8_t *secret)
 {
     fs_init();
     pan_seed(secret);
-    pan_controller_init();
+    if (!pan_controller_init()) return 0;
     registration.callback = event;
     hci_add_event_handler(&registration);
     hci_set_inquiry_mode(INQUIRY_MODE_RSSI_AND_EIR);
@@ -1169,17 +1180,27 @@ static int ensure_dir(const char *path)
     return rc == FR_OK && (info.fattrib & AM_DIR);
 }
 
+/* Check *all* preexisting records before creating any. A conflicting USB
+ * record must not change the peer or complete an incomplete SSH identity. */
+static int agrees(const char *path,const uint8_t *data,unsigned size)
+{
+    FILINFO info;
+    FRESULT rc=f_stat(path,&info);
+    if (rc==FR_NO_FILE || rc==FR_NO_PATH) return 1;
+    if (rc || (info.fattrib & AM_DIR)) return 0;
+    uint8_t saved[121];
+    int match=size<=sizeof saved && fat_read_record(path,saved,size)==(int)size &&
+              !memcmp(saved,data,size);
+    crypto_wipe(saved,sizeof saved);
+    return match;
+}
+
 static int ensure_file(const char *path, const uint8_t *data, unsigned size)
 {
     FIL file;
     FILINFO info;
     FRESULT rc = f_stat(path, &info);
-    if (rc == FR_OK) {
-        uint8_t saved[121];
-        int match = fat_read_record(path, saved, size) == (int)size && !memcmp(saved, data, size);
-        crypto_wipe(saved, sizeof saved);
-        return match;
-    }
+    if (rc == FR_OK) return agrees(path,data,size);
     if (rc != FR_NO_FILE || f_open(&file, path, FA_CREATE_NEW | FA_WRITE))
         return 0;
     UINT n = 0;
@@ -1194,10 +1215,14 @@ static int ensure_file(const char *path, const uint8_t *data, unsigned size)
 int pan_setup(const uint8_t *data)
 {
     fs_init();
-    if (memcmp(data, "PAN1", 4) || sd_swap_health() || !ensure_dir("1:/etc") ||
-        !ensure_dir("1:/root") || !ensure_file("1:/etc/nap.mac", data + 4, 6) ||
-        !ensure_file("1:/etc/host.der", data + 58, 121) ||
-        !ensure_file("1:/etc/ssh.pwd", data + 10, 48)) {
+    const struct sysconfig *paths = sysconfig_read();
+    if (memcmp(data, "PAN1", 4) || sd_swap_health() || !sysconfig_provision_ok(paths) ||
+        !agrees(paths->target,data+4,6) || !agrees(paths->host,data+58,121) ||
+        !agrees(paths->password,data+10,48) || !prepare_pan_dirs(paths) ||
+        (paths->version == 3 && !ensure_dir("1:/etc/ssh")) ||
+        !ensure_dir("1:/root") || !ensure_file(paths->target, data + 4, 6) ||
+        !ensure_file(paths->host, data + 58, 121) ||
+        !ensure_file(paths->password, data + 10, 48)) {
         klog("pan", "SD setup", "check card or existing credentials");
         return 0;
     }

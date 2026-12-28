@@ -17,7 +17,8 @@ Trust only CA material from a distribution's managed certificate package or
 another independently authenticated source. Maintain this file as roots rotate.
 
 The RTC represents **local civil time**, so configure signed minutes east
-of UTC in `/etc/tls.utc-offset` (e.g. `-180` for UTC−03:00, `0` for UTC).
+of UTC in `/etc/tls/utc-offset` after [system-layout promotion](system-layout.md),
+or `/etc/tls.utc-offset` on an unmarked card (e.g. `-180` for UTC−03:00, `0` for UTC).
 Set the device clock correctly with `date -s` first. Update the offset when
 the local timezone/DST changes. Missing/invalid clock or offset prevents TLS
 instead of disabling validation. The conversion uses a checked 64-bit epoch

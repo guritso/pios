@@ -92,17 +92,22 @@ FIQ masked. All flash mutation code must execute from RAM.
 
 ## First boot and entropy
 
-The card must already have a private /etc/boot.rng containing 32 bytes
+The card must already have a private rolling seed containing 32 bytes
 from a trusted OS random source to start PAN. On a mounted, checked
 test card one can provision it once without overwriting an existing file.
+Run this from the checkout so it selects the [active system layout](system-layout.md).
 
 ```sh
-python3 - /path/to/mounted/card <<'PY'
+PYTHONPATH=tools python3 - /path/to/mounted/card <<'PY'
 import os, pathlib, secrets, sys
 root = pathlib.Path(sys.argv[1])
 if not root.is_mount() or not (root/'etc').is_dir():
     raise SystemExit('expected a mounted PiOS card')
-with (root/'etc/boot.rng').open('xb') as f:
+from syscfg_schema import provision_paths
+path = provision_paths(root)['seed']
+path.parent.mkdir(parents=True, exist_ok=True)
+os.umask(0o077)
+with path.open('xb') as f:
     f.write(secrets.token_bytes(32))
     f.flush()
     os.fsync(f.fileno())
