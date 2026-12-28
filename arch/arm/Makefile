@@ -177,3 +177,9 @@ arm/app/battery.o: force-battery-profile
 ifneq ($(BATTERY_PROFILE),)
 arm/app/battery.o: APP_CFLAGS += -DPIOS_BATTERY_PROFILE -include $(abspath $(BATTERY_PROFILE))
 endif
+
+.PHONY: force-probe-selection
+arm/app/main.o: force-probe-selection
+ifeq ($(TRIM_PROBE),1)
+arm/app/main.o: APP_CFLAGS += -DPIOS_TRIM_PROBE
+endif

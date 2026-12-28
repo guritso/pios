@@ -419,3 +419,11 @@ vita-recovery-readonly: $(RECOVERY_OBJS) boot/vita/recovery/probe.ld
 check-vita-recovery-readonly: vita-recovery-readonly
 	$(PY) tests/vita_recovery_host.py
 	$(PY) tests/vita_recovery_arm.py $(RECOVERY_OUT)
+
+# Dedicated USB RAM image only. Does not modify the USB queue or A/B state.
+.PHONY: check-trim-probe
+check-trim-probe: pan-deps build/pack_reloc
+	install -D build/pack_reloc build-trim/pack_reloc
+	$(MAKE) -C build-trim $(ARM_FLAGS) PAN=1 TRIM_PROBE=1 all
+	python3 tools/check_ram.py build-trim/pios.bin build-trim/arm/pios.elf
+	$(PY) tests/trim_probe.py

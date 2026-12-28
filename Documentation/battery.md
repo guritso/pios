@@ -312,3 +312,25 @@ Unplug returned the monitor to offline, hold, cv_count=0. No real charge
 termination or physical recharge test was performed. The A8 display of
 reason retained unplug during the beginning of a new cycle. The follow-up
 source fix clears it and has host and ARM emulation coverage only.
+
+### Physical eFuse confirmation, December 28
+
+After a long reported charge, SSH over the Redmi showed 4066 mV, trim
+16, CC_EN clear and CV_LOW set at 12:53:58. The device uptime was about
+7 h 43 min. The duration of continuous external power was not recorded.
+The first unplugged readings were 4057 and 4047 mV (81 and 80 percent),
+then 4024–4045 mV. Stock replay at ADC 3167 gave 4047 mV and 88 percent.
+There was no independent voltmeter or current measurement.
+
+The optional USB RAM image read physical block 3 twice on 0x65620001.
+Both low-six-bit results were 37, matching stock RAM. After reset the
+high configuration nibble was 1, status 0. The first prototype rejected
+this initial configuration before issuing a read. Preserve the inherited
+read bits. Check the programming supply is disabled (ADI 0x4c4 bit 14),
+issue only the literal READ command and restore the clock gate.
+No NOR, fuse or charge policy programming is part of the diagnostic.
+
+Use make check-trim-probe to build and test build-trim/pios.bin only.
+Pass the private BATTERY_PROFILE absolute path to retain the board's
+ADC calibration. The probe is excluded from regular builds and rejects
+NOR builds. A negative USB result indicates failure, never a valid trim.
