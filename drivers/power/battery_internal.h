@@ -26,6 +26,18 @@ struct battery_sample {
     int retry_reset, last_ctrl, last_raw;
     unsigned count;
 };
+/* Under external power the terminal voltage is not a state of charge.
+ * Require a ready supply and stay inside the factory calibration span.
+ * Never accept an absent battery, an ADC error or uncertain charger flags. */
+static inline int battery_flash_sample_ok(const struct battery_sample *s)
+{
+    if (s->adc_state != BAD_OK || s->present != 1 || s->bat_ov || s->ext_ov ||
+        s->cv_low) return 0;
+    if (s->external == 1)
+        return s->ready == 1 && s->mv >= 3600 && s->mv <= 4200;
+    return s->external == 0 && s->ready == 0 && s->percent > 10;
+}
+
 int battery_calibration(const volatile uint32_t *image, struct battery_cal *out);
 void battery_sample(const struct battery_io *io, const struct battery_cal *cal,
                     struct battery_sample *s);

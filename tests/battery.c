@@ -105,8 +105,19 @@ int main(void)
         assert(s.external==(int)((status>>2)&1) && s.ready==(int)((status>>3)&1));
         assert(s.cv_low==(int)((status>>4)&1) && s.bat_ov==(int)((status>>1)&1));
         assert(s.ext_ov==(int)(status&1) && s.mv==3800);
+        assert(battery_flash_sample_ok(&s)==(status==0 || status==12));
         if (status) assert(s.percent<0);
     }
+    reset(); regs[BAT_STATUS]=12; battery_sample(&io,&cal,&s);
+    s.mv=3599; assert(!battery_flash_sample_ok(&s));
+    s.mv=3600; assert(battery_flash_sample_ok(&s));
+    s.mv=4200; assert(battery_flash_sample_ok(&s));
+    s.mv=4201; assert(!battery_flash_sample_ok(&s));
+    s.mv=3800; s.present=0; assert(!battery_flash_sample_ok(&s));
+    s.present=1; s.adc_state=BAD_IO; assert(!battery_flash_sample_ok(&s));
+    reset(); battery_sample(&io,&cal,&s);
+    s.percent=10; assert(!battery_flash_sample_ok(&s));
+    s.percent=11; assert(battery_flash_sample_ok(&s));
     reset(); regs[BAT_DETECT]=0; battery_sample(&io,&cal,&s);
     assert(s.present==0 && s.raw<0 && s.mv<0 && s.percent<0 && writes==0);
     reset(); regs[BAT_DETECT]=regs[BAT_STATUS]=regs[BAT_DROPS]=0xffff;

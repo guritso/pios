@@ -248,8 +248,14 @@ backwards, programs it, reads back the header and hashes the payload from
 NOR before writing the commit page. The scheduler runs between 4 KiB
 sector erases and 512-byte programming calls. Interrupts are masked during
 each controller operation. This can still cause pauses. The updater checks
-battery presence, valid ADC, estimated charge above 10% and overvoltage
-flags. A failed check aborts the operation. On release 9, disconnect
+battery presence, valid ADC and charger fault flags. On battery alone it
+requires an estimate above 10%. With external power the new policy requires
+a ready charger and terminal voltage within the factory calibration span
+(3600–4200 mV). This is a conservative software policy. Terminal voltage
+under charge does not establish remaining capacity. The displayed estimate
+stays unknown. A failed check aborts the operation.
+
+The running kernel controls installation. On releases 9–11, disconnect
 external power before invoking the update and keep it disconnected until
 verification finishes. The driver only estimates charge off the charger.
 Check `battery` for a numeric `estimated_pct` above 10 before updating.

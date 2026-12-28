@@ -381,8 +381,7 @@ __attribute__((noinline)) void battery_tick(void)
     struct battery_sample s;
     read_sample(&s);
 #ifdef PIOS_NOR_BOOT
-    flash_power=s.adc_state==BAD_OK && s.present==1 && !s.bat_ov && !s.ext_ov &&
-                s.percent>10;
+    flash_power=battery_flash_sample_ok(&s);
 #endif
     if (poll) {
         monitoring=1;
