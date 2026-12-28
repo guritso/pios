@@ -4,9 +4,7 @@
 #include "pios/bin.h"
 #include "pios/release.h"
 
-#ifndef PKG_VERSION
-#define PKG_VERSION "1.4.1"
-#endif
+#include "pios/pkg_version.h"
 
 enum { PKG_VERSION_CAP = 10 };
 

@@ -6,6 +6,7 @@
 #include <string.h>
 #include "pios/bin.h"
 #include "pios/pkg.h"
+#include "pios/pkg_version.h"
 #include "pios.h"
 #include "pios/proc.h"
 #include "pios/storage.h"
@@ -528,7 +529,7 @@ int bin_manage(unsigned op, const char *name, char *out)
             sprintf(end, "\nnext=+%u", seen - 1);
             break;
         }
-        const char *version = image ? image->version : "1.0.0";
+        const char *version = image ? image->version : PIOS_PKG_VERSION;
         end += sprintf(end, "%s%s %s", end == out ? "" : "\n", n, *version ? version : "unknown");
     }
     return end == out ? -ENOENT_ : 0;

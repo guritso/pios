@@ -1226,7 +1226,7 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
         if (svc3(SYS_FDTYPE, 1, 0, 0) == FD_PIPE || sys_ioctl(0, TIOCGPTY, 0) == 1) put("\n");
         break;
     case APP_free: display(read_all("/proc/meminfo", cbuf, sizeof cbuf)); break;
-    case APP_pkg: success = !pkg_cli(argc, argv, PKG_VERSION); break;
+    case APP_pkg: success = !pkg_cli(argc, argv, PIOS_PKG_VERSION); break;
     case APP_get: case APP_gsm: case APP_net: case APP_ping:
         if (app == APP_ping && sys_ioctl(1, TIOCGPTY, 0) == 1) {
             unsigned seq = 0;

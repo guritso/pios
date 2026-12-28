@@ -155,7 +155,8 @@ arm/app/apps_elf.o: $(APP_ELF) ../tools/embed.py | objdir
 	$(CC) $(CFLAGS) $(APP_CFLAGS) -c arm/apps_elf.c -o $@
 
 arm/app/bin.o arm/app/shell.o: ../include/pios/applets.def
-arm/app/bin.o: ../include/pios/coreutils.def
+arm/app/bin.o: ../include/pios/coreutils.def ../include/pios/pkg_version.h
+$(APP_ELF): ../include/pios/pkg_version.h
 arm/app/repository.o: ../include/pios/repo.h
 $(APP_ELF) arm/app/pan_repo.o: ../include/pios/pkg_config.h
 $(APP_ELF): ../usr/pkg_config_user.h
