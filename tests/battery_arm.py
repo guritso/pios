@@ -9,25 +9,27 @@ from arm import Vita
 
 v = Vita(build=os.environ.get("PIOS_ARM_BUILD","build-legacy"))
 try:
-    unknown = v.command("battery")
-    assert "present=unknown" in unknown and "mV=unknown" in unknown, unknown
-    assert v.command("battery status") == unknown
-    # Only the legacy framed cat paginates long output; PTY cat streams.
-    page = v.command("cat /proc/battery")
-    if "\n[offset " in page:
-        head, offset = page.rsplit("\n[offset ",1)
-        page = head + v.command("cat /proc/battery " + offset.rstrip("]"))
-    assert page == unknown
-    assert "battery" in v.command("ls /proc") and "EINVAL" in v.command("battery xx")
-    assert "EROFS" in v.command("write /proc/battery nope")
-    assert "battery [status]" in v.command("battery --help")
+    profile = "--stock-profile" in sys.argv
+    if not profile:
+        unknown = v.command("battery")
+        assert "present=unknown" in unknown and "mV=unknown" in unknown, unknown
+        assert v.command("battery status") == unknown
+        # Only the legacy framed cat paginates long output; PTY cat streams.
+        page = v.command("cat /proc/battery")
+        if "\n[offset " in page:
+            head, offset = page.rsplit("\n[offset ",1)
+            page = head + v.command("cat /proc/battery " + offset.rstrip("]"))
+        assert page == unknown
+        assert "battery" in v.command("ls /proc") and "EINVAL" in v.command("battery xx")
+        assert "EROFS" in v.command("write /proc/battery nope")
+        assert "battery [status]" in v.command("battery --help")
 
     # Exercise the physical ARM implementation against an explicit MMIO model.
     # The original flash fixture supplies the real per-unit NV bytes.
     v.put(v.addr["platform"], 0)
     v.cpu.mem_map(0x82000000,0x2000)
     v.put(0x82000004,1<<21)
-    regs={0x564:1<<9,0x55c:0,0x5a4:35,0x534:0x232,0x408:0x82,0x40c:1,
+    regs={0x550:0x940,0x554:14,0x558:2,0x564:1<<9,0x55c:0,0x5a4:35,0x534:0x232,0x408:0x82,0x40c:1,
           0x35c:1,0x34c:1} # stale DONE/data inherited from previous boot
     samples=[4095,3173,3173,0,3173,3173,3173]
     failures=set()
@@ -63,8 +65,26 @@ try:
     v.cpu.hook_add(UC_HOOK_CODE,clock,None,timer,timer)
     def snapshot():
         n=v.call("battery_snapshot",v.buffer)
+        assert n < 448
         return dict(row.split("=") for row in bytes(v.cpu.mem_read(v.buffer,n)).decode().splitlines())
     s=snapshot()
+    assert [s[f"chgr_ctrl{i}"] for i in range(3)]==["0x940","0xe","0x2"]
+    if profile:
+        assert s["adc_cal"]=="stock-ram"
+        for raw,mv in [(2713,3470),(3117,3983),(3182,4066),(3183,4067),(3288,4200),(3450,4405)]:
+            samples.extend([raw]*7)
+            assert snapshot()["mV"]==str(mv)
+        regs[0x55c]=0x1c
+        samples.extend([3182]*7)
+        assert snapshot()["estimated_pct"]=="unknown"
+        print("ARM: board profile matches stock ADC replay, charger registers read-only")
+        sys.exit(0)
+    assert s["adc_cal"]=="nv"
+    failures.add(0x554)
+    samples.extend([3173]*7)
+    failed=snapshot()
+    assert failed["chgr_ctrl1"]=="unknown" and failed["mV"]==s["mV"]
+    failures.clear()
     assert s["present"]=="1" and s["adc"]=="3173" and s["mV"]=="3800" and s["estimated_pct"]=="40",s
     assert s["drop_count"]=="35" and not samples and regs[0x408]==0x82 and regs[0x40c]==1
     assert (s["adc_status"],s["adc_samples"])==("ok","7")

@@ -3,6 +3,7 @@ import argparse
 import csv
 import hashlib
 import sys
+import struct
 from pathlib import Path
 
 from unicorn import Uc, UC_ARCH_ARM, UC_MODE_THUMB
@@ -57,9 +58,25 @@ def replay(cpu, adc):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--stock', type=Path, required=True)
-    parser.add_argument('trace', type=Path)
+    parser.add_argument('trace', type=Path, nargs='?')
+    parser.add_argument('--header', action='store_true')
     args = parser.parse_args()
     cpu = setup(args.stock)
+    if args.header:
+        if args.trace:
+            parser.error("choose trace or --header")
+        codes = struct.unpack('<5I', cpu.mem_read(0x042b3900, 20))
+        if codes != (3288, 4200, 1271, 1000, 2):
+            raise ValueError("Unexpected stock calibration")
+        for raw in range(1, 4095):
+            expected = max(0, codes[1] + int((raw - codes[0]) * codes[2] / codes[3]))
+            if call(cpu, 0x2b204, raw) != expected:
+                raise ValueError(f"Mismatch at {raw}")
+        for name, value in zip(('ZERO', 'MV', 'NUM', 'DEN'), codes):
+            print(f'#define STOCK_ADC_{name} {value}')
+        return
+    if not args.trace:
+        parser.error("trace required")
     out = csv.writer(sys.stdout)
     out.writerow(['time', 'external', 'cv_low', 'adc', 'pios_mV', 'stock_mV', 'curve_pct'])
     with args.trace.open(newline='') as stream:

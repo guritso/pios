@@ -18,7 +18,7 @@ settings, protection thresholds or the raw drop counter.
 | adc | Median of up to seven freshly completed 12-bit battery conversions. A single sample is used as-is; two middle samples are averaged when the count is even. |
 | adc_status, adc_samples | Acquisition result and number of fresh conversions completed. Normally `ok`, 7; `partial` means the four-millisecond per-attempt budget was reached after one or more conversions. No previous snapshot is reused. |
 | adc_ref_was_on, adc_reset_retry | Whether the analog die's 26 MHz output was enabled before the request, and whether a timed-out, initially disabled and unowned ADC needed its one reset/retry. These are acquisition diagnostics, not a battery health test. |
-| mV | Voltage estimate using mirrored NV points. See the stock RAM comparison below. |
+| mV | Voltage estimate using the selected calibration. See the stock RAM comparison below. |
 | estimated_pct | Voltage-based single-cell estimate, not a fuel or coulomb gauge. It may fall under game/radio load and recover afterwards. |
 
 A field can be **unknown** independently of the others. Removing the battery
@@ -208,3 +208,28 @@ was found in the normal boot path. Actual control register values remain
 unknown. Read them passively and compare the ADC against independent
 voltage and current measurements before changing any charging policy.
 Do not map the 3810 mV plateau to full.
+
+## Board-specific kernel profile
+
+The default build uses NV. For this handset only, generate a private
+header from the verified stock pair in a fresh output directory. The
+generator checks all 4094 non-clipped codes against stock ARM instructions.
+The runtime checks both NV copies and the expected reference codes. This
+check alone does not identify a handset. Never distribute this profile
+as a generic calibration.
+
+    mkdir -p build-vita/profile
+    uv run --with unicorn python tools/compare_battery.py --stock ~/Documentos/vita --header > build-vita/profile/cal.h
+    make vita-kernel BATTERY_PROFILE="$PWD/build-vita/profile/cal.h"
+    PIOS_ARM_BUILD=build-vita uv run --with unicorn --with pynacl python -B tests/battery_arm.py --stock-profile
+
+On a valid voltage, adc_cal identifies stock-ram or nv. The percentage
+curve remains the PiOS estimate. At 3182 counts the board profile yields
+4066 mV and an unloaded estimate of 82 percent. External power still
+suppresses that estimate. No personal full reference is imposed.
+
+On physical ARM, explicit battery snapshots also read chgr_ctrl0 through
+chgr_ctrl2 (ADI offsets 0x550, 0x554, 0x558). Individual failures report
+unknown. CTRL0 bits 11..6 are the fine code, 5..4 the end-voltage selection
+and bit 0 power-down. CTRL2 bit 1 selects CC mode. These are configuration
+bits, not a measurement of current. The write allowlist is unchanged.

@@ -167,3 +167,10 @@ ifeq ($(PAN_TEST),1)
 APP_CFLAGS += -DPAN_TEST
 LFLAGS += -Wl,-u,loop_start,-u,loop_io
 endif
+
+# The optional factory profile is specific to the board being provisioned.
+.PHONY: force-battery-profile
+arm/app/battery.o: force-battery-profile
+ifneq ($(BATTERY_PROFILE),)
+arm/app/battery.o: APP_CFLAGS += -DPIOS_BATTERY_PROFILE -include $(abspath $(BATTERY_PROFILE))
+endif

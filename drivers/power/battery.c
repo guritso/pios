@@ -242,9 +242,16 @@ void battery_sample(const struct battery_io *io, const struct battery_cal *cal,
     if (!(x & (1u << 9))) { s->present = 0; s->adc_state=BAD_NOT_PRESENT; return; }
     s->raw = raw;
     if (!cal || raw < 0) return;
+#ifdef PIOS_BATTERY_PROFILE
+    /* Board-specific stock 0x2b204 uses signed division toward zero.
+       Require the original mirrored reference codes as a consistency check. */
+    if (cal->raw_lo != 3008 || cal->raw_hi != 3504) return;
+    int mv = STOCK_ADC_MV + (raw - STOCK_ADC_ZERO) * STOCK_ADC_NUM / STOCK_ADC_DEN;
+#else
     int d = (int)(cal->raw_hi - cal->raw_lo);
     int num = (raw - (int)cal->raw_lo) * (int)(cal->mv_hi-cal->mv_lo);
     int mv = (int)cal->mv_lo + (num + (num<0 ? -d/2 : d/2))/d;
+#endif
     if (mv < 2000 || mv > 5000) return;
     s->mv = mv;
     /* Terminal voltage rises on external power. A ready charger or a CV
@@ -411,5 +418,23 @@ __attribute__((noinline)) unsigned battery_snapshot(char out[BATTERY_TEXT_CAP])
         n += (unsigned)sprintf(out+n,"adc_last_ctrl=0x%x\n",(unsigned)s.last_ctrl);
     if (s.adc_reg>=0 && s.last_raw>=0)
         n += (unsigned)sprintf(out+n,"adc_last_done=0x%x\n",(unsigned)s.last_raw);
+#ifdef __arm__
+    if (platform == VITA_BOARD) {
+        if (s.mv >= 0) {
+#ifdef PIOS_BATTERY_PROFILE
+            n += (unsigned)sprintf(out+n,"adc_cal=stock-ram\n");
+#else
+            n += (unsigned)sprintf(out+n,"adc_cal=nv\n");
+#endif
+        }
+        /* Snapshot only on explicit reads, outside the ADC timing budget. */
+        for (unsigned i=0; i<3; ++i) {
+            unsigned value;
+            if (adi_read_bounded(0x550+4*i,&value) && value!=0xffff)
+                n += (unsigned)sprintf(out+n,"chgr_ctrl%u=0x%x\n",i,value);
+            else n += (unsigned)sprintf(out+n,"chgr_ctrl%u=unknown\n",i);
+        }
+    }
+#endif
     return n;
 }
