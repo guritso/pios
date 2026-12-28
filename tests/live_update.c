@@ -7,6 +7,7 @@
 #include "boot/vita/board.h"
 #include "pios/bootctl.h"
 #include "pios/bin.h"
+#include "pios/pkg.h"
 #include "pios/storage.h"
 #include "crypto/monocypher.h"
 
@@ -70,6 +71,50 @@ static unsigned finish(void)
     return s.phase;
 }
 static int chosen(void){return ab_choose(bank[0],bank[1],SLOT_SIZE,pk,0);}
+/* The signed catalog and FatFs are fixtures. Exercise the real ticket
+ * receiver and the lifetime transition from download to flash worker. */
+unsigned heap_bytes;
+int repo_enabled(void){return 1;}
+unsigned repo_limit(void){return SLOT_SIZE;}
+const uint8_t *repo_record(const char *name){return !strcmp(name,"kernel") ? digest : NULL;}
+int repo_matches(const uint8_t *record,unsigned len,const uint8_t *hash)
+{
+    return len==sizeof blob && !memcmp(record,hash,32);
+}
+const char *repo_version(const uint8_t *record){assert(record==digest);return "3.0.0";}
+int repo_accept_index(uint8_t *data,unsigned n){(void)data;(void)n;return -1;}
+int bin_alloc(unsigned len,struct bin_image **out)
+{
+    assert(len==sizeof blob);
+    *out=&img;bin_hold(&img);return 0;
+}
+int bin_write(struct bin_image *i,unsigned off,const void *data,unsigned len)
+{
+    assert(i==&img && !memcmp(blob+off,data,len));return 0;
+}
+int bin_verify(struct bin_image *i,const uint8_t hash[32])
+{
+    (void)i;(void)hash;assert(0);return -1;
+}
+int bin_can_publish(const char *name,int update)
+{
+    (void)name;(void)update;assert(0);return -1;
+}
+static void receive_kernel(void)
+{
+    char begin[100];
+    int n=sprintf(begin,"begin %u ",(unsigned)sizeof blob);
+    for(unsigned i=0;i<32;i++) sprintf(begin+n+2*i,"%02x",digest[i]);
+    assert(!pkg_receive(5,"kernel",1,begin));
+    for(unsigned off=0;off<sizeof blob;off+=PKG_FRAGMENT){
+        unsigned count=sizeof blob-off;
+        assert(!pkg_write(5,off,blob+off,count>PKG_FRAGMENT ? PKG_FRAGMENT : count));
+    }
+    assert(pkg_receive(5,"kernel",1,"end")==1);
+    pkg_discard(5);
+    assert(live_busy() && img.refs==2);
+}
+
 int main(void)
 {
     uint8_t seed[32]={1};
@@ -116,7 +161,7 @@ int main(void)
     assert(!live_control(BOOT_ROLLBACK,NULL));
     assert(finish()==UPDATE_IDLE && chosen()==0);
     sign_image(3);
-    assert(!live_start(&img,digest,"3.0.0"));
+    receive_kernel();
     assert(finish()==UPDATE_PENDING && chosen()==1);
     memset(bank[1]+SLOT_SIZE-AB_TRAILER,0,AB_TRAILER);
     live_init(1);

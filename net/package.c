@@ -1,3 +1,4 @@
+#include "pios/bootctl.h"
 /* Receive one bounded application into unpublished session storage. A ticket must
  * already be dispatched to the authenticated Arch peer before this module is called. */
 #include "pios/memory.h"
@@ -110,7 +111,11 @@ int pkg_receive(uint32_t ticket, const char *name, int update, const char *msg)
             const uint8_t *p = repo_record(name);
             if (!p || !repo_matches(p, size, digest)) return -EACCES_;
         }
-        int rc = bin_can_publish(name, update);
+        int rc;
+        if (!strcmp(name,"kernel")) {
+            if (!repo_enabled() || !update || size>1047040) return -EINVAL_;
+            rc=0;
+        } else rc = bin_can_publish(name, update);
         if (rc)
             return rc;
         rc = bin_alloc(size, &transfer.image);
@@ -145,6 +150,16 @@ int pkg_receive(uint32_t ticket, const char *name, int update, const char *msg)
     }
     if (strcmp(msg, "end") || transfer.offset != img->size)
         return -EINVAL_;
+    if (!strcmp(name,"kernel")) {
+#ifdef PIOS_NOR_BOOT
+        const uint8_t *p=repo_record(name);
+        if (!p || !repo_matches(p,img->size,transfer.digest)) return -EACCES_;
+        int err=live_start(img,transfer.digest,repo_version(p));
+        return err ? err : 1;
+#else
+        return -ENOSYS_;
+#endif
+    }
     int rc = bin_verify(img, transfer.digest);
     if (rc)
         return rc;

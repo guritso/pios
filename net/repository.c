@@ -145,7 +145,7 @@ int repo_url(const char *name, char *out)
     if (!p) return index_data ? -ENOENT_ : -ENODATA_;
     char *end = out + sprintf(out, "GET %s/pool/", base);
     for (unsigned j = 0; j < 32; j++) end += sprintf(end, "%02x", (unsigned)p[28+j]);
-    strcpy(end, ".elf");
+    strcpy(end, !strcmp(name,"kernel") ? ".pab" : ".elf");
     return 0;
 }
 

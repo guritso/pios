@@ -598,7 +598,7 @@ void pan_repo_tick(int up)
         job.is_index = 1;
         suffix = "/index.bin";
         job.max_size = PAN_REPO_MAX_INDEX;
-    } else if (ulen >= 74 && !strcmp(url + ulen - 4, ".elf") &&
+    } else if (ulen >= 74 && (!strcmp(url + ulen - 4, ".elf") || !strcmp(url + ulen - 4, ".pab")) &&
                !strncmp(url + ulen - 74, "/pool/", 6)) {
         job.is_index = 0;
         suffix = url + ulen - 74;

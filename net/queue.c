@@ -282,7 +282,14 @@ static int name_for(unsigned op, const char *arg, char *name)
             strcat(name, arg);
         }
     } else if (package_op(op)) {
-        int rc = bin_can_publish(arg, op == NET_OP_PKG_UPDATE);
+        int rc;
+        if (!strcmp(arg,"kernel")) {
+#ifdef PIOS_NOR_BOOT
+            rc = repo_enabled() && op == NET_OP_PKG_UPDATE ? 0 : -EINVAL_;
+#else
+            return -ENOSYS_;
+#endif
+        } else rc = bin_can_publish(arg, op == NET_OP_PKG_UPDATE);
         if (rc)
             return rc;
         if (repo_enabled() && !repo_ready()) return -ENODATA_;
@@ -532,6 +539,7 @@ void net_complete(const char *packet, char *reply, int packages)
             if (pkg_progress(r->id, &done, &total)) net_pkg_bytes(r->id, done, total);
             if (rc > 0) {
                 if (!*name) strcpy(text, "catalog synchronized");
+                else if (!strcmp(name,"kernel")) strcpy(text,"kernel queued");
                 else snprintf(text, sizeof text, "%s /bin/%s", update ? "updated" : "installed", name);
                 finish(r, text, 1);
             }

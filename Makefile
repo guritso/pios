@@ -311,7 +311,7 @@ build/libpios-ab.so: $(AB_DEPS) | build
 build/ab-arm.elf: $(AB_DEPS) vendor/fpdoom/fpdoom/asmcode.s | build
 	clang --target=arm-none-eabi -march=armv5te -marm -Oz -I. -ffreestanding -ffunction-sections -fdata-sections -nostdlib -fuse-ld=lld -Wl,-Ttext=0x10000,--entry=ab_choose,--undefined=ab_load,--undefined=ab_install,--undefined=ab_confirm,--gc-sections $(AB_SRC) vendor/fpdoom/fpdoom/asmcode.s -o $@
 check-boot-ab: boot-ab
-	cc $(FLAGS) -DPIOS_NOR_BOOT tests/live_update.c boot/vita/live.c $(AB_SRC) -o build/test-live-update
+	cc $(FLAGS) -DPIOS_NOR_BOOT tests/live_update.c boot/vita/live.c net/package.c $(AB_SRC) -o build/test-live-update
 	./build/test-live-update
 	$(PY) tests/boot_ab.py
 	$(PY) tests/boot_mincrypto.py
