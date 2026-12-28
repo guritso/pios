@@ -13,7 +13,7 @@ from pathlib import Path
 
 ORDINARY = frozenset("up down left right ok menu back tab star hash 0 1 2 3 4 5 6 7 8 9".split())
 KEYS = ORDINARY | {"red"} | {"fn+"+k for k in ORDINARY}
-PNG = re.compile(r"Saved (/sd/pictures/screenshot/shot-[0-9a-fA-F]{8}-[0-9]{3}\.png)")
+from screenshot_fetch import SAVED
 HTML = r"""<!doctype html>
 <html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Vita • Controle</title>
 <style>
@@ -90,12 +90,13 @@ def main():
             return None
         if op=="capture":
             if wake: ssh("keytap --wake")
-            out=ssh("screenshot").decode(errors="replace")
-            m=PNG.search(out)
+            out=ssh("screenshot")
+            m=next((m for line in out.splitlines() if (m:=SAVED.fullmatch(line))),None)
             if not m: raise RuntimeError("O screenshot não retornou um arquivo válido.")
+            captured=m[1].decode('ascii')
             with tempfile.TemporaryDirectory() as d:
                 dest=Path(d)/"shot.png"
-                ret=subprocess.run(["sftp","-b","-",*opt,target],input=f"get {m[1]} {dest}\n".encode(),capture_output=True,timeout=30)
+                ret=subprocess.run(["sftp","-b","-",*opt,target],input=f"get {captured} {dest}\n".encode(),capture_output=True,timeout=30)
                 if ret.returncode: raise RuntimeError("Falha ao baixar a captura via SFTP.")
                 b=dest.read_bytes()
                 if not b.startswith(b"\x89PNG\r\n\x1a\n") or len(b)>256000: raise RuntimeError("Captura inválida.")

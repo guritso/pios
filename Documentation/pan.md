@@ -259,8 +259,8 @@ is for the legacy catalog, not a PAN package-size guarantee.
 Use the same address, port, host key and root login as the terminal:
 
     sftp root@VITA
-    sftp> ls /sd/pictures/screenshot
-    sftp> get /sd/pictures/screenshot/example.png
+    sftp> ls /root/Pictures/Screenshots
+    sftp> get /root/Pictures/Screenshots/example.png
     sftp> put local.bin /sd/unique-name.bin
 
 Modern OpenSSH `scp` works directly (do not use legacy `scp -O`).
@@ -279,7 +279,7 @@ ordinary PiOS file descriptor API and releases its handles on disconnect.
 
 Example of copying a saved screenshot with the default OpenSSH protocol:
 
-    scp root@VITA:/sd/pictures/screenshot/shot-00003e80-000.png .
+    scp root@VITA:/root/Pictures/Screenshots/shot-00003e80-000.png .
 
 Substitute the name printed by the screenshot app (source: `pios-repository/apps/screenshot`).
 For physical and emulated results and measured resource costs, see the

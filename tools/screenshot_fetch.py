@@ -14,7 +14,10 @@ import tempfile
 import time
 import zlib
 
-PREFIX = "/sd/pictures/screenshot/"
+# Never put arbitrary remote output back into the PTY as a command. Standard
+# named/numeric homes, root and the historical directory are supported.
+COMPONENT = r"[A-Za-z0-9_-][A-Za-z0-9_.-]*"
+PREFIX = rf"(?:/(?:root|home/{COMPONENT})(?:/{COMPONENT})*/Pictures/Screenshots/|/sd/pictures/screenshot/)"
 FILENAME = r"shot-[0-9a-f]{8}-[0-9]{3}\.png"
 REMOTE_PATH = re.compile(PREFIX + FILENAME + r"\Z", re.ASCII)
 SAVED = re.compile(rb"Saved (" + (PREFIX + FILENAME).encode() + rb")\Z")

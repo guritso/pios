@@ -29,7 +29,7 @@ Hold SOS (matrix code `0x2b`, physical label not yet independently confirmed) an
 | Up / Down | Raise / lower local LCD brightness in steps of 10. |
 | OK | Return to tty1. A graphics owner is stopped, not killed; use `fg` in the owning shell to resume. |
 | 1–4 | Switch to tty1–tty4. These are actual local consoles, not remote SSH tabs or tmux. |
-| 0 | Run the installed `screenshot` package locally. It saves one PNG under `/sd/pictures/screenshot/`, without interrupting the active app or sending the file anywhere. |
+| 0 | Run the installed `screenshot` package locally. It saves one PNG under `/root/Pictures/Screenshots/`, without interrupting the active app or sending the file anywhere. |
 | 5 | Switch to PC media controls. OK/5 plays or pauses, 4/6 selects previous/next, Up/Down changes volume. Back or Fn+5 exits. |
 | 6 | Default window switcher binding when Desktop owns the graphical seat. The compositor receives the unreserved Fn chord; no application name is embedded in the driver. |
 | # | Lock/unlock the physical keypad. |
