@@ -424,6 +424,6 @@ check-vita-recovery-readonly: vita-recovery-readonly
 .PHONY: check-trim-probe
 check-trim-probe: pan-deps build/pack_reloc
 	install -D build/pack_reloc build-trim/pack_reloc
-	$(MAKE) -C build-trim $(ARM_FLAGS) PAN=1 TRIM_PROBE=1 all
+	$(MAKE) -C build-trim $(ARM_FLAGS) PAN=1 all
 	python3 tools/check_ram.py build-trim/pios.bin build-trim/arm/pios.elf
 	$(PY) tests/trim_probe.py

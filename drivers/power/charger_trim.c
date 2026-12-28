@@ -1,8 +1,8 @@
-/* Opt-in USB RAM diagnostic, SC6531EFM_AB only. Stock 0xa04a / 0x2e096,
+/* Read-only charger calibration, SC6531EFM_AB only. Stock 0xa04a / 0x2e096,
  * fpdoom efuse.h. No program command, data write or programming rail. */
-#ifdef PIOS_NOR_BOOT
-#error Charger trim probe is restricted to USB RAM builds
-#endif
+#include <stdint.h>
+#include "pios/charger.h"
+extern uint32_t sys_timer_ms(void);
 #define TR_MMIO(a) (*(volatile uint32_t *)(uintptr_t)(a))
 #define TR_EFS(o) TR_MMIO(0x82002000u+(o))
 static int trim_rail_off(void)
@@ -20,7 +20,7 @@ static int trim_rail_off(void)
     return 0;
 }
 
-static unsigned trim_cfg, trim_status;
+
 static int trim_once(void)
 {
     const unsigned gate=1u<<27, reset=1u<<22;
@@ -35,8 +35,7 @@ static int trim_once(void)
     TR_MMIO(0x8b002068)=reset;
     int rc=-3;
     unsigned cfg=TR_EFS(0x10);
-    trim_cfg=cfg>>28;
-    trim_status=TR_EFS(0x14);
+    unsigned trim_status=TR_EFS(0x14);
     /* Bits 0..2 are busy indicators (stock 0x2ddd4). Do not
        reject unrelated latched status, or change pre-enabled read bits. */
     if (cfg&0x40000000u) goto off;
@@ -77,7 +76,20 @@ __attribute__((noinline,used)) static int charger_trim_probe(unsigned chip)
     if (chip!=0x65620001u) return -8;
     int first=trim_once();
     if (first<0) return first;
-    return trim_once()==first ? first : -9;
+    int second=trim_once();
+    return second<0 ? second : second==first ? first : -9;
 }
 #undef TR_EFS
 #undef TR_MMIO
+
+static int boot_trim;
+int charger_factory_trim(void)
+{
+    return boot_trim;
+}
+
+__attribute__((noinline)) int charger_trim_init(unsigned chip)
+{
+    if (!boot_trim) boot_trim=charger_trim_probe(chip);
+    return boot_trim;
+}

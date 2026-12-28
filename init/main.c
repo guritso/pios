@@ -22,9 +22,7 @@
 #include "crypto/monocypher.h"
 #include "update.h"
 
-#ifdef PIOS_TRIM_PROBE
-#include "drivers/power/trim_probe.h"
-#endif
+#include "pios/charger.h"
 static int ready;
 __attribute__((used, noinline)) size_t app_mem_reserve(void *start, size_t size)
 {
@@ -215,11 +213,16 @@ int main(void)
     fflush(stdout);
 #ifdef PIOS_PAN
     audio_boot_pmu_init();
-#ifdef PIOS_TRIM_PROBE
-    int trim=charger_trim_probe(sys_data.chip_id);
-    printf("PiOS charger block3 trim=%d cfg_hi=%x status=%x (negative means failure)\n",trim,trim_cfg,trim_status);
-    fflush(stdout);
+    if (platform==VITA_BOARD) {
+        int trim=charger_trim_init(sys_data.chip_id);
+        char code[20];
+        snprintf(code,sizeof code,"%d",trim);
+        klog("charger",trim>0 ? "factory trim" : "eFuse error",code);
+#ifndef PIOS_NOR_BOOT
+        printf("PiOS charger block3 trim=%d\n",trim);
+        fflush(stdout);
 #endif
+    }
 #endif
     proc_init();
 #ifdef PIOS_NOR_BOOT

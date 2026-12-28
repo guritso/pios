@@ -1,4 +1,4 @@
-"""Exercise USB-only trim read on ARM with synthetic, write-checked MMIO."""
+"""Exercise boot trim read on ARM with synthetic, write-checked MMIO."""
 import sys
 from pathlib import Path
 from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_WRITE
@@ -6,7 +6,7 @@ from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_PC, UC_ARM_REG_LR
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 from arm import Vita
 
-v = Vita(build='build-trim')
+v = Vita(build=sys.argv[1] if len(sys.argv)>1 else 'build-trim')
 cpu = v.cpu
 cpu.mem_map(0x82000000, 0x3000)
 cpu.mem_map(0x8b000000, 0x3000)
@@ -34,7 +34,7 @@ def mmio(cpu, access, addr, size, value, user):
     elif addr in (0x8b001068, 0x8b002068):
         assert value == 1 << 22
     elif addr == 0x82002010:
-        assert value in (0, 0x20000000, 0x30000000, 0xb0000000, 0xa0000000)
+        assert value in (0, 0x10000000, 0x20000000, 0x30000000, 0xb0000000, 0xa0000000)
     elif addr == 0x82002008:
         assert value == 0x30003
     elif addr == 0x8200200c:
@@ -63,6 +63,13 @@ try:
     v.put(0x82002014,0)
     v.put(0x82002010,0x40000000)
     assert v.call('charger_trim_probe',0x65620001)==(-3 & 0xffffffff)
+    v.put(0x82002010,0x10000000)
+    busy=0
+    words=[0x125,37]
+    for _ in range(3):
+        assert v.call('charger_trim_init',0x65620001)==37
+        assert not words
+        assert int.from_bytes(cpu.mem_read(0x82002010,4),'little')==0x10000000
     print('ARM trim: read-only command, block 3, gate cleanup, rail, mismatch and timeout passed')
 finally:
     v.close()

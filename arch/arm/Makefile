@@ -29,6 +29,9 @@ arm/app/keylight.o arm/app/proc.o $(APP_ELF): ../include/pios/light.h
 arm/app/keylight.o arm/app/proc.o arm/app/console.o: ../drivers/input/keylight.h
 APP_OBJS1 += arm/app/sh_elf.o arm/app/apps_elf.o
 ifeq ($(PAN),1)
+vpath charger_trim.c ../drivers/power
+APP_OBJS1 += arm/app/charger_trim.o
+arm/app/main.o arm/app/charger_trim.o: ../include/pios/charger.h
 include ../net/pan/sources.mk
 APP_CFLAGS += -DPIOS_PAN -I../net/pan
 vpath %.c ../net/pan ../net/ssh ../drivers/audio
@@ -176,10 +179,4 @@ endif
 arm/app/battery.o: force-battery-profile
 ifneq ($(BATTERY_PROFILE),)
 arm/app/battery.o: APP_CFLAGS += -DPIOS_BATTERY_PROFILE -include $(abspath $(BATTERY_PROFILE))
-endif
-
-.PHONY: force-probe-selection
-arm/app/main.o: force-probe-selection
-ifeq ($(TRIM_PROBE),1)
-arm/app/main.o: APP_CFLAGS += -DPIOS_TRIM_PROBE
 endif

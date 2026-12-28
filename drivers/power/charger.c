@@ -129,17 +129,20 @@ void charger_observe(const struct battery_io *io, const struct battery_sample *b
 __attribute__((noinline)) unsigned charger_snapshot(char *out, unsigned cap)
 {
     if (!cap) return 0;
-    int n;
+    int n, factory=0;
+#ifdef PIOS_PAN
+    factory=charger_factory_trim();
+#endif
     if (!valid) n=snprintf(out,cap,"mode=observe\nstate=unknown\n");
     else n=snprintf(out,cap,
         "mode=observe\nstate=%s\nrequest=%s\nreason=%s\nsampled_ms=%u\n"
         "cycle_ms=%u\ncv_count=%u\nmV=%d\nexternal=%d\nready=%d\ncv_low=%d\n"
         "vbat_ov=%d\nvchg_ov=%d\nctrl0=%d\nctrl1=%d\nctrl2=%d\n"
-        "trim=%d\npower_down=%d\ncc_enabled=%d\n",
+        "trim=%d\nfactory_trim=%d\nefuse_error=%d\npower_down=%d\ncc_enabled=%d\n",
         phases[cycle.phase],requests[cycle.request],reasons[cycle.reason],sampled,
         cycle.elapsed,cycle.cv_count,voltage,external,ready,cv,bat_ov,input_ov,
         regs.ctrl[0],regs.ctrl[1],regs.ctrl[2],
-        regs.ctrl[0]<0?-1:(regs.ctrl[0]>>6)&63,
+        regs.ctrl[0]<0?-1:(regs.ctrl[0]>>6)&63, factory>0?factory:-1, factory<0?factory:0,
         regs.ctrl[0]<0?-1:regs.ctrl[0]&1,regs.ctrl[2]<0?-1:(regs.ctrl[2]>>1)&1);
     return n<0 ? 0 : (unsigned)n<cap ? (unsigned)n : cap-1;
 }
