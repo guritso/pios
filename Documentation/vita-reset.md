@@ -233,7 +233,13 @@ reboot
 bootctl list
 ```
 
-A release signed with the loader key is distributed as kernel@N.0.0.
+Install 12.0.0 and pkg 1.4.0 before moving to component versions.
+Keep this transition catalog available to older clients. Releases through 12
+use the original integer IDs. After 12.0.0, pass MAJOR.MINOR.PATCH to
+`tools/boot_ab.py sign`. Bit 31 marks component versions, followed by
+15 major bits and 8 each for minor and patch. The loader compares these as
+unsigned integers. The catalog accepts up to nine characters. Use patch
+increments for fixes (12.0.1) and minor increments for features (12.1.0).
 The publisher takes the signed image and public boot key via add-kernel.
 The on-device updater requires a healthy SD-backed temporary volume.
 Keep the legacy update.ab path empty. The two mechanisms are independent.

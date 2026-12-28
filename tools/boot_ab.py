@@ -49,6 +49,22 @@ def keys(seed):
     return private, public.raw
 
 
+def release_id(text):
+    """Map the catalog version to the loader's signed monotonic ID."""
+    parts = text.split(".")
+    if len(parts) == 1:
+        parts += ["0", "0"]
+    if (len(parts) != 3 or len(text) > 9 or
+            any(not x.isascii() or not x.isdigit() or str(int(x)) != x for x in parts)):
+        raise ValueError("expected MAJOR.MINOR.PATCH")
+    major, minor, patch = map(int, parts)
+    if 1 <= major <= 12 and not (minor or patch):
+        return major
+    if not (12 <= major <= 32767 and minor <= 255 and patch <= 255):
+        raise ValueError("unsupported kernel version")
+    return 0x80000000 | major << 16 | minor << 8 | patch
+
+
 def sign(payload, release, seed):
     if not 0 < release < 2**32 or not 0 < len(payload) <= END - START:
         raise ValueError("invalid release or kernel size")
@@ -203,7 +219,7 @@ def main():
     p.add_argument("public", type=Path)
     p = sub.add_parser("sign")
     p.add_argument("seed", type=Path)
-    p.add_argument("release", type=int)
+    p.add_argument("release", type=release_id)
     p.add_argument("kernel", type=Path)
     p.add_argument("output", type=Path)
     p = sub.add_parser("push-pan")

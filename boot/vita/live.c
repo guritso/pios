@@ -1,5 +1,6 @@
 /* Cooperative NOR update. Only the final commit page makes a slot bootable. */
 #include "board.h"
+#include "pios/release.h"
 #include "crypto/monocypher.h"
 #include "pios.h"
 #include "pios/bin.h"
@@ -75,9 +76,18 @@ int live_start(struct bin_image *img,const unsigned char *hash,const char *versi
     target=status.running^1;
     if(status.state[target]==PENDING) return -EBUSY_;
     if(!img->disk_path[0] || img->size<=AB_HEADER || img->size>END) return -EINVAL_;
-    release=0;
-    while(*version>='0' && *version<='9') release=10*release+(*version++-'0');
-    if(strcmp(version,".0.0") || release<=status.version[0] ||
+    unsigned parts[3]={0};
+    for(unsigned i=0;i<3;i++){
+        if(*version<'0'||*version>'9') return -EINVAL_;
+        if(*version=='0' && version[1]>='0' && version[1]<='9') return -EINVAL_;
+        do {
+            parts[i]=10*parts[i]+(*version++-'0');
+            if(parts[i]>32767) return -EINVAL_;
+        } while(*version>='0' && *version<='9');
+        if(*version++!=(i<2?'.':0)) return -EINVAL_;
+    }
+    release=release_id(parts[0],parts[1],parts[2]);
+    if(!release || release<=status.version[0] ||
        release<=status.version[1]) return -EINVAL_;
     if(bin_seal_stage(img) || sd_health("kernel") ||
        f_open(&file,img->disk_path,FA_READ)!=FR_OK) return -EIO_;

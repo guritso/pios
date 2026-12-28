@@ -40,6 +40,15 @@ def arm_choose(a, b, key):
 
 
 class BootTest(unittest.TestCase):
+    def test_component_order(self):
+        versions = ["11", "12.0.0", "12.0.1", "12.0.10", "12.1.0", "13.0.0"]
+        ids = [ab.release_id(x) for x in versions]
+        self.assertEqual(ids, sorted(set(ids)))
+        self.assertEqual(ids[:3], [11, 12, 0x800c0001])
+        for malformed in ("11.1.0", "12.0.256", "12.00.1", "12.0", "0", "32768.0.0"):
+            with self.assertRaises(ValueError):
+                ab.release_id(malformed)
+
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)

@@ -1,4 +1,5 @@
 #include "pios/bootctl.h"
+#include "pios/release.h"
 #ifdef PIOS_NOR_BOOT
 unsigned kernel_release;
 #endif
@@ -4961,7 +4962,9 @@ int proc_info_text(int kind, char *out, unsigned cap)
     case INFO_VERSION:
 #ifdef PIOS_NOR_BOOT
         if (kernel_release) {
-            snprintf(tmp,sizeof tmp,"PiOS %u.0.0 armv5te VITA IV SC6531E",kernel_release);
+            snprintf(tmp,sizeof tmp,"PiOS %u.%u.%u armv5te VITA IV SC6531E",
+                     release_major(kernel_release),release_minor(kernel_release),
+                     release_patch(kernel_release));
             break;
         }
 #endif

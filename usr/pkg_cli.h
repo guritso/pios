@@ -2,6 +2,7 @@
 #pragma once
 #include "user.h"
 #include "pios/bin.h"
+#include "pios/release.h"
 
 enum { PKG_VERSION_CAP = 10 };
 
@@ -306,8 +307,8 @@ static int pkg_upgrade_all(void)
             copy_str(last, token);
             ++entries;
             if (str_eq(token,"kernel")) {
-                if(!want[0] || want[1] || want[2]) goto invalid;
-                kernel=want[0];
+                kernel=release_id(want[0],want[1],want[2]);
+                if(!kernel) goto invalid;
             } else if (str_eq(token, "pkg")) copy_str(manager, version);
             else if (pkg_upgrade_one(token, version, want, &result)) goto summary;
         }

@@ -1300,7 +1300,9 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
         const char *states[]={"invalid","pending","tried","confirmed"};
         for(unsigned i=0;i<2;i++){
             put(i==s.running ? "* " : "  "); put(i ? "B " : "A ");
-            put_uint(s.version[i]); put(" "); put(states[s.state[i]]); put("\n");
+            unsigned id=s.version[i];
+            put_uint(release_major(id)); put("."); put_uint(release_minor(id));
+            put("."); put_uint(release_patch(id)); put(" "); put(states[s.state[i]]); put("\n");
         }
         if(!str_eq(arg,"list")){
             const char *names[]={"idle","check","erase","write","verify","rollback","pending reboot","retired","failed"};

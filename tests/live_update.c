@@ -81,7 +81,7 @@ int repo_matches(const uint8_t *record,unsigned len,const uint8_t *hash)
 {
     return len==sizeof blob && !memcmp(record,hash,32);
 }
-const char *repo_version(const uint8_t *record){assert(record==digest);return "3.0.0";}
+const char *repo_version(const uint8_t *record){assert(record==digest);return "12.0.1";}
 int repo_accept_index(uint8_t *data,unsigned n){(void)data;(void)n;return -1;}
 int bin_alloc(unsigned len,struct bin_image **out)
 {
@@ -160,7 +160,12 @@ int main(void)
     assert(finish()==UPDATE_PENDING && chosen()==1);
     assert(!live_control(BOOT_ROLLBACK,NULL));
     assert(finish()==UPDATE_IDLE && chosen()==0);
-    sign_image(3);
+    live_init(0);
+    sign_image(0x800c0001u);
+    assert(live_start(&img,digest,"12.0.256")<0);
+    assert(live_start(&img,digest,"12.01.0")<0);
+    assert(!live_start(&img,digest,"12.1.0"));
+    assert(finish()==UPDATE_FAILED && chosen()==0);
     receive_kernel();
     assert(finish()==UPDATE_PENDING && chosen()==1);
     memset(bank[1]+SLOT_SIZE-AB_TRAILER,0,AB_TRAILER);
