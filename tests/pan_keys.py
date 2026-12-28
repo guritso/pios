@@ -117,7 +117,7 @@ def run(folder):
                                            (folder / "ssh.log").read_text()[-600:])
             out, err = proc.stdout.read(), proc.stderr.read()
             assert out == expected, (command, len(out), out[:80], err[:80])
-            assert (b"ENOENT" in err if status == 127 else not err), err[:200]
+            assert (err.rstrip() == b"missingcmd: command not found" if status == 127 else not err), err[:200]
             print("SSH exec OK", command, flush=True)
     finally:
         if proc is not None and proc.poll() is None:
