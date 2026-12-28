@@ -156,3 +156,9 @@ does not establish that charging was terminated. Before changing the
 gauge's range, separately verify the actual charger configuration, ADC
 scale and termination behavior. Do not infer a regulator setting from
 this trace.
+
+With the cable removed, a follow-up sample at 04:34:39 read 3784 mV.
+A second compatible supply produced 3812, 3810, 3810 and 3810 mV in
+its first four samples (04:34:49–04:35:20), each with cv_low asserted.
+This short comparison reproduced the plateau on both supplies. Neither
+the actual cell voltage nor current was independently measured.
