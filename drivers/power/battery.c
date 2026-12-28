@@ -3,6 +3,7 @@
 #include "pios.h"
 #include "pios/battery.h"
 #include "battery_internal.h"
+#include "gauge.h"
 #include "../mtd/flash_ro.h"
 #include "../mtd/nv.h"
 
@@ -208,24 +209,6 @@ restore:
     return result ? (int)result : -1;
 }
 
-static int estimated_percent(int mv)
-{
-    /* Approximate unloaded single-cell curve from the supplied guide.
-       This is an explicitly labeled estimate, not a calibrated fuel gauge. */
-    static const short curve[][2] = {
-        {3200,0}, {3500,5}, {3700,20}, {3800,40}, {3900,60},
-        {4050,80}, {4180,95}, {4200,100}
-    };
-    if (mv <= curve[0][0]) return 0;
-    for (unsigned i=1; i<sizeof curve/sizeof *curve; ++i)
-        if (mv <= curve[i][0]) {
-            int d = curve[i][0]-curve[i-1][0];
-            return curve[i-1][1] +
-                ((mv-curve[i-1][0])*(curve[i][1]-curve[i-1][1])+d/2)/d;
-        }
-    return 100;
-}
-
 void battery_sample(const struct battery_io *io, const struct battery_cal *cal,
                     struct battery_sample *s)
 {
@@ -308,9 +291,8 @@ extern uint32_t sys_timer_ms(void);
 static const struct battery_io physical = {adi_read_bounded, adi_write_adc, sys_timer_ms};
 #endif
 
-__attribute__((noinline)) unsigned battery_snapshot(char out[BATTERY_TEXT_CAP])
+static void read_sample(struct battery_sample *s)
 {
-    struct battery_sample s;
     const struct battery_io *io = NULL;
     const struct battery_cal *cal = NULL;
 #ifdef __arm__
@@ -323,7 +305,83 @@ __attribute__((noinline)) unsigned battery_snapshot(char out[BATTERY_TEXT_CAP])
         }
     }
 #endif
-    battery_sample(io, cal, &s);
+    battery_sample(io, cal, s);
+}
+
+#ifdef __arm__
+#include "pios/proc.h"
+#include "pios/storage.h"
+
+static struct gauge gauge;
+static uint32_t next_sample=5000;
+
+static int gauge_save(unsigned mv)
+{
+    char buf[6];
+    sprintf(buf,"%u\n",mv ? mv : 4200);
+    if (!mv) for (unsigned i=0;i<4;i++) buf[i]='0';
+    int rc=sd_write_battery_policy(buf,5);
+    if (rc) {
+        gauge.info.state=BAT_STORAGE;
+        gauge.info.remaining=0;
+        klog("battery","reference write failed","SD");
+        return rc;
+    }
+    gauge_reference(&gauge,mv);
+    if (mv) gauge.info.state=BAT_SAVED;
+    klog("battery","reference",mv ? "saved" : "reset");
+    return 0;
+}
+
+__attribute__((noinline)) int battery_control(unsigned op, struct battery_info *out)
+{
+    if (platform!=VITA_BOARD) return -ENODEV_;
+    if (!gauge.info.full_mv) return -EBUSY_;
+    if (op==BAT_GET) {
+        *out=gauge.info;
+        return 0;
+    }
+    if (op==BAT_FACTORY) return gauge_save(0);
+    if (op!=BAT_CALIBRATE) return -EINVAL_;
+    if (gauge.info.state==BAT_SAMPLING && !gauge.automatic) return -EBUSY_;
+    gauge_start(&gauge,0);
+    next_sample=sys_timer_ms();
+    return 0;
+}
+
+__attribute__((noinline)) void battery_tick(void)
+{
+    if (platform!=VITA_BOARD) return;
+    uint32_t now=sys_timer_ms();
+    if ((int32_t)(now-next_sample)<0) return;
+    next_sample=now+5000;
+    if (!gauge.info.full_mv) {
+        char buf[5];
+        int n=sd_read_battery_policy(buf,sizeof buf);
+        if (n==-EBUSY_) return;
+        gauge_reference(&gauge,gauge_parse(buf,n));
+    }
+    struct battery_sample s;
+    read_sample(&s);
+    int valid=s.adc_state==BAD_OK && s.percent>=0;
+    unsigned mv=gauge_feed(&gauge,now,valid,s.external,s.mv);
+    if (mv) gauge_save(mv);
+    if (!valid) return;
+    unsigned level=s.percent<=5 ? 2 : s.percent<=10 ? 1 : 0;
+    if (level>gauge.warning)
+        klog("battery","estimate",level==2 ? "critical" : "low");
+    if (level>gauge.warning || s.percent>12) gauge.warning=level;
+}
+#endif
+
+__attribute__((noinline)) unsigned battery_snapshot(char out[BATTERY_TEXT_CAP])
+{
+    struct battery_sample s;
+    read_sample(&s);
+#ifdef __arm__
+    if (s.percent>=0 && gauge.info.custom) s.percent=gauge_percent(&gauge,s.mv);
+#endif
+
     static const char *const names[] = {"present", "external", "vchg_ready", "cv_low",
         "vbat_ov", "vchg_ov", "drop_count", "adc", "mV", "estimated_pct"};
     int values[] = {s.present,s.external,s.ready,s.cv_low,s.bat_ov,s.ext_ov,

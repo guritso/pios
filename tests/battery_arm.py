@@ -69,6 +69,45 @@ try:
     assert s["drop_count"]=="35" and not samples and regs[0x408]==0x82 and regs[0x40c]==1
     assert (s["adc_status"],s["adc_samples"])==("ok","7")
     assert (s["adc_ref_was_on"],s["adc_reset_retry"])==("0","0") and regs[0x534]==0x232
+    # Replace only the SD policy calls. Exercise actual ARM timing, ADC,
+    # calibration, failed write, successful retry and restore-default paths.
+    stored=[b"4150\n"]
+    refuse=[True]
+    def policy(cpu, pc, size, user):
+        ptr=cpu.reg_read(UC_ARM_REG_R0)
+        if pc==v.addr["sd_read_battery_policy"]:
+            cpu.mem_write(ptr,stored[0])
+            rc=5
+        elif refuse[0]:
+            rc=-5
+        else:
+            stored[0]=bytes(cpu.mem_read(ptr,5))
+            rc=0
+        cpu.reg_write(UC_ARM_REG_R0,rc & 0xffffffff)
+        cpu.reg_write(UC_ARM_REG_PC,cpu.reg_read(UC_ARM_REG_LR))
+    for op in ("sd_read_battery_policy","sd_write_battery_policy"):
+        pos=v.addr[op]
+        v.cpu.hook_add(UC_HOOK_CODE,policy,None,pos,pos)
+    def sample_tick():
+        ticks[0]+=5000
+        samples.extend([3438]*7)
+        v.call("battery_tick")
+        assert not samples
+    sample_tick()
+    for fail in (True,False):
+        refuse[0]=fail
+        assert v.call("battery_control",1,0)==0
+        for _ in range(13):
+            sample_tick()
+        assert v.call("battery_control",0,v.buffer)==0
+        assert int.from_bytes(v.cpu.mem_read(v.buffer,4),"little")==(4150 if fail else 4120)
+        assert int.from_bytes(v.cpu.mem_read(v.buffer+8,4),"little")==(6 if fail else 2)
+        assert stored[0]==(b"4150\n" if fail else b"4120\n")
+    samples.extend([3438]*7)
+    assert snapshot()["estimated_pct"]=="100"
+    assert v.call("battery_control",2,0)==0 and stored[0]==b"0000\n"
+    samples.extend([3438]*7)
+    assert snapshot()["estimated_pct"]=="88"
     regs[0x300]=4; regs[0x350]=regs[0x35c]=0; cold[0]=True; samples.extend([3173]*7)
     s=snapshot()
     assert s["adc"]=="3173" and s["mV"]=="3800" and s["adc_reset_retry"]=="1" and s["adc_samples"]=="7",s
@@ -85,3 +124,22 @@ try:
     print("ARM: battery CLI, read-only /proc/battery, simulated MMIO ADC/calibration, charger and ADI failures OK")
 finally:
     v.close()
+
+# Exercise the real FatFs policy path across two emulated boots.
+import subprocess
+import tempfile
+with tempfile.TemporaryDirectory() as tmp:
+    card=Path(tmp)/"card.img"
+    subprocess.run(["mkfs.fat","-C","-F","16",card,"16384"],check=True,capture_output=True)
+    for first in (True,False):
+        v=Vita(card,build=os.environ.get("PIOS_ARM_BUILD","build-legacy"))
+        try:
+            if first:
+                v.cpu.mem_write(v.buffer,b"4120\n")
+                assert v.call("sd_write_battery_policy",v.buffer,5)==0
+            else:
+                assert v.call("sd_read_battery_policy",v.buffer,5)==5
+                assert bytes(v.cpu.mem_read(v.buffer,5))==b"4120\n"
+        finally:
+            v.close()
+    print("ARM: battery reference persisted across two boots on disposable FAT16")

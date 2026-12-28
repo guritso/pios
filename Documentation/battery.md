@@ -82,7 +82,7 @@ timeouts, invalid rail-to-rail codes, and restoration failures. On a timeout
   stock flash on each new snapshot. It verifies the layout, live NV item
   0x18e header and size, adjacent markers,
   matching copies, references and sane raw span. Unknown layouts do not
-  silently inherit those ADC numbers. Calibration is never written.
+  silently inherit those ADC numbers. Factory NV calibration is never written.
 * Percent is **not** factory-calibrated: it interpolates the illustrative
   4.2 V Li-ion voltage/percentage curve provided with the request. It never
   uses charging voltage to infer a full pack. Although the stock backup also
@@ -109,3 +109,31 @@ The raw VBAT drop-time count was 59 in both cases. The reference clock was
 initially disabled and enabling it temporarily resolved the earlier conversion
 timeout; the ADC reset retry was not needed. This validates sensing on this
 device, not the accuracy of the estimated state of charge or its capacity.
+
+## Personal full-charge reference
+
+In System 3.1, open Battery on the local display after a normal full
+charge. Disconnect external power, press OK, select Calibrate battery
+and confirm. Leave the phone idle for one minute. The user identifies
+the full charge. Stable voltage alone cannot distinguish it from a partial
+charge. Restore default returns to 4200 mV and disables learning.
+
+The ARM scheduler starts sampling after five seconds. Calibration needs
+13 complete readings five seconds apart, all between 4000 and 4200 mV,
+with at most 20 mV spread. Invalid readings, power flags and missed
+intervals abort the attempt. These bounds are indicator policy choices.
+After opt-in, a later observed unplug can raise the saved reference by
+at least 10 mV using the same checks. Only manual calibration can lower it.
+
+The FAT policy file /etc/pios/battery.conf stores four decimal digits
+and LF. 0000 selects defaults. A failed save leaves the active reference
+unchanged. Only the estimate above 3900 mV is rescaled to the new
+endpoint. Factory ADC points, raw voltage and charging controls stay intact.
+The local terminal can request BAT_CALIBRATE and BAT_FACTORY through
+SYS_BATTERY. BAT_GET returns struct battery_info for display.
+
+Up from Battery shows up to 16 one-minute discharge readings in RAM.
+The time estimate extrapolates the observed percentage drop only after
+five minutes without a voltage rise and at least two percentage points
+of decline. It depends on load. The kernel logs warnings at 10% and 5%.
+There is no new shutdown threshold.

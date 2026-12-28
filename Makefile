@@ -146,6 +146,8 @@ app-catalog: build/hello.elf build/bench.elf build/pkg.elf build/sky.elf
 .PHONY: sim
 .PHONY: check-battery
 check-battery: legacy-arm
+	$(CC) $(FLAGS) tests/battery_gauge.c -o build/test-gauge
+	build/test-gauge
 	$(CC) $(FLAGS) tests/battery.c drivers/power/battery.c -o build/test-battery
 	build/test-battery
 	$(LEGACY_PY) tests/battery_arm.py

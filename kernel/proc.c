@@ -1,3 +1,4 @@
+#include "pios/battery.h"
 #define PIOS_DISPLAY_DRIVER
 #include "pios/memory.h"
 #include "pios/display.h"
@@ -3323,6 +3324,25 @@ __attribute__((noinline)) static void handle_other_syscall(struct trapframe *tf)
             else if (tf->r[2]) rc=-EINVAL_;
             else rc=mic_control(op,tf->r[1],NULL);
         } else rc=audio_control(op,tf->r[1],tf->r[2]);
+        tf->r[0]=(uint32_t)rc;
+        break;
+    }
+#endif
+#ifdef __arm__
+    case SYS_BATTERY: {
+        unsigned op=tf->r[0];
+        int rc;
+        if (op==BAT_GET) {
+            struct battery_info info;
+            if (tf->r[2]!=sizeof info) rc=-EINVAL_;
+            else if (!user_range_ok(current,tf->r[1],sizeof info,1)) rc=-EFAULT_;
+            else {
+                rc=battery_control(op,&info);
+                if (!rc && copy_to_user(current,tf->r[1],&info,sizeof info)) rc=-EFAULT_;
+            }
+        } else if (!tty_local_control(current)) rc=-EACCES_;
+        else if (tf->r[1] || tf->r[2]) rc=-EINVAL_;
+        else rc=battery_control(op,NULL);
         tf->r[0]=(uint32_t)rc;
         break;
     }

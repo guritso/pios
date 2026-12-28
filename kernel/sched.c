@@ -1,3 +1,4 @@
+#include "pios/battery.h"
 #include <string.h>
 #include <stdio.h>
 #ifndef PIOS_PAN
@@ -112,6 +113,7 @@ __attribute__((noinline, used)) void schedule(unsigned now)
 #endif
     #ifdef __arm__
     sim_poll();
+    if (!shutdown_pending) battery_tick();
     #endif
     disk_scan_tick();
 #if defined(PIOS_PAN) && defined(__arm__)

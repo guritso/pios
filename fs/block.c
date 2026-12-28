@@ -317,6 +317,10 @@ int sd_read_audio_policy(char *buf,unsigned cap)
 { return policy_read("audio","1:/etc/pios/audio.conf","1:/etc/pios/audio.bak",buf,cap); }
 int sd_write_audio_policy(const char *buf,unsigned count)
 { return policy_write("audio","1:/etc/pios/audio.conf","1:/etc/pios/audio.new","1:/etc/pios/audio.bak",buf,count); }
+__attribute__((noinline)) int sd_read_battery_policy(char *buf,unsigned cap)
+{ return policy_read("battery","1:/etc/pios/battery.conf","1:/etc/pios/battery.bak",buf,cap); }
+__attribute__((noinline)) int sd_write_battery_policy(const char *buf,unsigned count)
+{ return policy_write("battery","1:/etc/pios/battery.conf","1:/etc/pios/battery.new","1:/etc/pios/battery.bak",buf,count); }
 int sd_read_vibrator_policy(char *buf,unsigned capacity)
 { return policy_read("vibrator","1:/etc/pios/vibrate.conf","1:/etc/pios/vibrate.bak",buf,capacity); }
 int sd_write_vibrator_policy(const char *buf,unsigned count)

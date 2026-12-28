@@ -155,7 +155,8 @@ arm/app/repository.o: ../include/pios/repo.h
 arm/app/console.o: ../drivers/video/damage.h ../drivers/video/scanout.h ../drivers/video/rotate.h ../drivers/video/fb.h ../drivers/video/lcd.h ../drivers/video/metrics.h ../drivers/video/overlay.h ../include/pios/overlay.h ../drivers/video/display.h ../include/pios/display.h ../include/pios/proc.h $(SYSDIR)/syscode.h
 arm/app/proc.o: ../include/pios/display.h ../include/pios/overlay.h ../include/pios/input.h
 arm/app/fd.o: ../include/pios/display.h ../include/pios/overlay.h ../include/pios/proc.h ../include/pios/battery.h
-arm/app/battery.o: ../include/pios/battery.h ../drivers/power/battery_internal.h ../drivers/mtd/flash_ro.h
+arm/app/proc.o arm/app/sched.o: ../include/pios/battery.h
+arm/app/battery.o: ../drivers/power/gauge.h ../include/pios/battery.h ../drivers/power/battery_internal.h ../drivers/mtd/flash_ro.h
 
 arm/app/console.o arm/app/fd.o arm/app/events.o: ../include/pios/input.h
 arm/app/console.o arm/app/fd.o: ../include/pios/console_actions.h
