@@ -262,8 +262,8 @@ is for the legacy catalog, not a PAN package-size guarantee.
 Use the same address, port, host key and root login as the terminal:
 
     sftp root@VITA
-    sftp> ls /root/Pictures/Screenshots
-    sftp> get /root/Pictures/Screenshots/example.png
+    sftp> ls /sd
+    sftp> get /sd/example.bin
     sftp> put local.bin /sd/unique-name.bin
 
 Modern OpenSSH `scp` works directly (do not use legacy `scp -O`).
@@ -280,11 +280,17 @@ System/private paths, hidden/system FAT entries, temporary files and swap
 are not exported. Each session transfers in bounded chunks through the
 ordinary PiOS file descriptor API and releases its handles on disconnect.
 
-Example of copying a saved screenshot with the default OpenSSH protocol:
+Private homes are intentionally not visible through SFTP/SCP, including the
+raw /sd/root and /sd/home spellings. To take a screenshot or export an existing one
+without moving private data into a public directory, use the bounded PNG export
+over an authenticated SSH terminal:
 
-    scp root@VITA:/root/Pictures/Screenshots/shot-00003e80-000.png .
+    python3 tools/screenshot_fetch.py root@VITA
+    python3 tools/screenshot_fetch.py root@VITA /root/Pictures/Screenshots/shot-00003e80-000.png
 
-Substitute the name printed by the screenshot app (source: `pios-repository/apps/screenshot`).
+Substitute the saved name printed by the app. The web controller uses this same
+terminal protocol; the SFTP allowlist is unchanged. Public legacy screenshots
+under /sd/pictures/screenshot can still be copied directly with SCP.
 For physical and emulated results and measured resource costs, see the
 [December 19 development notes](2026-12-19.md#ssh-and-file-transfer).
 
