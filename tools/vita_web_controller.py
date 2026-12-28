@@ -12,7 +12,7 @@ from pathlib import Path
 
 ORDINARY = frozenset("up down left right ok menu back tab star hash 0 1 2 3 4 5 6 7 8 9".split())
 KEYS = ORDINARY | {"red"} | {"fn+"+k for k in ORDINARY}
-from screenshot_fetch import fetch as fetch_screenshot
+from screenshot_fetch import RemoteError, fetch as fetch_screenshot
 HTML = r"""<!doctype html>
 <html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><title>Vita • Controle</title>
 <style>
@@ -45,8 +45,12 @@ document.querySelector('#sendseq').onclick=()=>job({op:'keys',keys:document.quer
 
 def capture_screen(target, *, ssh_options=(), config=None, timeout=180):
     """Use the owner's authenticated PTY, not SFTP's deliberately public /sd view."""
-    _, image = fetch_screenshot(target, None, config=config, timeout=timeout,
-                                ssh_options=ssh_options)
+    try:
+        _, image = fetch_screenshot(target, None, config=config, timeout=timeout,
+                                    ssh_options=ssh_options)
+    except RemoteError as exc:
+        # The HTTP handler turns transport errors into a bounded 502 response.
+        raise RuntimeError(f"Falha ao obter a captura: {exc}") from exc
     return image
 
 def main():
