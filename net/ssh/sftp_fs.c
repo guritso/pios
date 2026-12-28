@@ -80,14 +80,24 @@ static int suffix(const char *s, const char *end)
     size_t n = strlen(s), m = strlen(end);
     return n >= m && !strcasecmp(s+n-m,end);
 }
+/* Protect exact private root entries in the limited transfer profile,
+ * independently of the caller being root or the swap file being active.
+ * Historical Rin state is not a public export just because older releases
+ * stored it directly at the physical root. Do not ban unrelated file prefixes. */
 static int private_name(const char *s, int top)
 {
     return !*s || s[0] == '.' || s[0] == ' ' || suffix(s,".part") ||
            suffix(s,".swp") || !strcasecmp(s,"swapfile") ||
-           (top && (!strcasecmp(s,"etc") || !strcasecmp(s,"root") ||
+           (top && (!strcasecmp(s,"etc") || !strcasecmp(s,"root") || !strcasecmp(s,"home") ||
+                    !strcasecmp(s,"swap") ||
                     !strcasecmp(s,"usr") || !strcasecmp(s,"var") || !strcasecmp(s,"boot") ||
                     !strcasecmp(s,"PIOS-TMP") || !strcasecmp(s,"PKG.CONF") ||
-                    !strcasecmp(s,"REPO.URL") || !strcasecmp(s,"System Volume Information")));
+                    !strcasecmp(s,"REPO.URL") || !strcasecmp(s,"System Volume Information") ||
+                    !strcasecmp(s,"rin-ctr.txt") || !strcasecmp(s,"rin-ctr2.txt") ||
+                    !strcasecmp(s,"rinout0.bin") || !strcasecmp(s,"rinout1.bin") ||
+                    !strcasecmp(s,"rinrecv.bin") || !strcasecmp(s,"rinmsg.lck") ||
+                    !strcasecmp(s,"rin-in.txt") || !strcasecmp(s,"rin-out.txt") ||
+                    !strcasecmp(s,"rin-net.txt") || !strcasecmp(s,"rin-service.log")));
 }
 
 /* FatFs has no symlinks. Still walk each component and compare its actual

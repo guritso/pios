@@ -277,7 +277,10 @@ File offsets follow the PiOS VFS signed 32-bit range (up to 2 GiB minus one).
 An interrupted upload may leave a partial new file; retry with a fresh name
 and use the local file manager to remove the partial file if necessary.
 System/private paths, hidden/system FAT entries, temporary files and swap
-are not exported. Each session transfers in bounded chunks through the
+(including an inactive root swap file) are not exported. Known root entries
+from historical Rin versions contain private messages, counters or service
+state/logs and are also excluded. This transfer policy does not change the
+ordinary authenticated administrator terminal. Each session transfers in bounded chunks through the
 ordinary PiOS file descriptor API and releases its handles on disconnect.
 
 Private homes are intentionally not visible through SFTP/SCP, including the

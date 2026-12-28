@@ -37,6 +37,18 @@ def run(folder):
         f.writebytes("/pictures/bulk.bin", bulk)
         f.writebytes("/pictures/empty.bin", b"")
         f.makedir("/pictures/This is a directory")
+        # Synthetic ordinary files, not SSH credentials or actual swap/Rin data.
+        f.makedirs("/home/1000")
+        user_fixture = b"fixture home text"
+        f.writebytes("/home/1000/keep.txt", user_fixture)
+        f.writebytes("/swap", b"fixture inactive storage")
+        rin_legacy = ("rin-ctr.txt","rin-ctr2.txt","rinout0.bin","rinout1.bin",
+                      "rinrecv.bin","rinmsg.lck","rin-in.txt","rin-out.txt",
+                      "rin-net.txt","rin-service.log")
+        for name in rin_legacy:
+            f.writebytes("/"+name,b"synthetic private fixture")
+        f.writebytes("/pictures/home.txt",b"public path with similar name")
+        f.writebytes("/rin-notes.txt",b"public unrelated file")
         for i in range(19):
             f.writebytes(f"/pictures/item{i:02}.txt", f"{i}".encode())
     ssh = EmulatorSSH(port=0,state=folder/"ssh",build=os.getenv("PIOS_SFTP_BUILD","build-pan-test"),card_image=card)
@@ -139,6 +151,8 @@ def run(folder):
         terminal.stdin.flush()
         pump(lambda:heard(b"EPERM: local console required"),"remote Bluetooth mutation refused")
         print("SSH PTY cannot mutate local Bluetooth controls",flush=True)
+        terminal.stdin.write(b"swapon --show\n"); terminal.stdin.flush()
+        pump(lambda:heard(b"No active swap"),"fixture swap file is inactive")
         baseline=used_ram()
         sample=True
         listing=batch("pwd\nls /sd\nls /sd/pictures\nget /sd/pictures/screenshot/frame.png frame.png\nquit\n")
@@ -152,6 +166,10 @@ def run(folder):
         assert all(f"item{i:02}.txt" in listing for i in range(19)),listing
         assert "This is a directory" in listing,listing
         assert "ssh.pwd" not in listing and "PIOS-TMP" not in listing,listing
+        # The output echoes the commands; match names in the actual listing.
+        fields = listing.split()
+        assert all(n.casefold() not in {x.casefold() for x in fields} for n in ("home","swap",*rin_legacy)),listing
+        assert "rin-notes.txt" in fields and "home.txt" in fields,listing
         assert (folder/"frame.png").read_bytes()==screen
         print(f"sftp get: exact {len(screen)}-byte PNG, sha256={hashlib.sha256(screen).hexdigest()}; directory paging OK",flush=True)
         print(f"ARM RAM sampled during second SSH/SFTP session vs. first PTY alone: +{peak-baseline} B (includes SSH/TCP and FAT I/O)",flush=True)
@@ -170,11 +188,19 @@ def run(folder):
               "-get /proc/tasks denied2\n"
               "-get /sd/PIOS-TMP denied3\n"
               "-put frame.png /sd/REPO.URL\n"
+              "-get /sd/home/1000/keep.txt denied4\n"
+              "-get /sd/swap denied5\n"
+              "-get /sd/rin-in.txt denied6\n"
+              "-get /sd/rin-ctr.txt denied7\n"
               "get /sd/pictures/screenshot/frame.png preserved.png\nquit\n")
         assert (folder/"roundtrip.bin").read_bytes()==screen
         assert (folder/"preserved.png").read_bytes()==screen
         assert not list(folder.glob("denied*"))
         print("New-file upload and download round-trip; overwrite, remove and private namespaces refused",flush=True)
+        # Keep the administrator PTY and the new-file public transfer profile
+        # available. All test records originated on this disposable guest card.
+        terminal.stdin.write(b"cat /home/1000/keep.txt\r"); terminal.stdin.flush()
+        pump(lambda:heard(user_fixture),"root PTY retains ordinary home access")
         terminal.stdin.write(b"pwd\r"); terminal.stdin.flush()
         pump(lambda:heard(b"/root\r") or heard(b"/root\n"),"uninterrupted PTY")
         # Drop the emulated PAN link during an actual OpenSSH file transfer.
