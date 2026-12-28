@@ -139,7 +139,7 @@ build/probe.elf: tests/session_app.c include/pios/input.h usr/user_rt.c usr/user
 	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Iusr -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-z,max-page-size=4096 -Wl,--strip-all tests/session_app.c usr/user_rt.c -o $@
 build/sky.elf: usr/app_sky.c usr/graphics.h include/pios/input.h usr/user_rt.c usr/user.h usr/env.h include/pios/proc.h include/pios/bin.h usr/cli.h include/pios/display.h include/pios/keys.h arch/arm/user.ld | build
 	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-z,max-page-size=4096 -Wl,--strip-all usr/app_sky.c usr/user_rt.c -o $@
-build/pkg.elf: include/pios/release.h include/pios/bootctl.h usr/app_pkg.c usr/pkg_cli.h usr/user_rt.c usr/user.h usr/env.h include/pios/proc.h include/pios/bin.h usr/cli.h arch/arm/user.ld | build
+build/pkg.elf: include/pios/release.h include/pios/bootctl.h usr/app_pkg.c usr/pkg_cli.h usr/pkg_config_user.h include/pios/pkg_config.h usr/user_rt.c usr/user.h usr/env.h include/pios/proc.h include/pios/bin.h usr/cli.h arch/arm/user.ld | build
 	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-z,max-page-size=4096 -Wl,--strip-all usr/app_pkg.c usr/user_rt.c -o $@
 app-catalog: build/hello.elf build/bench.elf build/pkg.elf build/sky.elf
 	python3 tools/packages.py --out build/catalog hello=build/hello.elf bench=build/bench.elf pkg=build/pkg.elf sky=build/sky.elf
@@ -439,9 +439,10 @@ build/syscfg-fat.so: tools/syscfg_image.c vendor/fatfs/ff.c vendor/fatfs/ffunico
 	$(CC) -shared -fPIC -O2 -I. tools/syscfg_image.c vendor/fatfs/ff.c vendor/fatfs/ffunicode.c -o $@
 
 .PHONY: check-sysconfig
-check-sysconfig: build/syscfg-fat.so pan-test-build emu-arm-clock
+check-sysconfig: build/syscfg-fat.so pan-test-build emu-arm-clock build/pkg.elf
 	python3 -B tests/sysconfig_layout.py
 	uv run --no-project --with unicorn --with pynacl python -B tests/sysconfig_arm.py
+	uv run --no-project --with unicorn --with pynacl python -B tests/pkg_config_arm.py
 	$(MAKE) -C "$(PIOS_APPS)/speedtest" $(APP_FIXTURE) all
 	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_bonds.py --syscfg3
 	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_ssh.py --syscfg3

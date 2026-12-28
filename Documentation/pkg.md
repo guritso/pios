@@ -135,3 +135,20 @@ the user service pios-repository.service. Only public/ is served. The
 service binds to 192.168.18.222 on port 8080. The card's /etc/pkg.conf
 takes precedence over the kernel default. If the Arch address changes,
 update the service bind address and the device URL together.
+
+
+### Repository configuration writes (pkg 1.4.1)
+
+`pkg repo set http://HOST:PORT` writes **only** `/etc/pkg.conf`. Both
+the resident bootstrap and standalone manager keep reading an older
+`/sd/PKG.CONF` or `/sd/REPO.URL` if a current setting is absent, but do
+not create another flat file if the canonical directory is missing or
+unwritable. An explicit change stages and reads back a bounded URL
+before the old configuration is moved. `/etc/pios/pkgcfg/writer` is a
+zero-length inode used for exclusive open-file locking on FAT (not a
+PID file). A `next` or `previous` there is interrupted transaction
+data; the new kernel/CLI can read the previous committed URL during
+recovery and the next explicit set restores it before retrying. A
+pre-1.4.1 kernel does not know this recovery name; finish a pending
+configuration transaction before intentionally rolling it back. Do
+not edit the scratch files or delete the legacy settings manually.

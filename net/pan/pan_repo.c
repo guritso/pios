@@ -6,6 +6,7 @@
 #include "pios.h"
 #include "pios/net.h"
 #include "pios/pkg.h"
+#include "pios/pkg_config.h"
 #include "pios/proc.h"
 #include "pios/repo.h"
 #include "pios/storage.h"
@@ -84,7 +85,7 @@ static void trim_ws(char *s)
 static int load_override_url(char *out, size_t cap)
 {
     out[0] = 0;
-    const char *paths[] = {"1:/etc/pkg.conf", "1:/PKG.CONF", "1:/REPO.URL"};
+    const char *paths[] = {"1:" PIOS_PKG_CONF, "1:" PIOS_PKG_PREV, "1:/PKG.CONF", "1:/REPO.URL"};
     for (unsigned i = 0; i < sizeof paths / sizeof paths[0]; ++i) {
         FIL f;
         if (!f_open(&f, paths[i], FA_READ)) {

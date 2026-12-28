@@ -4,6 +4,10 @@
 #include "pios/bin.h"
 #include "pios/release.h"
 
+#ifndef PKG_VERSION
+#define PKG_VERSION "1.4.1"
+#endif
+
 enum { PKG_VERSION_CAP = 10 };
 
 static const char *pkg_after_prefix(const char *s, const char *prefix)
@@ -11,6 +15,8 @@ static const char *pkg_after_prefix(const char *s, const char *prefix)
     while (*prefix) if (*s++ != *prefix++) return 0;
     return s;
 }
+
+#include "pkg_config_user.h"
 
 static int pkg_queued(const char *s)
 {
@@ -350,52 +356,24 @@ static int pkg_cli(int argc, char **argv, const char *version)
     int list = str_eq(verb, "-Sl") || str_eq(verb, "list") || str_eq(verb, "--list");
     if (str_eq(verb, "repo")) {
         if (argc == 2) {
-            const char *paths[2] = {"/etc/pkg.conf", "/sd/pkg.conf"};
-            for (int i = 0; i < 2; i++) {
-                int f = sys_open(paths[i], O_RDONLY);
-                if (f >= 0) {
-                    char buf[160];
-                    long n = sys_read(f, buf, sizeof buf - 1);
-                    sys_close(f);
-                    if (n > 0) {
-                        buf[n] = 0;
-                        put(buf);
-                        return 0;
-                    }
-                }
+            const char *paths[] = {PIOS_PKG_CONF, PIOS_PKG_PREV, "/sd/pkg.conf", "/sd/repo.url"};
+            for (unsigned i=0; i<sizeof paths/sizeof *paths; ++i) {
+                int f=sys_open(paths[i],O_RDONLY);
+                if (f==-ENOENT_) continue;
+                if (f<0) { put_err(f); return 1; }
+                char buf[160];
+                long n=sys_read(f,buf,sizeof buf-1);
+                int close=sys_close(f);
+                if (n<0 || close) { put_err(n<0?(int)n:close); return 1; }
+                if (n) { buf[n]=0; put(buf); return 0; }
             }
             put("no pkg.conf");
             return 0;
         }
         if (argc == 4 && str_eq(name, "set")) {
-            const char *url = argv[3];
-            char line[168];
-            int len = 0;
-            const char *pfx = "url=";
-            while (*pfx) line[len++] = *pfx++;
-            while (*url && len < (int)sizeof line - 2) line[len++] = *url++;
-            line[len++] = '\n';
-            line[len] = 0;
-
-            const char *paths[2] = {"/etc/pkg.conf", "/sd/pkg.conf"};
-            int last_err = 0;
-            for (int i = 0; i < 2; i++) {
-                int f = sys_open(paths[i], O_WRONLY | O_CREAT | O_TRUNC);
-                if (f >= 0) {
-                    long w = sys_write(f, line, len);
-                    sys_close(f);
-                    if (w == len) {
-                        put("OK");
-                        return 0;
-                    }
-                    last_err = (int)w;
-                } else {
-                    last_err = f;
-                }
-            }
-            put("open failed: ");
-            put_err(last_err);
-            return 1;
+            int rc=pkg_conf_set(argv[3]);
+            if (rc) { put_err(rc); return 1; }
+            put("OK"); return 0;
         }
         put("Usage: pkg repo [set URL]");
         return 1;
