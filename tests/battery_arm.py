@@ -77,6 +77,8 @@ try:
         for raw,mv in [(2713,3470),(3117,3983),(3182,4066),(3183,4067),(3288,4200),(3450,4405)]:
             samples.extend([raw]*7)
             assert snapshot()["mV"]==str(mv)
+        samples.extend([3117]*7)
+        v.call("battery_tick")
         regs[0x55c]=0x1c
         samples.extend([3182]*7)
         assert snapshot()["estimated_pct"]=="unknown"
@@ -92,6 +94,7 @@ try:
                 report=bytes(v.cpu.mem_read(v.buffer,n)).decode()
                 assert "trim=37\n" in report and "state=cv-low\n" in report,report
                 assert f"cv_count={min(tick,10)}\n" in report,report
+                assert "reason=unplug" not in report,report
                 assert ("request=stop" in report)==(tick>=10),report
         print("ARM: board profile matches stock ADC replay, charger registers read-only")
         sys.exit(0)

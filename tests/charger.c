@@ -61,6 +61,7 @@ int main(void)
     b.external=1;
     unsigned start=UINT32_MAX-4000;
     charger_step(&c,&b,&r,start);
+    assert(c.reason==CR_NONE && c.request==CH_START);
     charger_step(&c,&b,&r,start+17999999u);
     assert(c.active);
     charger_step(&c,&b,&r,start+18000000u);

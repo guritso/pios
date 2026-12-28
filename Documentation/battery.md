@@ -301,3 +301,14 @@ in the existing battery command.
 - Run `make check-battery` and the board-profile ARM test above. The MMIO
   test rejects any writes to charger controls. Physical verification must
   distinguish flags and proposals from measured current and termination.
+
+### Physical release 8
+
+B7 staged the signed image to A and the A trial confirmed at 4537 ms.
+The passive driver reported offline, then powered, then cv-low. It
+requested stop after ten qualifying observations at cycle_ms=16021.
+Across 45 snapshots the trim remained 16, power_down=0 and cc_enabled=0.
+Unplug returned the monitor to offline, hold, cv_count=0. No real charge
+termination or physical recharge test was performed. The A8 display of
+reason retained unplug during the beginning of a new cycle. The follow-up
+source fix clears it and has host and ARM emulation coverage only.

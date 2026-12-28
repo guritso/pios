@@ -58,6 +58,7 @@ void charger_step(struct charge_cycle *c, const struct battery_sample *b,
         *c=(struct charge_cycle){.phase=CH_OFFLINE,.reason=CR_UNPLUG};
         return;
     }
+    if (c->reason==CR_UNPLUG) c->reason=CR_NONE;
     if (c->phase==CH_OV_BAT || c->phase==CH_OV_INPUT) { stop(c,CR_OV); return; }
     if (c->phase==CH_NO_PACK) { stop(c,CR_MISSING); return; }
     if (c->phase==CH_UNKNOWN || b->adc_state!=BAD_OK || b->mv<0) {
