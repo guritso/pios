@@ -249,7 +249,14 @@ NOR before writing the commit page. The scheduler runs between 4 KiB
 sector erases and 512-byte programming calls. Interrupts are masked during
 each controller operation. This can still cause pauses. The updater checks
 battery presence, valid ADC, estimated charge above 10% and overvoltage
-flags. A failed check aborts the operation. Normal power commands are
+flags. A failed check aborts the operation. On release 9, disconnect
+external power before invoking the update and keep it disconnected until
+verification finishes. The driver only estimates charge off the charger.
+Check `battery` for a numeric `estimated_pct` above 10 before updating.
+With external power, the VITA reported `estimated_pct=unknown` and
+returned `EAGAIN` after downloading the kernel, before erasing the slot.
+Already updated apps stay installed. Retry just `pkg -S kernel` after
+checking power and the synchronized catalog. Normal power commands are
 blocked while busy. A reboot drains storage and requests a watchdog reset.
 
 The star in bootctl output identifies the running kernel. Slot labels
