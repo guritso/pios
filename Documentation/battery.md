@@ -250,3 +250,22 @@ ADC 3181/3181/3182 gave 4065/4065/4066 mV. CTRL0/1/2 remained
 0x400/0x00e/0x000 in all three. The observed fine code differs from
 stock's software input 37. Neither actual current nor termination was
 measured. No charger control writes were performed.
+
+### Source of the stock CV code
+
+    uv run --with unicorn python -B tools/charger_trace.py ~/Documentos/vita
+
+On the hash-pinned physical RAM capture, the variant at 0x042b18c4
+is 0xa0002. NV item 0x190 at 0x042f33e4 has fallback 34 at +0x26.
+Stock initialization 0x1fa40 calls 0xa04a for this variant. The logical
+selector 0x12 maps through 0x2dcc6 to eFuse block 3. The path through
+0x9b8c, 0x2de4e and 0x2e096 selects the block and reads 0x82002000.
+0xa07c keeps the low six bits. Zero selects the NV fallback. 0x2b7a0
+saves the result at 0x042b38e4 and passes it to 0x3fa0a for CTRL0[11:6].
+0x2b63a uses the saved result again during charger initialization.
+
+The saved value is 37. The replay runs the actual Thumb selector with
+synthetic eFuse inputs, stubbing clock, read and charger hardware calls.
+Only low bits 37 reproduce that result. This is an inference from the
+stock initialization and capture, not an independent physical read of
+the fuses. No universal trim can be derived from this device.
