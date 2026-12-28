@@ -5,10 +5,10 @@ struct input_event { uint16_t type, key; uint32_t ms; };
 /* /dev/input0 ioctl: 1 event or 0 if none. Both event.ms and now_ms use
  * the same wrapping millisecond uptime clock. now_ms is always populated. */
 enum { INPUTIO_POLL = 0x4901, INPUTIO_ROUTING };
-enum { INPUT_ROUTE_HASH = 1u, INPUT_ROUTE_INTERRUPT = 2u, INPUT_ROUTE_FN = 4u, INPUT_ROUTE_TEXT = 8u };
+enum { INPUT_ROUTE_HASH = 1u, INPUT_ROUTE_INTERRUPT = 2u, INPUT_ROUTE_FN = 4u, INPUT_ROUTE_TEXT = 8u, INPUT_ROUTE_POWER = 16u };
 /* An unreserved system-modifier chord, delivered only to an opt-in owner.
  * The lower key value is unchanged. Reserved system chords never leak. */
-enum { INPUT_FN = 0x200u, INPUT_RED = 0x103u };
+enum { INPUT_FN = 0x200u, INPUT_RED = 0x103u, INPUT_POWER = 0x180u };
 struct input_poll { struct input_event event; uint32_t now_ms; };
 /* PiOS virtual keypad: one native-endian uint16_t logical key per write.
  * A successful write atomically queues a short press/release pair. */

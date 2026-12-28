@@ -826,6 +826,7 @@ static unsigned green_since;
 static unsigned char intercepted[128], raw_down[128];
 static int red_last, red_armed, red_used, modal_job;
 static unsigned red_since;
+static int power_recipient;
 /* Global virtual actions must run in the outer seat loop, not inside
  * an FD write syscall (launching a shortcut can load a new ELF). */
 static unsigned virtual_action;
@@ -1335,8 +1336,19 @@ void keyboard(void)
         gesture.key = 0;
         console_boot_handoff();
         if (pc_media || power_menu) end_modal();
-        modal_job = stop_graphics();
-        power_menu = 1; dirty = 1;
+        if (!locked && wm_owner && wm_owner == input_owner &&
+            (input_routing & INPUT_ROUTE_POWER) && !paused_owner(wm_owner)) {
+            power_recipient = wm_owner;
+            input_key(INPUT_POWER, 1);
+        } else {
+            modal_job = stop_graphics();
+            power_menu = 1; dirty = 1;
+        }
+    }
+    if (!red && power_recipient) {
+        if (power_recipient == input_owner && power_recipient == wm_owner)
+            input_key(INPUT_POWER, 0);
+        power_recipient = 0;
     }
     if (!red && red_last && red_armed && !red_used) red_short();
     red_last = red;

@@ -67,8 +67,8 @@ int input_text_target(struct uinput_target *target)
 
 int input_set_routes(int pid,unsigned flags)
 {
-    if(flags & ~(INPUT_ROUTE_HASH|INPUT_ROUTE_INTERRUPT|INPUT_ROUTE_FN|INPUT_ROUTE_TEXT))return -EINVAL_;
-    if(pid!=input_owner)return -EACCES_;
+    if(flags & ~(INPUT_ROUTE_HASH|INPUT_ROUTE_INTERRUPT|INPUT_ROUTE_FN|INPUT_ROUTE_TEXT|INPUT_ROUTE_POWER))return -EINVAL_;
+    if(pid!=input_owner || ((flags & INPUT_ROUTE_POWER) && pid!=wm_owner))return -EACCES_;
     if((input_routing^flags)&INPUT_ROUTE_TEXT)++text_generation;
     input_routing=flags;return 0;
 }
