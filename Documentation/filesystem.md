@@ -88,6 +88,39 @@ stores: one READY marker does not authorize changes in another.
   models are data. No unsigned post-install scripts, executable extraction,
   arbitrary SD aliases or new host dependency are required at runtime.
 
+## Coverage of the reference 29-entry catalog
+
+This audit used the signed catalog at serial 128. A new path in an SDK is
+not evidence that an installed older ELF stopped writing the old path.
+
+| Producer(s) | Result |
+|---|---|
+| `clima` 0.5.0 | Personal settings and A/B city records under XDG config, caches under XDG cache; highest valid generation selected, originals retained. |
+| `timesync` 0.4.0 | Global settings under /etc, own bounded diagnostic log under /var/log. A legacy supervisor capture uses a **different** .stdio.log, so two tasks do not open one FAT writer. |
+| `screenshot` 1.3.0, `files` 2.3.0, `desktop` 3.4.0 | Personal capture path, HOME navigation, XDG appearance; device/filesystem discovery and launcher resources remain independent of host tools. |
+| `monitor` 2.1.1, `system` 3.3.1, `terminal` 1.5.2, `nano` 1.4.0 | Shared account-aware GUI preferences; editor scratch is per-boot and does not leave paging files in the card root. An explicitly named document is not a migration target. |
+| `pkg` 1.4.1 | The resident and standalone versions report the same name/version through the registry; the signed override remains independently replaceable. Configuration has the canonical path and persistent manifests retain ownership and integrity. |
+| `rin` 0.15.0, `rin-service` 0.3.0 | New generic pair; private state and the independently verified existing identity require the separate protected migration. Never publish a device-specific ELF as a substitute. |
+| `tinystories` 1.1.0 | Exact optional model/tokenizer pair can be shared in /usr/share or live under XDG data. No forced download, host inference, bundled model or requirement that all users install it. |
+| `breakout`, `hud`, `morse`, `overlay-demo`, `sky`, `slalom`, `torus` | Device/GUI clients. Bundled game assets are internal to their package. No automatic persistent card-root store requiring a new package. |
+| `bench`, `coreutils`, `dash`, `hello`, `keytap`, `linkdata`, `pifetch`, `speedtest` | Diagnostics, shell, explicit operands, streams, /proc and/or self-contained link-test payload. Explicit operator-selected input/output is not silently redirected. |
+| `kernel` 12.1.0 | Signed NOR update. The card root is **not** the package installation location for the kernel. |
+
+No new versions are advertised merely to replace an unchanged executable.
+Read-only raw-card administration and explicit command operands remain
+supported. For audio, distinguish transient /dev input/output and an explicit
+recording destination from application-owned settings or caches. Never check
+a recording into either source repository.
+
+**Rollout order:** publish only the newer kernel on a catalog usable by older
+installations, confirm the successful A/B trial on hardware, then enable
+compatible application packages. The companion publisher's
+`publish --expect-serial N --only kernel` aborts if any other staged record
+changed. Keep the previous pool objects for clients holding the old signed
+index. As long as an old fallback can boot, do not migrate the shared Rin
+identity or switch the irreversible system layout. A private QA catalog or an
+emulator passing does not constitute a production publication.
+
 ## Stock System directory
 
 An empty listing and an old `rmdir: ENOTEMPTY` are not evidence of FAT
@@ -109,16 +142,15 @@ metadata read before claiming this particular directory's cause.
 
 ## Validation
 
-Run `make check-fhs-dirs` and `make check-sysconfig` in addition to the
-documented ARM storage, process, A/B, battery and PAN suites. Use disposable
-FAT images for reset/ENOSPC/collision tests. Separately record real handset
-slot, update phase, battery/external power, service health and post-boot
-confirmation. A signed file, CLI output saying "pending", and a successfully
-booted confirmed slot are **three distinct milestones**.
+Run `make check-fhs check-storage check-services check-sysconfig` in addition
+to the documented ARM process, memory-pressure, A/B, battery and PAN suites.
+`check-fhs` executes real ARM entry points against disposable FAT images for
+ownership, full-media conditions, quota accounting, crash recovery, SD claims
+and stock metadata; it never edits a real SD card. `make check-nor-builtins`
+on the approved board build checks the **existing** signed slot bound and
+executes the exact embedded ELF bytes, including shell profiles.
 
-
-For changes to the filesystem contract, run `make check-fhs check-storage
-check-services check-sysconfig` from the SDK. `check-fhs` executes code in
-the ARM simulator and uses disposable FAT images for ownership, full-media
-conditions, quota accounting, crash recovery, SD claims and stock metadata;
-it never accesses an attached handset or edits a real SD card.
+Separately record real handset slot, update phase, battery/external power,
+service health and post-boot confirmation. A signed file, CLI output saying
+“pending”, and a successfully booted confirmed slot are **three distinct
+milestones**.
