@@ -91,8 +91,12 @@ def sealed_agent(binary, expected):
     try:
         if os.write(fd, binary) != len(binary):
             raise IOError('short recovery image write')
-        fcntl.fcntl(fd, fcntl.F_ADD_SEALS, fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW |
-                    fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+        # Some Linux Python builds omit the names from <linux/fcntl.h>.
+        # Use the same Linux UAPI and fail closed if sealing is unsupported.
+        add_seals = getattr(fcntl, 'F_ADD_SEALS', 1024 + 9)
+        seals = (getattr(fcntl, 'F_SEAL_WRITE', 8) | getattr(fcntl, 'F_SEAL_GROW', 4) |
+                 getattr(fcntl, 'F_SEAL_SHRINK', 2) | getattr(fcntl, 'F_SEAL_SEAL', 1))
+        fcntl.fcntl(fd, add_seals, seals)
         os.lseek(fd, 0, os.SEEK_SET)
         yield Path('/proc/self/fd') / str(fd), fd
     finally:
