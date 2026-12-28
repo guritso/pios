@@ -206,6 +206,14 @@ check-emulator-ssh: pan-test-build emu-arm-clock
 check-fhs-dirs: legacy-arm
 	PIOS_ARM_BUILD=build-legacy uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/lazy_ro/run_existing.py tests/fhs_dirs.py
 
+.PHONY: check-fhs
+# Real ELF execution and FatFs on disposable images; no handset or live SD.
+check-fhs: check-fhs-dirs
+	@set -e; for test in fhs_runtime tmp_quota tmp_reaper fhs_stock sd_inbox; do \
+		PIOS_ARM_BUILD=build-legacy uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' \
+		python -B tests/lazy_ro/run_existing.py tests/$$test.py; \
+	done
+
 .PHONY: check-storage
 check-storage: legacy-arm verify build/hello.elf build/syscfg-fat.so
 	$(LEGACY_PY) tests/pkg_bootstrap.py

@@ -115,3 +115,10 @@ FAT images for reset/ENOSPC/collision tests. Separately record real handset
 slot, update phase, battery/external power, service health and post-boot
 confirmation. A signed file, CLI output saying "pending", and a successfully
 booted confirmed slot are **three distinct milestones**.
+
+
+For changes to the filesystem contract, run `make check-fhs check-storage
+check-services check-sysconfig` from the SDK. `check-fhs` executes code in
+the ARM simulator and uses disposable FAT images for ownership, full-media
+conditions, quota accounting, crash recovery, SD claims and stock metadata;
+it never accesses an attached handset or edits a real SD card.
