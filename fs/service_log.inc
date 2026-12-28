@@ -21,6 +21,7 @@ static int log_result(FRESULT fr)
      * sleep indefinitely in SYS_WRITE waiting for an unrelated fd. */
     return fr==FR_LOCKED||fr==FR_TIMEOUT ? -EBUSY_ : map_fr(fr);
 }
+#ifdef PIOS_PAN
 static int log_path_valid(const char *rooted)
 {
     static const char prefix[]="/var/log/";
@@ -32,6 +33,7 @@ static int log_path_valid(const char *rooted)
     memcpy(service,leaf,n-4);service[n-4]=0;
     return service_name_valid(service);
 }
+#endif
 static void log_child(char *dst,const char *path,const char *child)
 {
     strcpy(dst,path);strcat(dst,LOG_SUFFIX);strcat(dst,child);

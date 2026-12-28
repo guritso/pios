@@ -651,9 +651,14 @@ int fd_open(struct proc *p, const char *path, int flags)
 
     if (!path_allowed(p, rooted, want_write || (flags & (O_CREAT | O_TRUNC)))) return -EACCES_;
     if(flags&O_PIOS_SERVICE_LOG){
+#ifdef PIOS_PAN
         if(p->cred.uid || p->pid!=service_user_owner())return -EPERM_;
         if((flags&~FD_CLOEXEC)!=(O_WRONLY|O_CREAT|O_APPEND|O_PIOS_SERVICE_LOG) ||
            !log_path_valid(rooted))return -EINVAL_;
+#else
+        /* The legacy profile has no userspace service supervisor. */
+        return -ENOSYS_;
+#endif
     }
     if (!strcmp(rooted, UINPUT_DEVICE)) {
         if (flags & O_DIRECTORY) return -ENOTDIR_;
