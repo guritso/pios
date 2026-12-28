@@ -42,3 +42,27 @@ with tempfile.TemporaryDirectory() as temp, contextlib.redirect_stdout(io.String
         assert f.sent[-1]==host.REPLY.pack(0,0,0)
         assert host.REPLY.pack(host.ACK,3,host.SIZE) not in f.sent
 print('Host 4/4: two exact synthetic 4 MiB reads, bad CRC, wrong offset, unequal passes; no premature final ACK')
+
+# Reproduce a rebuild while waiting for a device. The uploader must receive
+# the original bytes even if the build pathname changes or disappears.
+import os
+import subprocess
+with tempfile.TemporaryDirectory() as folder:
+    path = Path(folder) / 'agent.bin'
+    path.write_bytes(data)
+    expected = hashlib.sha256(data).hexdigest()
+    with host.sealed_agent(path.read_bytes(), expected) as (pinned, fd):
+        path.write_bytes(b'rebuilt')
+        assert subprocess.check_output(['cat', pinned], pass_fds=(fd,)) == data
+        try:
+            os.pwrite(fd, b'x', 0)
+        except PermissionError:
+            pass
+        else:
+            raise AssertionError('agent was mutable')
+    try:
+        with host.sealed_agent(path.read_bytes(), expected):
+            raise AssertionError('accepted wrong digest')
+    except ValueError:
+        pass
+print('Sealed agent: replacement ignored, writes and wrong digest rejected')

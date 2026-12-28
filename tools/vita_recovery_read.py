@@ -1,6 +1,8 @@
 """Fixed read-only USB recovery protocol: two full NOR reads, CRC per block,
 private host files, SHA256 *and* byte equality before final ACK. No write command."""
 import argparse
+from contextlib import contextmanager
+import fcntl
 import hashlib
 import os
 from pathlib import Path
@@ -80,6 +82,23 @@ class Bulk:
         if self.dev.write(0x02,data,timeout=5000)!=len(data):
             raise IOError('short USB write')
 
+@contextmanager
+def sealed_agent(binary, expected):
+    """Pin the validated bytes across the USB wait and spd_dump exec."""
+    if not binary or len(binary) >= 0x100000 or hashlib.sha256(binary).hexdigest() != expected:
+        raise ValueError('recovery binary hash mismatch')
+    fd = os.memfd_create('pios-recovery', os.MFD_ALLOW_SEALING | os.MFD_CLOEXEC)
+    try:
+        if os.write(fd, binary) != len(binary):
+            raise IOError('short recovery image write')
+        fcntl.fcntl(fd, fcntl.F_ADD_SEALS, fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW |
+                    fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL)
+        os.lseek(fd, 0, os.SEEK_SET)
+        yield Path('/proc/self/fd') / str(fd), fd
+    finally:
+        os.close(fd)
+
+
 def physical(out,image,expected,port):
     import usb.core,usb.util
     root=Path(__file__).resolve().parents[1]
@@ -91,8 +110,7 @@ def physical(out,image,expected,port):
     image=image.resolve(strict=True)
     elf=image.with_suffix('.elf')
     binary=image.read_bytes()
-    if not binary or len(binary)>=0x100000 or hashlib.sha256(binary).hexdigest()!=expected:
-        raise ValueError('recovery binary hash mismatch')
+    if not binary or len(binary)>=0x100000:raise ValueError('invalid recovery size')
     with tempfile.TemporaryDirectory() as folder:
         check=Path(folder)/'check.bin'
         subprocess.run(['llvm-objcopy','-O','binary',elf,check],check=True)
@@ -106,7 +124,7 @@ def physical(out,image,expected,port):
         if any(line.endswith(' '+symbol) for line in syms.splitlines()):raise ValueError('unexpected mutation symbol')
     if out.exists():raise FileExistsError('require fresh private output directory')
     tools=Path.home()/'VITA-IV/projetos/02-monitor-pc/bin'
-    with usb_lock():
+    with sealed_agent(binary,expected) as (pinned,fd), usb_lock():
         nodes=devices()
         if len(nodes)>1:raise RuntimeError('multiple devices')
         old=device_id(nodes[0]) if nodes else None
@@ -121,7 +139,7 @@ def physical(out,image,expected,port):
                 break
             time.sleep(.08)
         else:raise RuntimeError('fresh USB connection timeout')
-        upload_ram(tools,image,expected=chosen)
+        upload_ram(tools,pinned,expected=chosen,pass_fds=(fd,))
         till=time.monotonic()+8
         while time.monotonic()<till:
             devs=list(usb.core.find(find_all=True,idVendor=0x1782,idProduct=0x4d00))

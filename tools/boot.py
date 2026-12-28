@@ -45,7 +45,7 @@ def device_id(node):
     return f"{node.name}:{(node / 'busnum').read_text().strip()}:{(node / 'devnum').read_text().strip()}"
 
 
-def upload_ram(tools, image, expected=None):
+def upload_ram(tools, image, expected=None, *, pass_fds=()):
     print("With the VITA powered off, hold 1 and connect USB", flush=True)
     while not (nodes := devices()):
         if expected:
@@ -72,7 +72,7 @@ def upload_ram(tools, image, expected=None):
     ]
     try:
         result = subprocess.run(command, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, timeout=45, check=False)
+                                stderr=subprocess.STDOUT, timeout=45, check=False, pass_fds=pass_fds)
         output, failed = result.stdout, bool(result.returncode)
     except subprocess.TimeoutExpired as error:
         output, failed = error.stdout or b"", True
