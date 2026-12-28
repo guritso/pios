@@ -406,3 +406,17 @@ PiOS boot, see [vita-recovery-readonly.md](vita-recovery-readonly.md).
 The physically tested FDL1 RAM agent provides a blue progress display
 and two CRC/SHA256-checked full reads. It has no flash/SD writing or
 reset operation. Keep the existing factory writer separate.
+
+### Selection failure
+
+If selection cannot find a verified stable slot, the watchdog cannot be
+stopped, or the rollback does not return the verified fallback, the loader
+reports the corresponding error on a panel with successful splash setup.
+The screen directs the owner to the ROM USB recovery procedure. It does
+not initiate a transfer or attempt repairs. On a missing or failed panel
+the loader halts without retrying display initialization.
+
+The error renderer and glyphs execute from the mapped NOR section after
+the copied stage. Normal boot does not draw an error frame or wait for
+input. The cold stage copies four sequential words per iteration. The
+linker pads the stage to a multiple of 16 bytes.

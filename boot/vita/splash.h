@@ -12,3 +12,6 @@ struct vita_boot_timing {
     uint32_t copies,slot,release,auth_ms,copy_ms,hash_ms;
 };
 #define VITA_TIMING ((volatile struct vita_boot_timing *)(uintptr_t)VITA_TIMING_ADDR)
+
+enum { VITA_NO_BANK, VITA_WATCHDOG, VITA_ROLLBACK };
+__attribute__((noreturn,cold)) void vita_boot_failure(unsigned reason);

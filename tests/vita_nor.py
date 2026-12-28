@@ -212,6 +212,25 @@ class Reset(unittest.TestCase):
         self.assertIn(0x11,board.lcm_cmds)
         self.assertIn(0x29,board.lcm_cmds)
 
+    def test_failed_banks_show_recovery_without_flash_writes(self):
+        image=compose(self.stock,self.loader,ab.EMPTY,ab.EMPTY)
+        board=Board(image,panel_id=0x7c89f0)
+        # Bounded execution includes the final halt loop.
+        board.cpu.emu_start(0,RAM,count=16000000)
+        self.assertNotEqual(board.cpu.reg_read(UC_ARM_REG_PC),RAM)
+        self.assertEqual(board.write_requests,0)
+        self.assertEqual(board.flash,image)
+        self.assertEqual(board.word(HANDOFF+0x30),0)
+        self.assertEqual(len(board.panel_bytes),2*128*160*2)
+        error=board.panel_bytes[128*160*2:]
+        # Red title, white reason and USB recovery instructions.
+        for line in range(1,6):
+            pixels=[int.from_bytes(error[i:i+2],'big') for x in range(160)
+                    for y in range(line*16,line*16+12)
+                    for i in [2*(128*x+127-y)]]
+            self.assertGreater(sum(bool(v) for v in pixels),100)
+            self.assertEqual(any(v&0x7ff for v in pixels),line!=1)
+
     def test_unknown_panel_fails_open(self):
         board=Board(self.fixture(),panel_id=0x111111)
         self.assertEqual(board.boot(),(0x56414233,2))

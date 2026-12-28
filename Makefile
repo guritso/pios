@@ -320,7 +320,7 @@ ab-verifier: | build
 # Independent reset image. No deployment or device access from these rules.
 VITA_OUT = build-vita
 VITA_CC = clang --target=arm-none-eabi -march=armv5te -marm -Oz -ffreestanding -fno-builtin -fdata-sections -ffunction-sections -I. -I$(VITA_OUT)
-VITA_LOADER = $(addprefix $(VITA_OUT)/,reset.o cold.o stage.o splash.o watchdog.o nor.o ab.o monocypher.o)
+VITA_LOADER = $(addprefix $(VITA_OUT)/,reset.o cold.o stage.o splash.o failure.o watchdog.o nor.o ab.o monocypher.o)
 .PHONY: vita-loader vita-kernel FORCE_PUBLIC
 $(VITA_OUT):
 	mkdir -p $@
@@ -332,6 +332,7 @@ $(VITA_OUT)/nor.o: boot/vita/sfc_command.h boot/vita/sfc_poll.h boot/vita/sr_vol
 $(VITA_OUT)/cold.o: vendor/fpdoom/fpdoom/init_sc6531e.h
 $(VITA_OUT)/splash.o: boot/vita/splash.h drivers/video/boot-logo-render.h drivers/video/boot-logo.h vendor/fpdoom/fpdoom/lcd_vita_iv.h
 $(VITA_OUT)/stage.o: boot/vita/splash.h
+$(VITA_OUT)/failure.o: boot/vita/splash.h drivers/video/font.h
 $(VITA_OUT)/%.o: boot/vita/%.c boot/vita/board.h boot/ab.h | $(VITA_OUT)
 	$(VITA_CC) -Wall -Wextra -Werror -c $< -o $@
 $(VITA_OUT)/reset.o: boot/vita/reset.s | $(VITA_OUT)

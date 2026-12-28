@@ -52,13 +52,13 @@ void stage(void)
     int writable=!nor_probe();
     VITA_TIMING->probe=vita_boot_ms();
     int selected=ab_load_boot_observed(&device,(void *)KERNEL_BASE,SLOT_SIZE,&version,&good,boot_observe);
-    if(selected<0) goto halt;
+    if(selected<0) vita_boot_failure(VITA_NO_BANK);
     int trial=selected!=good;
     if(trial && (!writable || boot_watchdog(1))){
-        if(boot_watchdog(0)) goto halt;
+        if(boot_watchdog(0)) vita_boot_failure(VITA_WATCHDOG);
         int fallback;
         selected=ab_load_boot_observed(&device,(void *)KERNEL_BASE,SLOT_SIZE,&version,&fallback,boot_observe);
-        if(selected!=good) goto halt;
+        if(selected!=good) vita_boot_failure(VITA_ROLLBACK);
         trial=0;
     }
     REG32(0x143b0000)=BOOT_MAGIC | selected | (trial<<1);
@@ -69,6 +69,4 @@ void stage(void)
     VITA_TIMING->handoff=vita_boot_ms();
     VITA_TIMING->magic=VITA_TIMING_MAGIC;
     jump_kernel();
-halt:
-    for(;;) __asm__ volatile("nop");
 }

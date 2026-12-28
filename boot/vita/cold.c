@@ -31,7 +31,11 @@ void cold(void)
     REG32(KERNEL_BASE+0x200000)=0xaa55aa55;
     if(REG32(KERNEL_BASE)!=0x55aa55aa || REG32(KERNEL_BASE+0x200000)!=0xaa55aa55) stop();
     const volatile uint32_t *src=(void *)(NOR_MAP+(uintptr_t)__stage_src);
-    for(uint32_t *p=__stage;p<__stage_end;p++) *p=*src++;
+    /* The linker pads the stage to a whole four-word group. Keep the
+     * NOR reads ordered and amortize the loop branch over 16 bytes. */
+    for(uint32_t *p=__stage;p<__stage_end;p+=4,src+=4){
+        p[0]=src[0]; p[1]=src[1]; p[2]=src[2]; p[3]=src[3];
+    }
     for(uint32_t *p=__zero;p<__zero_end;p++) *p=0;
     /* Finish the copy before fetching from PSRAM. Keep data uncached
      * for NOR status and marker reads. The kernel invalidates I-cache
