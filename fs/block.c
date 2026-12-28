@@ -32,11 +32,13 @@ static unsigned sparse_count(unsigned drive)
 static BYTE *nv_overlay[(NV_SECTORS+PAGE_SECTORS-1)/PAGE_SECTORS];
 static BYTE nv_dirty[(NV_SECTORS+7)/8];
 static int sd_failed, counted_sd;
+static unsigned sd_write_serial; /* metadata proof is invalidated by SD mutations */
 static int tmp_sd_guard;
 static const char *policy_guard;
 static DIR tmp_container, tmp_session;
 static unsigned tmp_next;
 static int tmp_scanning;
+static int gc_running(void);
 #ifdef __arm__
 static int boot_sd_state, boot_tmp_pending;
 #endif
@@ -674,6 +676,7 @@ DRESULT disk_read(BYTE d, BYTE *buf, LBA_t sector, UINT count)
 
 DRESULT disk_write(BYTE d, const BYTE *buf, LBA_t sector, UINT count)
 {
+    if (d==SD) ++sd_write_serial;
     if (d == STOCK)
         return RES_WRPRT;
     if (!valid(d, sector, count))
@@ -752,6 +755,7 @@ static const char tmp_owner[]="PiOS temporary volume v1\r\n";
 
 const char *tmp_sd_path(void) { return tmp_native[0] ? tmp_native : NULL; }
 int tmp_mount_pending(void) { return tmp_scanning; }
+int tmp_cleanup_pending(void) { return gc_running(); }
 
 static int sd_volume_busy(unsigned drive)
 {
@@ -779,6 +783,13 @@ static int ram_has_files(void)
 static int tmp_check_owner(int creating)
 {
     static FIL file;
+    if (!creating) {
+        FILINFO info;
+        FRESULT st=f_stat(tmp_owner_path,&info);
+        if (st) return st==FR_NO_FILE ? -EEXIST_ : fs_errno(st);
+        if ((info.fattrib&(AM_DIR|AM_HID|AM_SYS|AM_RDO)) || info.altname[0] ||
+            strcmp(info.fname,"OWNER.PIO")) return -EEXIST_;
+    }
     FRESULT fr=f_open(&file,tmp_owner_path,creating ? FA_WRITE|FA_CREATE_NEW : FA_READ);
     if (fr) return !creating && fr == FR_NO_FILE ? -EEXIST_ : fs_errno(fr);
     UINT n=0;
@@ -812,10 +823,17 @@ static unsigned tmp_index(const char *name)
     return n+1;
 }
 
+#include "tmp_reaper.inc"
+
 static int tmp_scan_end(int err)
 {
-    (void)f_closedir(&tmp_container);
-    tmp_scanning = tmp_sd_guard = 0;
+    tmp_scanning=0;
+    /* A full card must not strand recovery: keep RAM /tmp active while
+     * attempting to collect previously marked sessions in the background. */
+    if (err!=-ENOSPC_ || !gc_start()) {
+        (void)f_closedir(&tmp_container);
+        tmp_sd_guard=0;
+    }
     if (err) klog("/tmp", "SD mount", errno_text(err));
 #ifdef __arm__
     if (boot_tmp_pending) {
@@ -837,6 +855,9 @@ static int tmp_scan_step(void)
         if (fr) return tmp_scan_end(fs_errno(fr));
         if (info.fname[0]) {
             unsigned a = tmp_index(info.fname), b = tmp_index(info.altname);
+            /* Reserve orphan marker numbers after interruption between
+             * removing the expired directory and its companion file. */
+            if (info.fname[0]=='M') { info.fname[0]='T'; a=tmp_index(info.fname); }
             if (a > tmp_next) tmp_next = a;
             if (b > tmp_next) tmp_next = b;
             continue;
@@ -853,6 +874,11 @@ static int tmp_scan_step(void)
         if (fr) return tmp_scan_end(fr == FR_DENIED ? -ENOSPC_ : fs_errno(fr));
         fr = f_opendir(&tmp_session, path);
         if (fr) return tmp_scan_end(fs_errno(fr));
+        fr=tmp_marker(tmp_next,tmp_session.obj.sclust,1);
+        if (fr) {
+            (void)f_closedir(&tmp_session);
+            return tmp_scan_end(fr==FR_DENIED ? -ENOSPC_ : fs_errno(fr));
+        }
         strcpy(tmp_native, path);
         f_mount(NULL, "0:", 0);
         for (unsigned i = 0; i < RAM_BLOCKS; ++i) ram_release(RAM,i);
@@ -868,6 +894,7 @@ static int tmp_scan_step(void)
         /* The userspace dependency includes the restored /bin bindings,
          * not merely completion of directory enumeration. */
         tmp_scanning = 0;
+        (void)gc_start();
 #ifdef __arm__
         proc_storage_wake();
 #endif
@@ -882,6 +909,7 @@ __attribute__((noinline,used)) int tmp_mount_sd(void)
 {
     if (tmp_native[0]) return sd_failed ? -EIO_ : 0;
     if (tmp_scanning) return 1;
+    if (gc_running()) return -EBUSY_;
     if (copy_busy() || sd_volume_busy(RAM)) return -EBUSY_;
     int err=ram_has_files();
     if (err) return err > 0 ? -EBUSY_ : err;
@@ -930,10 +958,11 @@ int tmp_umount(void)
         klog("/tmp", "SD scan", "cancelled");
         return 0;
     }
-    if (!tmp_native[0]) return 0;
+    if (!tmp_native[0]) { gc_stop(); return 0; }
     if (copy_busy() || sd_volume_busy(SD)) return -EBUSY_;
     if (bin_tmp_detach()) return -EBUSY_;
     repo_detach();
+    gc_stop();
     (void)f_closedir(&tmp_session);
     (void)f_closedir(&tmp_container);
     tmp_native[0]=0;
@@ -973,6 +1002,7 @@ void disk_scan_tick(void)
         tmp_scan_step();
         return;
     }
+    if (gc_running() && !copy_busy()) gc_step();
     FATFS *fs = &volumes[SD];
     if (!scan_entry || copy_busy())
         return;

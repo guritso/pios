@@ -226,7 +226,7 @@ int vfs_tmp_protected(const char *rooted)
         }
         if (!protected[i][j] && (!p[j] || p[j]=='/')) return 1;
     }
-    return (tmp_sd_path() || tmp_mount_pending()) && tmp_sd_reserved(rooted);
+    return (tmp_sd_path() || tmp_mount_pending() || tmp_cleanup_pending()) && tmp_sd_reserved(rooted);
 }
 
 /* FAT directory locks do not pin all ancestors. Allow creating a missing

@@ -4217,6 +4217,105 @@ FRESULT f_write (
 
 
 
+/* PiOS: validate a *closed-world, expired* scratch file while holding the
+ * FatFs write lock. No shortcuts based on size alone: do not free a corrupt
+ * chain whose on-disk length disagrees with the directory entry. Advance at
+ * most eight FAT links in one scheduler turn. Remember up to 15 verified
+ * batches of tail clusters; the caller truncates and syncs one batch per
+ * turn. Never extend or copy a file and do not persist guessed extents. */
+static int gc_eoc(FATFS *fs,DWORD next)
+{
+	return next >= (fs->fs_type==FS_FAT12 ? 0xFF8u :
+	                fs->fs_type==FS_FAT16 ? 0xFFF8u : 0x0FFFFFF8u);
+}
+
+/* Read-only FAT entry for the bounded ownership preflight. Always pass
+ * through the normal guarded disk_read, never inspect file contents. */
+FRESULT f_gc_entry(FATFS *fs,DWORD cluster,DWORD *value)
+{
+	if (!fs || fs->fs_type<FS_FAT12 || fs->fs_type>FS_FAT32 ||
+	    cluster<2 || cluster>=fs->n_fatent) return FR_INT_ERR;
+	FFOBJID obj={0}; obj.fs=fs;
+	*value=get_fat(&obj,cluster);
+	return *value==0xFFFFFFFFu ? FR_DISK_ERR : FR_OK;
+}
+
+FRESULT f_gc_tail(FIL *fp, FF_GC_WALK *walk, int *action)
+{
+	FATFS *fs; FRESULT res=validate(&fp->obj,&fs);
+	if (res!=FR_OK) return res;
+	if (!(fp->flag&FA_WRITE) || fp->err || fs->fs_type>FS_FAT32)
+		LEAVE_FF(fs,FR_INVALID_OBJECT);
+	const DWORD bcs=fs->csize*(DWORD)SS(fs);
+	DWORD n=fp->obj.objsize ? (fp->obj.objsize-1)/bcs+1 : 0;
+	if (n>=fs->n_fatent) LEAVE_FF(fs,FR_INT_ERR);
+	*action=FF_GC_MORE;
+	if (!n) {
+		if (fp->obj.sclust!=0) LEAVE_FF(fs,FR_INT_ERR);
+		*action=FF_GC_UNLINK;
+		LEAVE_FF(fs,FR_OK);
+	}
+	if (!walk->trims) {
+		if (!walk->index) walk->next=fp->obj.sclust;
+		for (unsigned i=0;i<8 && walk->index<n;i++) {
+			DWORD cl=walk->next;
+			if (cl<2 || cl>=fs->n_fatent) LEAVE_FF(fs,FR_INT_ERR);
+			DWORD next=get_fat(&fp->obj,cl);
+			if (next==0xFFFFFFFFu) LEAVE_FF(fs,FR_DISK_ERR);
+			++walk->index;
+			if (!(walk->index%8)) walk->anchors[(walk->index/8)%16]=cl;
+			if (walk->index==n) {
+				if (!gc_eoc(fs,next)) LEAVE_FF(fs,FR_INT_ERR);
+			} else if (next<2 || next>=fs->n_fatent) LEAVE_FF(fs,FR_INT_ERR);
+			walk->next=next;
+		}
+		if (walk->index<n) LEAVE_FF(fs,FR_OK);
+		walk->index=0;
+		if (n<=8) { *action=FF_GC_UNLINK; LEAVE_FF(fs,FR_OK); }
+		walk->trims=(n-1)/8;
+		if (walk->trims>15) walk->trims=15;
+	}
+	DWORD keep=(n-1)/8*8;
+	if (!keep) LEAVE_FF(fs,FR_INT_ERR);
+	fp->fptr=(FSIZE_t)keep*bcs;
+	fp->clust=walk->anchors[(keep/8)%16];
+	fp->sect=0;
+	--walk->trims;
+	*action=FF_GC_TRIM;
+	LEAVE_FF(fs,FR_OK);
+}
+
+/* Confirm '.' and '..' link to the directory we actually opened and the
+ * parent already held by the walker. Refuse giant, cyclic, reserved and
+ * bad directory chains rather than hiding a long scan in f_readdir/unlink. */
+FRESULT f_gc_directory(DIR *dp, DWORD parent)
+{
+	FATFS *fs; FRESULT res=validate(&dp->obj,&fs);
+	if (res!=FR_OK) return res;
+	DWORD cl=dp->obj.sclust;
+	if (cl<2 || cl>=fs->n_fatent || cl==parent || fs->fs_type>FS_FAT32)
+		LEAVE_FF(fs,FR_INT_ERR);
+	LBA_t start=clst2sect(fs,cl);
+	if (!start) LEAVE_FF(fs,FR_INT_ERR);
+	res=move_window(fs,start);
+	if (res!=FR_OK) LEAVE_FF(fs,res);
+	if (memcmp(fs->win,".          ",11) || fs->win[DIR_Attr]!=AM_DIR ||
+	    ld_clust(fs,fs->win)!=cl || memcmp(fs->win+SZDIRE,"..         ",11) ||
+	    fs->win[SZDIRE+DIR_Attr]!=AM_DIR || ld_clust(fs,fs->win+SZDIRE)!=parent)
+		LEAVE_FF(fs,FR_INT_ERR);
+	DWORD bytes=fs->csize*(DWORD)SS(fs);
+	DWORD limit=65536u/bytes;
+	if (limit>16) limit=16;
+	for (DWORD i=0;i<limit;i++) {
+		DWORD next=get_fat(&dp->obj,cl);
+		if (next==0xFFFFFFFFu) LEAVE_FF(fs,FR_DISK_ERR);
+		if (gc_eoc(fs,next)) LEAVE_FF(fs,FR_OK);
+		if (next<2 || next>=fs->n_fatent) LEAVE_FF(fs,FR_INT_ERR);
+		cl=next;
+	}
+	LEAVE_FF(fs,FR_DENIED);
+}
+
 /* PiOS: map an existing aligned span of an exclusively held, synced
  * swap file. Never extend a chain or follow a guessed physical extent.
  * A zero sector indicates that the caller must use ordinary FatFs I/O. */

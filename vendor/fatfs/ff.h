@@ -323,6 +323,13 @@ typedef enum {
 /*--------------------------------------------------------------*/
 
 FRESULT f_swap_extent (FIL*, FSIZE_t, UINT, LBA_t*);
+/* PiOS maintenance on a marked stale temporary tree (FAT12/16/32 only). */
+typedef struct { DWORD index, next, anchors[16]; UINT trims; } FF_GC_WALK;
+enum { FF_GC_MORE, FF_GC_TRIM, FF_GC_UNLINK };
+FRESULT f_gc_tail (FIL*, FF_GC_WALK*, int*);
+FRESULT f_gc_directory (DIR*, DWORD parent);
+FRESULT f_gc_entry (FATFS*, DWORD cluster, DWORD* value);
+
 FRESULT f_open (FIL* fp, const TCHAR* path, BYTE mode);				/* Open or create a file */
 FRESULT f_close (FIL* fp);											/* Close an open file object */
 FRESULT f_read (FIL* fp, void* buff, UINT btr, UINT* br);			/* Read data from the file */
