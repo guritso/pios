@@ -3,6 +3,7 @@
 #include "pios.h"
 #include "pios/net.h"
 #include "pios/battery.h"
+#include "pios/charger.h"
 #include "pios/bin.h"
 #include "pios/storage.h"
 #ifndef __arm__
@@ -108,6 +109,8 @@ __attribute__((noinline, used)) void shell(enum terminal tty, const char *input,
         sprintf(out, "%u ms", uptime_ms);
     else if (IS("free") || (IS("cat") && !strcmp(arg, "/proc/meminfo")))
         meminfo(out);
+    else if (IS("cat") && !strcmp(arg, "/proc/charger"))
+        charger_snapshot(out,CHARGER_TEXT_CAP);
     else if ((IS("battery") && (!*arg || !strcmp(arg, "status"))) ||
              (IS("cat") && !strcmp(arg, "/proc/battery")))
         battery_snapshot(out);

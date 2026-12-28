@@ -269,3 +269,35 @@ synthetic eFuse inputs, stubbing clock, read and charger hardware calls.
 Only low bits 37 reproduce that result. This is an inference from the
 stock initialization and capture, not an independent physical read of
 the fuses. No universal trim can be derived from this device.
+
+## Charger observation driver
+
+Use `cat /proc/charger` and `dmesg`. The ARM scheduler samples at most
+once per second, sharing an ADC acquisition with the five-second gauge
+when both are due. The report is cached and immutable per open. Reading
+it more often does not affect the timeout or CV count. The driver logs
+transitions. Unsampled systems return unknown. Numeric -1 indicates an
+unavailable field. Control registers are decimal here and hexadecimal
+in the existing battery command.
+
+- mode=observe means no charger control writes. state reports hardware
+  observations. powered does not imply a positive net current. precharge-range
+  describes the low-voltage startup range managed by hardware. cc-enabled
+  reflects the CC enable bit. Only cv-low is directly indicated, not the
+  complete CV phase. Standby denotes a set power-down bit.
+- request and reason describe policy decisions only. A stop request does
+  not establish that the cell is full or that the charger stopped. The
+  timeout starts with observation of an active cycle, not cable insertion
+  while the system was off. Read failures and missing batteries inhibit
+  the policy. Faults latch until unplug. Neither temperature nor charge
+  current is measured.
+- The stock 0x2b4fa threshold is ten qualifying samples, even if interleaved.
+  The stock profile at 0x042b3980 supplies 18000 seconds and 4160 mV.
+  Unlike stock periodic forced power-down for measurements, this monitor
+  never changes PMU state. It uses elapsed time rather than callback count,
+  does not assume a stop occurred, and only proposes restart after observing
+  standby following CV termination and a valid reading at or below the
+  threshold. This conservative model does not implement stock fault recovery.
+- Run `make check-battery` and the board-profile ARM test above. The MMIO
+  test rejects any writes to charger controls. Physical verification must
+  distinguish flags and proposals from measured current and termination.

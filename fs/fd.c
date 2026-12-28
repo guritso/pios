@@ -12,6 +12,7 @@
 #include "pios/overlay.h"
 #include "pios/bin.h"
 #include "pios/battery.h"
+#include "pios/charger.h"
 #include "pios/console_actions.h"
 #include "pios/fd.h"
 #include "pios/proc.h"
@@ -447,6 +448,7 @@ static int virtual_kind(const char *rooted)
         return INFO_KMSG;
     if (!strcmp(rooted, "/proc/console-actions"))
         return INFO_CONSOLE_ACTIONS;
+    if (!strcmp(rooted, "/proc/charger")) return INFO_CHARGER;
     if (!strcmp(rooted, "/proc/battery"))
         return INFO_BATTERY;
 #ifdef PIOS_PAN
@@ -816,6 +818,7 @@ int fd_open(struct proc *p, const char *path, int flags)
             return fd;
         memset(v, 0, sizeof *v);
         if (kind == INFO_SDIO || kind == INFO_MEMSTAT || kind == INFO_STATUS || kind == INFO_CONSOLE_ACTIONS || kind == INFO_BATTERY
+            || kind == INFO_CHARGER
 #ifdef PIOS_PAN
             || kind == INFO_AUDIO
 #endif
@@ -824,7 +827,8 @@ int fd_open(struct proc *p, const char *path, int flags)
                max-sized array would burden every open(), including device
                opens on a 4 KiB SVC stack. Duplicated FDs share this immutable
                result; separate opens never share mutable scratch storage. */
-            unsigned cap = kind == INFO_STATUS ? 192 : kind == INFO_BATTERY ? BATTERY_TEXT_CAP :
+            unsigned cap = kind == INFO_CHARGER ? CHARGER_TEXT_CAP :
+                           kind == INFO_STATUS ? 192 : kind == INFO_BATTERY ? BATTERY_TEXT_CAP :
 #ifdef PIOS_PAN
                            kind == INFO_AUDIO ? AUDIO_STATS_CAP :
 #endif
@@ -850,6 +854,7 @@ int fd_open(struct proc *p, const char *path, int flags)
                 }
                 v->snapshot_len = len;
             } else v->snapshot_len = kind == INFO_STATUS ? proc_status_snapshot(status_target, v->snapshot, cap) :
+                              kind == INFO_CHARGER ? charger_snapshot(v->snapshot, cap) :
                               kind == INFO_BATTERY ? battery_snapshot(v->snapshot) :
 #ifdef PIOS_PAN
                               kind == INFO_AUDIO ? audio_snapshot(v->snapshot, cap) :
@@ -1202,7 +1207,7 @@ static int fd_getdents_meta(struct proc *p, int fd, char *name, uint32_t cap, in
     if (d->kind != KDIR_FAT) {
         static const char *const root_names[] = {"tmp", "sd", "internal", "stock", "proc", "bin", "etc", "dev", "root", "usr", "var", "boot", "home", "mnt"};
         static const char *const proc_names[] = {"version", "uptime", "meminfo", "memstat", "sdio",
-                                                 "tasks",   "net",    "kmsg", "console-actions", "battery"
+                                                 "tasks",   "net",    "kmsg", "console-actions", "battery", "charger"
 #ifdef PIOS_PAN
                                                  , "audio"
 #endif

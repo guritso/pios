@@ -3,6 +3,7 @@
 #include "pios.h"
 #include "pios/battery.h"
 #include "battery_internal.h"
+#include "charger.h"
 #include "gauge.h"
 #include "../mtd/flash_ro.h"
 #include "../mtd/nv.h"
@@ -360,7 +361,19 @@ __attribute__((noinline)) void battery_tick(void)
 {
     if (platform!=VITA_BOARD) return;
     uint32_t now=sys_timer_ms();
-    if ((int32_t)(now-next_sample)<0) return;
+    static uint32_t last_monitor;
+    static int monitoring;
+    int poll=!monitoring || now-last_monitor>=1000;
+    int gauge_due=(int32_t)(now-next_sample)>=0;
+    if (!poll && !gauge_due) return;
+    struct battery_sample s;
+    read_sample(&s);
+    if (poll) {
+        monitoring=1;
+        last_monitor=now;
+        charger_observe(&physical,&s,now);
+    }
+    if (!gauge_due) return;
     next_sample=now+5000;
     if (!gauge.info.full_mv) {
         char buf[5];
@@ -368,8 +381,6 @@ __attribute__((noinline)) void battery_tick(void)
         if (n==-EBUSY_) return;
         gauge_reference(&gauge,gauge_parse(buf,n));
     }
-    struct battery_sample s;
-    read_sample(&s);
     int valid=s.adc_state==BAD_OK && s.percent>=0;
     unsigned mv=gauge_feed(&gauge,now,valid,s.external,s.mv);
     if (mv) gauge_save(mv);
@@ -428,10 +439,11 @@ __attribute__((noinline)) unsigned battery_snapshot(char out[BATTERY_TEXT_CAP])
 #endif
         }
         /* Snapshot only on explicit reads, outside the ADC timing budget. */
+        struct charger_regs regs;
+        charger_read(&physical,&regs);
         for (unsigned i=0; i<3; ++i) {
-            unsigned value;
-            if (adi_read_bounded(0x550+4*i,&value) && value!=0xffff)
-                n += (unsigned)sprintf(out+n,"chgr_ctrl%u=0x%x\n",i,value);
+            if (regs.ctrl[i]>=0)
+                n += (unsigned)sprintf(out+n,"chgr_ctrl%u=0x%x\n",i,(unsigned)regs.ctrl[i]);
             else n += (unsigned)sprintf(out+n,"chgr_ctrl%u=unknown\n",i);
         }
     }

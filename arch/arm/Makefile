@@ -2,6 +2,7 @@ NAME = pios
 OBJDIR = arm
 vpath %.c ../drivers/tty ../drivers/input ../init ../kernel ../mm ../usr ../drivers ../drivers/mmc ../drivers/mtd ../vendor/fatfs ../drivers/bluetooth ../net/bluetooth ../net ../fs ../crypto ../arch/arm
 vpath %.s ../arch/arm
+vpath charger.c ../drivers/power
 vpath battery.c ../drivers/power
 vpath vibrator.c ../drivers/power
 vpath windows.c ../drivers/video
@@ -14,7 +15,7 @@ LEGACY_REMOTE = remote.o
 endif
 APP_OBJS1 = $(addprefix arm/app/,main.o heap.o page.o oom_kill.o proc.o proc_status.o restrict.o cred.o permission.o pty.o swap.o mmu.o trap.o update.o bluetooth.o $(LEGACY_CHANNEL) sched.o log.o shell.o time.o block.o bin.o vfs.o fstab.o fd.o copy.o nv.o media.o sd_ro.o ff.o ffunicode.o $(LEGACY_REMOTE) queue.o repository.o package.o monocypher.o console.o events.o)
 SH_ELF = arm/sh_user.elf
-APP_OBJS1 += arm/app/battery.o arm/app/vibrator.o
+APP_OBJS1 += arm/app/battery.o arm/app/charger.o arm/app/vibrator.o
 arm/app/vibrator.o arm/app/main.o arm/app/sched.o arm/app/proc.o: ../drivers/power/vibrator.h ../include/pios/vibrator.h
 APP_OBJS1 += arm/app/sim_engine.o arm/app/sc6531e_sim.o
 arm/app/sim_engine.o arm/app/sc6531e_sim.o: ../drivers/sim/sim_engine.h ../include/pios/sim.h
@@ -156,6 +157,8 @@ arm/app/console.o: ../drivers/video/damage.h ../drivers/video/scanout.h ../drive
 arm/app/proc.o: ../include/pios/display.h ../include/pios/overlay.h ../include/pios/input.h
 arm/app/fd.o: ../include/pios/display.h ../include/pios/overlay.h ../include/pios/proc.h ../include/pios/battery.h
 arm/app/proc.o arm/app/sched.o: ../include/pios/battery.h
+arm/app/charger.o arm/app/battery.o: ../drivers/power/charger.h ../drivers/power/battery_internal.h
+arm/app/charger.o arm/app/fd.o arm/app/shell.o: ../include/pios/charger.h
 arm/app/battery.o: ../drivers/power/gauge.h ../include/pios/battery.h ../drivers/power/battery_internal.h ../drivers/mtd/flash_ro.h
 
 arm/app/console.o arm/app/fd.o arm/app/events.o: ../include/pios/input.h

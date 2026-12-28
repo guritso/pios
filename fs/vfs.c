@@ -524,7 +524,7 @@ static const char *find_names(int tty, struct matches *m, char *parent, int dirs
     }
     if (!strcmp(full, "/proc")) {
         static const char *const nodes[] = {"version", "uptime", "meminfo", "tasks",
-                                            "net",     "kmsg", "console-actions", "battery",
+                                            "net",     "kmsg", "console-actions", "battery", "charger",
 #ifdef PIOS_PAN
                                             "audio",
 #endif
@@ -658,7 +658,7 @@ static const char *dispatch(enum terminal tty, const char *cmd, char *arg, char 
     if (IS("ls") && !strcmp(full, "/"))
         return "/tmp /sd /internal /stock /proc /bin /etc /root /usr /var /boot /home /mnt";
     if (IS("ls") && !strcmp(full, "/proc"))
-        return "version uptime meminfo tasks net kmsg console-actions battery";
+        return "version uptime meminfo tasks net kmsg console-actions battery charger";
     if (IS("ls") && !strcmp(full, "/bin")) {
         unsigned pos;
         if (!number(arg, &pos)) return "EINVAL";

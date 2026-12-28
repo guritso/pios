@@ -22,6 +22,9 @@ try:
         assert page == unknown
         assert "battery" in v.command("ls /proc") and "EINVAL" in v.command("battery xx")
         assert "EROFS" in v.command("write /proc/battery nope")
+        assert "charger" in v.command("ls /proc")
+        assert "mode=observe" in v.command("cat /proc/charger")
+        assert "EROFS" in v.command("write /proc/charger nope")
         assert "battery [status]" in v.command("battery --help")
 
     # Exercise the physical ARM implementation against an explicit MMIO model.
@@ -77,6 +80,19 @@ try:
         regs[0x55c]=0x1c
         samples.extend([3182]*7)
         assert snapshot()["estimated_pct"]=="unknown"
+        for tick in range(1, 12):
+            ticks[0]=tick*1000
+            samples.extend([3182]*7)
+            v.call("battery_tick")
+            assert not samples
+            v.call("battery_tick")
+            for _ in range(2):
+                n=v.call("charger_snapshot",v.buffer,384)
+                assert 0<n<384
+                report=bytes(v.cpu.mem_read(v.buffer,n)).decode()
+                assert "trim=37\n" in report and "state=cv-low\n" in report,report
+                assert f"cv_count={min(tick,10)}\n" in report,report
+                assert ("request=stop" in report)==(tick>=10),report
         print("ARM: board profile matches stock ADC replay, charger registers read-only")
         sys.exit(0)
     assert s["adc_cal"]=="nv"
