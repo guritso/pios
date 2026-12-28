@@ -26,6 +26,7 @@ int fd_getdents(struct proc *p, int fd, char *name, uint32_t cap, int exact);
 int fd_pipe(struct proc *p, int out[2]);
 int vfs_canon(const char *base, const char *in, char *rooted);
 int vfs_tmp_protected(const char *rooted);
+int vfs_mutation_protected(const char *rooted);
 int vfs_chdir(struct proc *p, const char *path);
 int vfs_mkdir(struct proc *p, const char *path);
 int vfs_unlink(struct proc *p, const char *path, int rmdir);

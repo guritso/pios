@@ -45,8 +45,8 @@ static int parse_line(char *line, struct entry *table)
         if (!strcmp(src,"ram")) tier = RAM_SWAP;
         else {
             char path[PATH_CAP];
-            if (strncmp(src,"/sd/",4) || !src[4] || !vfs_canon("/",src,path) ||
-                strcmp(src,path) || tmp_sd_reserved(src)) return -EINVAL_;
+            if (strcmp(src,"/swap") && (strncmp(src,"/sd/",4) || !src[4] ||
+                !vfs_canon("/",src,path) || strcmp(src,path) || tmp_sd_reserved(src))) return -EINVAL_;
             tier = SD_SWAP;
         }
     } else if (!strcmp(src,"/sd") && !strcmp(fields[1],"/tmp") &&

@@ -466,7 +466,7 @@ static int proc_namespace(const char *rooted)
 static int mount_root_path(const char *rooted)
 {
     return !strcmp(rooted, "/tmp") || !strcmp(rooted, "/sd") ||
-           !strcmp(rooted, "/internal") || !strcmp(rooted, "/stock");
+           !strcmp(rooted, "/internal") || !strcmp(rooted, "/stock") || !strcmp(rooted, "/run");
 }
 
 static int stock_rooted(const char *rooted)
@@ -885,7 +885,7 @@ int fd_open(struct proc *p, const char *path, int flags)
         return rc;
 
     if (want_write) {
-        if (vfs_tmp_protected(rooted))
+        if (vfs_mutation_protected(rooted))
             return -EBUSY_;
         if (mount_root_path(rooted))
             return -EBUSY_;
@@ -1205,7 +1205,7 @@ static int fd_getdents_meta(struct proc *p, int fd, char *name, uint32_t cap, in
         return -EINVAL_;
     struct kdir *d = &kdirs[e->index];
     if (d->kind != KDIR_FAT) {
-        static const char *const root_names[] = {"tmp", "sd", "internal", "stock", "proc", "bin", "etc", "dev", "root", "usr", "var", "boot", "home", "mnt"};
+        static const char *const root_names[] = {"tmp", "sd", "internal", "stock", "proc", "bin", "etc", "dev", "root", "usr", "var", "boot", "home", "mnt", "run", "lib", "swap"};
         static const char *const proc_names[] = {"version", "uptime", "meminfo", "memstat", "sdio",
                                                  "tasks",   "net",    "kmsg", "console-actions", "battery", "charger"
 #ifdef PIOS_PAN
@@ -1218,6 +1218,10 @@ static int fd_getdents_meta(struct proc *p, int fd, char *name, uint32_t cap, in
             if (d->pos >= sizeof root_names / sizeof *root_names)
                 return 0;
             s = root_names[d->pos++];
+            if (!strcmp(s,"swap")) {
+                struct pios_stat st;
+                if (fd_stat(p,"/swap",&st) || (st.mode&PIOS_S_IFMT)!=PIOS_S_IFREG) return 0;
+            }
         } else if (d->kind == KDIR_DEV) {
             static const char *const names[] = {"fb0", "input0", "null", "overlay0", "ptmx", "wm0", "tty", "uinput"
 #ifdef PIOS_PAN
@@ -1258,7 +1262,7 @@ static int fd_getdents_meta(struct proc *p, int fd, char *name, uint32_t cap, in
             struct pios_stat st;
             if(!fd_stat(p,path,&st)){entry->ino=st.ino;entry->dev=st.dev;}
         }
-        return d->kind == KDIR_ROOT || s == number ? 2 : 1;
+        return (d->kind == KDIR_ROOT && strcmp(s,"swap")) || s == number ? 2 : 1;
     }
     FILINFO info;
     FRESULT rc = f_readdir(&d->dir, &info);

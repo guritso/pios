@@ -5,10 +5,18 @@
  * FAT mount with fixed uid/gid and mask. Never grant a write on its parent. */
 static unsigned area(const char *path, unsigned *id, int *inside)
 {
-    if (strncmp(path, "/tmp/", 5) || (path[5] != 'u' && path[5] != 'g') ||
-        path[6] != '/' || path[7] < '1' || path[7] > '9') return 0;
+    const char *s;
+    unsigned mask=0700;
+    if (!strncmp(path,"/home/",6)) s=path+6;
+    else if (!strncmp(path,"/run/user/",10)) s=path+10;
+    else if (!strncmp(path,"/tmp/u/",7) || !strncmp(path,"/tmp/g/",7)) {
+        mask=path[5]=='g' ? 0770 : 0700;
+        s=path+7;
+    } else return 0;
+    /* UID 0 uses /root. Leading zeros and FAT short/long alias spellings
+     * never confer another process's ownership boundary. */
+    if (*s<'1' || *s>'9') return 0;
     unsigned n = 0;
-    const char *s = path + 7;
     while (*s >= '0' && *s <= '9') {
         unsigned digit = *s++ - '0';
         if (n > (INT32_MAX - digit) / 10u) return 0;
@@ -17,7 +25,7 @@ static unsigned area(const char *path, unsigned *id, int *inside)
     if (*s && *s != '/') return 0;
     *id = n;
     *inside = *s == '/';
-    return path[5] == 'u' ? 0700 : 0770;
+    return mask;
 }
 
 unsigned fat_permissions(const char *path)
@@ -41,7 +49,8 @@ int path_allowed(const struct proc *p, const char *path, int write)
         return id == (mask == 0700 ? p->cred.uid : p->cred.gid);
     }
     if (write) return 0;
-    return !strcmp(path, "/") || !strcmp(path, "/bin") ||
+    return !strcmp(path,"/home") || !strcmp(path,"/run") || !strcmp(path,"/run/user") ||
+           !strcmp(path, "/") || !strcmp(path, "/bin") ||
            !strncmp(path, "/bin/", 5) || !strcmp(path, "/proc") ||
            !strcmp(path, "/proc/version") || !strcmp(path, "/proc/uptime") ||
            !strcmp(path, "/proc/meminfo") || proc_path_lookup(path, "") ||

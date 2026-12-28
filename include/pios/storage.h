@@ -1,6 +1,9 @@
 #pragma once
 #include "vendor/fatfs/ff.h"
-enum { RAM, SD, INTERNAL, STOCK };
+enum { RAM, SD, INTERNAL, STOCK, RUN };
+int run_prepare_user(unsigned uid);
+int sd_prepare_home(unsigned uid);
+int sd_prepare_var_tmp(void);
 unsigned media_open(void);
 int media_read(unsigned, unsigned char *);
 int media_write(unsigned, const unsigned char *);

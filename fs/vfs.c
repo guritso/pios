@@ -9,7 +9,7 @@
 int vfs_lookup(const char *base, const char *in, char *rooted, char *native);
 static int path_base(const char *base, const char *s, char *p);
 
-static const char *const roots[] = {"/tmp", "/sd", "/internal", "/stock"};
+static const char *const roots[] = {"/tmp", "/sd", "/internal", "/stock", "/run"};
 #ifndef __arm__
 static char cwd[2][PATH_CAP] = {"/tmp", "/tmp"};
 #endif
@@ -171,6 +171,12 @@ static int path_base(const char *base, const char *s, char *p)
     /* One executable namespace, including on recovery boots without SD. */
     if (!strncmp(p,"/usr/bin",8) && (!p[8] || p[8]=='/'))
         memmove(p,p+4,strlen(p+4)+1);
+    else if (!strncmp(p,"/lib",4) && (!p[4] || p[4]=='/')) {
+        size_t n=strlen(p);
+        if (n+4 >= PATH_CAP) return 0;
+        memmove(p+4,p,n+1);
+        memcpy(p,"/usr",4);
+    } else if (!strcmp(p,"/swap")) strcpy(p,"/sd/swap");
     return 1;
 }
 
@@ -207,9 +213,9 @@ static int tmp_path(const char *p)
 int vfs_tmp_protected(const char *rooted)
 {
     const char *p=!strncmp(rooted,"/sd/",4)?rooted+3:rooted;
-    /* FAT short and long names are case insensitive. Block writes to
-       executable and package metadata trees through either spelling. */
-    const char *protected[] = {"/usr", "/var/lib", "/boot"};
+    /* /var/lib also contains persistent, writable service state. Only the
+     * package store (not its siblings) belongs to the trusted installer. */
+    const char *protected[] = {"/usr", "/var/lib/pkg", "/boot"};
     for (unsigned i=0;i<sizeof protected/sizeof *protected;i++) {
         unsigned j=0;
         while (protected[i][j]) {
@@ -221,6 +227,25 @@ int vfs_tmp_protected(const char *rooted)
         if (!protected[i][j] && (!p[j] || p[j]=='/')) return 1;
     }
     return (tmp_sd_path() || tmp_mount_pending()) && tmp_sd_reserved(rooted);
+}
+
+/* FAT directory locks do not pin all ancestors. Allow creating a missing
+ * /var or /var/lib, never renaming/overwriting them through either view. */
+static int name_is(const char *a,const char *b)
+{
+    for (;*a && *b;a++,b++) {
+        char c=*a;
+        if (c>='A' && c<='Z') c+='a'-'A';
+        if (c!=*b) return 0;
+    }
+    return !*a && !*b;
+}
+
+int vfs_mutation_protected(const char *p)
+{
+    if (vfs_tmp_protected(p)) return 1;
+    if (!strncmp(p,"/sd/",4)) p+=3;
+    return name_is(p,"/var") || name_is(p,"/var/lib");
 }
 
 int tmp_sd_reserved(const char *rooted)
@@ -240,6 +265,13 @@ int tmp_sd_reserved(const char *rooted)
  * when the temporary volume has a longer native backing path. */
 static int drive(const char *p, char *native)
 {
+    if (!strncmp(p,"/run",4) && (!p[4] || p[4]=='/')) {
+        int rc=run_prepare_user(0);
+        if (rc) return rc;
+    } else if (!strncmp(p,"/var/tmp",8) && (!p[8] || p[8]=='/')) {
+        int rc=sd_prepare_var_tmp();
+        if (rc) return rc;
+    }
     if (sd_root(p,0)) {
         if (strlen(p)+2 >= PATH_CAP) return -ENAMETOOLONG_;
         strcpy(native,"1:");
@@ -516,6 +548,8 @@ static const char *find_names(int tty, struct matches *m, char *parent, int dirs
         for (unsigned i=0;i<sizeof sd_roots/sizeof *sd_roots;i++)
             candidate(m,sd_roots[i]+1,1);
         candidate(m, "dev", 1);
+        candidate(m, "lib", 1);
+        if (!dirs) candidate(m,"swap",0);
         return NULL;
     }
     if (!strcmp(full, "/bin")) {
@@ -656,7 +690,7 @@ static const char *dispatch(enum terminal tty, const char *cmd, char *arg, char 
     if (!first || (!*first && !IS("ls")) || !path(tty, first, full))
         return "EINVAL";
     if (IS("ls") && !strcmp(full, "/"))
-        return "/tmp /sd /internal /stock /proc /bin /etc /root /usr /var /boot /home /mnt";
+        return "/tmp /sd /internal /stock /proc /bin /etc /dev /root /usr /var /boot /home /mnt /run /lib /swap";
     if (IS("ls") && !strcmp(full, "/proc"))
         return "version uptime meminfo tasks net kmsg console-actions battery charger";
     if (IS("ls") && !strcmp(full, "/bin")) {
@@ -725,7 +759,7 @@ static const char *dispatch(enum terminal tty, const char *cmd, char *arg, char 
     }
     if (mount_root_path(full))
         return "EBUSY";
-    if (!IS("cp") && vfs_tmp_protected(full))
+    if (!IS("cp") && (IS("mkdir") ? vfs_tmp_protected(full) : vfs_mutation_protected(full)))
         return "EBUSY";
     if (*src == '0' + STOCK && !IS("cp"))
         return "EROFS";
@@ -849,15 +883,19 @@ int vfs_chdir(struct proc *p, const char *path)
 int vfs_mkdir(struct proc *p, const char *path)
 {
     char rooted[PATH_CAP], native[PATH_CAP];
+    /* A user may create their own home, not remove/rename it or write
+     * the home parent. Never trust HOME or an arbitrary caller path. */
+    if (p && p->cred.uid && path && *path && vfs_canon(p->cwd,path,rooted)) {
+        char own[24];
+        snprintf(own,sizeof own,"/home/%u",p->cred.uid);
+        if (!strcmp(own,rooted)) return sd_prepare_home(p->cred.uid);
+    }
     int rc = resolve_path(p, path, rooted, native);
-    if (rc)
-        return rc;
-    if (mount_root_path(rooted) || vfs_tmp_protected(rooted))
+    if (rc) return rc;
+    if ((mount_root_path(rooted) && !sd_root(rooted,1)) || vfs_tmp_protected(rooted))
         return -EBUSY_;
-    if (stock_path(rooted))
-        return -EROFS_;
-    if (copy_busy())
-        return -EBUSY_;
+    if (stock_path(rooted)) return -EROFS_;
+    if (copy_busy()) return -EBUSY_;
     fs_init();
     return fs_errno(f_mkdir(native));
 }
@@ -868,7 +906,7 @@ int vfs_unlink(struct proc *p, const char *path, int rmdir)
     int rc = resolve_path(p, path, rooted, native);
     if (rc)
         return rc;
-    if (mount_root_path(rooted) || vfs_tmp_protected(rooted))
+    if (mount_root_path(rooted) || vfs_mutation_protected(rooted))
         return -EBUSY_;
     if (stock_path(rooted))
         return -EROFS_;
@@ -897,7 +935,7 @@ int vfs_utime(struct proc *p, const char *path)
     int rc = resolve_path(p, path, rooted, native);
     if (rc)
         return rc;
-    if (mount_root_path(rooted) || vfs_tmp_protected(rooted))
+    if (mount_root_path(rooted) || vfs_mutation_protected(rooted))
         return -EBUSY_;
     if (stock_path(rooted))
         return -EROFS_;
@@ -955,7 +993,7 @@ int vfs_rename_noreplace(struct proc *p,const char *source,const char *destinati
     if(rc)return rc;
     rc=resolve_path(p,destination,dst,dst_nat);
     if(rc)return rc;
-    if(mount_root_path(src)||mount_root_path(dst)||vfs_tmp_protected(src)||vfs_tmp_protected(dst))
+    if(mount_root_path(src)||mount_root_path(dst)||vfs_mutation_protected(src)||vfs_mutation_protected(dst))
         return -EBUSY_;
     if(stock_path(src)||stock_path(dst))return -EROFS_;
     if(src_nat[0]!=dst_nat[0] || (src_nat[0]=='0'+SD&&!tmp_path(src)&&tmp_path(dst)))return -EXDEV_;
@@ -980,7 +1018,7 @@ int vfs_move(struct proc *p, const char *src_in, const char *dst_in, int move)
     rc = resolve_path(p, dst_in, dst, dst_nat);
     if (rc)
         return rc;
-    if (mount_root_path(src) || (move && vfs_tmp_protected(src)) || vfs_tmp_protected(dst))
+    if (mount_root_path(src) || (move && vfs_mutation_protected(src)) || vfs_tmp_protected(dst))
         return -EBUSY_;
     if (move && src_nat[0] == '0'+SD && !tmp_path(src) && tmp_path(dst))
         return -EXDEV_; /* don't hide persistent files in a temporary session */
@@ -1018,6 +1056,11 @@ int vfs_move(struct proc *p, const char *src_in, const char *dst_in, int move)
         if (used && dst_nat[used - 1] != '/')
             dst_nat[used++] = '/';
         strcpy(dst_nat + used, base);
+        unsigned n=strlen(dst);
+        if (n+strlen(base)+2>sizeof dst) return -ENAMETOOLONG_;
+        if (n && dst[n-1]!='/') dst[n++]='/';
+        strcpy(dst+n,base);
+        if (vfs_mutation_protected(dst)) return -EBUSY_;
         fr = f_stat(dst_nat, &info);
         if (!fr)
             return -EEXIST_;
@@ -1046,7 +1089,7 @@ int vfs_write_absolute(const char *path, const char *data)
         return -EINVAL_;
     int mapping=drive(rooted,native);
     if (mapping<=0) return mapping ? mapping : -ENOENT_;
-    if (mount_root_path(rooted) || vfs_tmp_protected(rooted))
+    if (mount_root_path(rooted) || vfs_mutation_protected(rooted))
         return -EBUSY_;
     if (stock_path(rooted))
         return -EROFS_;

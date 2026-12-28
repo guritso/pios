@@ -1,0 +1,114 @@
+"""User process entry points on ARM, never the handset or its SD card."""
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
+from arm import Vita
+from tty_wire import foreground_id, foreground_output, pending_status
+from pyfatfs.PyFatFS import PyFatFS
+import disks
+
+class CardFixture(unittest.TestCase):
+    def setUp(self):
+        td=tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        self.path=Path(td.name)/"card.img"
+        self.v=None
+    def format(self,bits=16):
+        subprocess.run(["mkfs.fat","-C","-F",str(bits),self.path,
+                        str({12:1440,16:16384,32:65536}[bits])],check=True,capture_output=True)
+    def stop(self):
+        if self.v:
+            self.v.close()
+            self.v=None
+    def boot(self,auto=True):
+        self.stop()
+        self.v=Vita(self.path,auto_tmp=auto)
+    def cmd(self,line):
+        answer=self.v.command(line)
+        ticket=foreground_id(answer)
+        for _ in range(256):
+            if not ticket: return answer.strip()
+            answer=self.v.command("@wait "+ticket)
+            if pending_status(answer) is None: return foreground_output(answer).strip()
+        self.fail(f"foreground timeout: {line}")
+    def ticks(self,n):
+        for i in range(n):
+            self.v.call("schedule",(i+1)*10)
+    def ok(self,*lines):
+        for line in lines: self.assertEqual(self.cmd(line),"OK",line)
+    def tearDown(self):
+        self.stop()
+        if self.path.exists():
+            p=subprocess.run(["fsck.fat","-n",self.path],capture_output=True,text=True)
+            self.assertEqual(p.returncode,0,p.stdout+p.stderr)
+
+class Runtime(CardFixture):
+    def test_without_card_private_runtime_and_shared_writer_lock(self):
+        self.boot()
+        self.ok("mkdir /run/rin","write /run/rin/service.lock A",
+                "write /run/user/0/mine admin")
+        holder=disks.Disks.hold_tmp(self,"/run/rin/service.lock",2)
+        try:
+            self.assertIn(self.cmd("write /run/rin/service.lock B"),("EBUSY","EAGAIN"))
+        finally:
+            disks.Disks.release_tmp(self,holder)
+        self.assertEqual(self.cmd("cat /run/rin/service.lock"),"A")
+        a="setpriv --reuid 1000 --regid 20 "
+        b="setpriv --reuid 1001 --regid 20 "
+        self.assertEqual(self.cmd(a+"/usr/bin/id"),"uid=1000 gid=20")
+        self.ok(a+"write /run/user/1000/test private")
+        self.assertEqual(self.cmd(a+"cat /run/user/1000/test"),"private")
+        for path in ("/run/user/1000/test","/run/user/01000/test","/run/USER/1000/test",
+                     "/run/user/1001/../1000/test","/run/rin/service.lock"):
+            self.assertEqual(self.cmd(b+"cat "+path),"EACCES",path)
+        self.assertEqual(self.cmd(a+"rmdir /run/user/1000"),"EACCES")
+        self.assertEqual(self.cmd("mount /tmp sd"),"ENODEV")
+        self.boot()
+        self.assertEqual(self.cmd("cat /run/rin/service.lock"),"ENOENT")
+        self.assertEqual(self.cmd("cat /run/user/0/mine"),"ENOENT")
+
+    def test_persistent_siblings_homes_and_aliases(self):
+        self.format()
+        with PyFatFS(str(self.path)) as f:
+            for d in ("etc","usr","usr/lib","var","var/lib","var/lib/pkg"): f.makedir(d)
+            f.writebytes("etc/fstab",b"/swap none swap sw,size=8M 0 0\n")
+            f.writebytes("usr/lib/probe",b"lib")
+            f.writebytes("var/lib/pkg/admin",b"untouched")
+        self.boot()
+        self.assertEqual(self.cmd("swapon --show"),"/sd/swap 0/8192 KiB")
+        self.assertEqual(self.cmd("cat /lib/probe"),"lib")
+        a="setpriv --reuid 1000 --regid 20 "
+        b="setpriv --reuid 1001 --regid 20 "
+        self.ok(a+"mkdir /home/1000",a+"mkdir /home/1000/.config",
+                a+"write /home/1000/.config/r private","mkdir /var/lib/rin",
+                "write /var/lib/rin/id stable","write /var/tmp/reboot durable",
+                "mkdir /run/rin","write /run/rin/token volatile")
+        self.assertEqual(self.cmd(b+"cat /home/1000/.config/r"),"EACCES")
+        self.assertEqual(self.cmd(a+"cat /sd/home/1000/.config/r"),"EACCES")
+        self.assertEqual(self.cmd(a+"mv /home/1000 /home/1001"),"EACCES")
+        self.assertEqual(self.cmd("write /sd/VAR/LIB/PKG/admin bad"),"EBUSY")
+        self.assertEqual(self.cmd("mv /sd/VAR /sd/bad"),"EBUSY")
+        self.assertEqual(self.cmd("cat /var/lib/pkg/admin"),"untouched")
+        self.assertEqual(self.cmd("swapoff -a"),"Swap disabled")
+        self.ok("umount /tmp","umount /sd")
+        self.assertEqual(self.cmd("cat /run/rin/token"),"volatile")
+        self.boot()
+        self.assertEqual(self.cmd("cat /run/rin/token"),"ENOENT")
+        for line,value in ((a+"cat /home/1000/.config/r","private"),
+                           ("cat /var/tmp/reboot","durable"),("cat /var/lib/rin/id","stable"),
+                           ("swapon --show","/sd/swap 0/8192 KiB")):
+            self.assertEqual(self.cmd(line),value,line)
+        self.stop()
+        with PyFatFS(str(self.path),read_only=True) as f:
+            names={n.lower():n for n in f.listdir("/")}
+            self.assertTrue(f.isfile(names["swap"]))
+            self.assertNotIn("swapfile",names)
+            self.assertNotIn("run",names)
+
+if __name__=="__main__":
+    unittest.main()

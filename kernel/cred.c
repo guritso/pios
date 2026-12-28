@@ -1,4 +1,5 @@
 #include "pios/proc.h"
+#include "pios/storage.h"
 
 /* No set-ID executable bits or supplementary groups. All three identities
  * change together. A non-root process cannot restore an earlier identity. */
@@ -11,6 +12,10 @@ int cred_call(struct proc *p, unsigned nr, unsigned id)
         if (id > INT32_MAX) return -EINVAL_;
         unsigned *slot = nr == SYS_SETUID ? &p->cred.uid : &p->cred.gid;
         if (p->cred.uid && id != *slot) return -EPERM_;
+        if (nr == SYS_SETUID && id && id != *slot) {
+            int rc=run_prepare_user(id);
+            if (rc) return rc;
+        }
         *slot = id;
         return 0;
     }

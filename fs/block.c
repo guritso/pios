@@ -16,14 +16,17 @@
 #include "vendor/fatfs/diskio.h"
 
 enum {
-    RAM_SECTORS = 256, NV_SECTORS = 154, SECT_BYTES = 512,
+    RAM_SECTORS = 256, RUN_SECTORS = 128, NV_SECTORS = 154, SECT_BYTES = 512,
     RAM_FAT = 1, RAM_ROOT = 2, RAM_ROOT_SECTORS = 8,
     RAM_DATA = RAM_ROOT + RAM_ROOT_SECTORS, PAGE_SECTORS = PAGE_SIZE / SECT_BYTES,
     RAM_BLOCKS = RAM_SECTORS / PAGE_SECTORS
 };
 static FATFS volumes[FF_VOLUMES];
 static unsigned capacity[FF_VOLUMES];
-static BYTE *ram_blocks[RAM_BLOCKS];
+static BYTE *ram_blocks[RAM_BLOCKS], *run_blocks[RUN_SECTORS/PAGE_SECTORS];
+static BYTE **sparse_pages(unsigned drive) { return drive == RUN ? run_blocks : ram_blocks; }
+static unsigned sparse_count(unsigned drive)
+{ return drive == RUN ? RUN_SECTORS/PAGE_SECTORS : RAM_BLOCKS; }
 /* /internal is a volatile, sparse COW view of the read-only stock NV.
  * Do not reserve a second copy of that volume before any writes. */
 static BYTE *nv_overlay[(NV_SECTORS+PAGE_SECTORS-1)/PAGE_SECTORS];
@@ -253,6 +256,59 @@ static int display_policy_dir(const char *path)
     return fs_errno(f_mkdir(path));
 }
 
+/* Volatile locks live on a different sparse volume from /tmp. Even an SD
+ * mount/unmount cannot change their lifetime. No pages until first use. */
+int run_prepare_user(unsigned uid)
+{
+    static int boot_user_ready;
+    if (uid > INT32_MAX) return -EINVAL_;
+    if (!uid && boot_user_ready) return 0;
+    fs_init();
+    int rc = display_policy_dir("4:/user");
+    if (!rc) {
+        char path[24];
+        snprintf(path,sizeof path,"4:/user/%u",uid);
+        rc=display_policy_dir(path);
+    }
+    if (!rc && !uid) boot_user_ready=1;
+    return rc;
+}
+
+/* Only a validated numeric UID can reach this helper. Never create a
+ * home on an unverified filesystem or replace an unrelated file. */
+int sd_prepare_home(unsigned uid)
+{
+    if (copy_busy()) return -EBUSY_;
+    int rc=sd_health("home");
+    if (rc) return rc;
+    policy_guard="home";
+    rc=display_policy_dir("1:/home");
+    if (!rc) {
+        char path[24];
+        snprintf(path,sizeof path,"1:/home/%u",uid);
+        rc=fs_errno(f_mkdir(path));
+    }
+    policy_guard=NULL;
+    return rc;
+}
+
+int sd_prepare_var_tmp(void)
+{
+    FILINFO info;
+    fs_init();
+    FRESULT fr=f_stat("1:/var/tmp",&info);
+    if (!fr) return (info.fattrib&AM_DIR) ? 0 : -ENOTDIR_;
+    if (fr!=FR_NO_FILE && fr!=FR_NO_PATH) return fs_errno(fr);
+    if (copy_busy()) return -EBUSY_;
+    int rc=sd_health("/var/tmp");
+    if (rc) return rc;
+    policy_guard="/var/tmp";
+    rc=display_policy_dir("1:/var");
+    if (!rc) rc=display_policy_dir("1:/var/tmp");
+    policy_guard=NULL;
+    return rc;
+}
+
 static int display_policy_remove(const char *path)
 {
     FRESULT fr = f_unlink(path);
@@ -345,7 +401,7 @@ static void sd_error(const char *operation, unsigned lba)
 
 /* Only the virtual RAM drive uses this BPB. Unwritten RAM sectors do not
  * take up pages. Never format the physical card or NOR. */
-static void ram_default(BYTE *b, LBA_t sector)
+static void ram_default(unsigned drive, BYTE *b, LBA_t sector)
 {
     memset(b,0,SECT_BYTES);
     if (sector == RAM_FAT) {
@@ -362,7 +418,8 @@ static void ram_default(BYTE *b, LBA_t sector)
     b[14] = 1;
     b[16] = 1;
     b[17] = 128;
-    b[20] = 1;
+    b[19] = drive == RUN ? RUN_SECTORS : 0;
+    b[20] = drive == RUN ? 0 : 1;
     b[21] = 0xf8;
     b[22] = 1;
     b[24] = 1;
@@ -373,16 +430,17 @@ static void ram_default(BYTE *b, LBA_t sector)
     b[511] = 0xaa;
 }
 
-static void ram_release(unsigned index)
+static void ram_release(unsigned drive, unsigned index)
 {
-    BYTE *block=ram_blocks[index];
+    BYTE **pages=sparse_pages(drive);
+    BYTE *block=pages[index];
     if (!block) return;
 #ifdef __arm__
     page_free((uintptr_t)block);
 #else
     free(block);
 #endif
-    ram_blocks[index]=NULL;
+    pages[index]=NULL;
 }
 
 __attribute__((noinline,used)) unsigned ramdisk_bytes(void)
@@ -393,19 +451,19 @@ __attribute__((noinline,used)) unsigned ramdisk_bytes(void)
     return bytes;
 }
 
-static void ram_read(LBA_t sector, BYTE *out)
+static void ram_read(unsigned drive, LBA_t sector, BYTE *out)
 {
-    const BYTE *block=ram_blocks[sector/PAGE_SECTORS];
+    const BYTE *block=sparse_pages(drive)[sector/PAGE_SECTORS];
     if (block) memcpy(out,block+(sector%PAGE_SECTORS)*SECT_BYTES,SECT_BYTES);
-    else ram_default(out,sector);
+    else ram_default(drive,out,sector);
 }
 
-static void ram_release_free_data(const BYTE *fat)
+static void ram_release_free_data(unsigned drive,const BYTE *fat)
 {
     /* Keep the two blocks containing root/volume metadata. For blocks
      * wholly in the data area, a FAT12 update makes all-zero entries free. */
-    for (unsigned i=(RAM_DATA+PAGE_SECTORS-1)/PAGE_SECTORS;i<RAM_BLOCKS;++i) {
-        if (!ram_blocks[i]) continue;
+    for (unsigned i=(RAM_DATA+PAGE_SECTORS-1)/PAGE_SECTORS;i<sparse_count(drive);++i) {
+        if (!sparse_pages(drive)[i]) continue;
         unsigned j;
         for (j=0;j<PAGE_SECTORS;++j) {
             unsigned cluster=i*PAGE_SECTORS+j-RAM_DATA+2;
@@ -413,14 +471,15 @@ static void ram_release_free_data(const BYTE *fat)
             unsigned entry=fat[off]|((unsigned)fat[off+1]<<8);
             if (cluster&1 ? entry>>4 : entry&0xfffu) break;
         }
-        if (j == PAGE_SECTORS) ram_release(i);
+        if (j == PAGE_SECTORS) ram_release(drive,i);
     }
 }
 
-static DRESULT ram_write(LBA_t sector, const BYTE *in)
+static DRESULT ram_write(unsigned drive,LBA_t sector, const BYTE *in)
 {
     unsigned i=sector/PAGE_SECTORS;
-    BYTE *block=ram_blocks[i];
+    BYTE **pages=sparse_pages(drive);
+    BYTE *block=pages[i];
     if (!block) {
 #ifdef __arm__
         block=(BYTE *)page_alloc_for(MEM_FS);
@@ -429,14 +488,14 @@ static DRESULT ram_write(LBA_t sector, const BYTE *in)
 #endif
         if (!block) return RES_ERROR;
         if (!i) {
-            ram_default(block,0);
-            ram_default(block+SECT_BYTES,RAM_FAT);
+            ram_default(drive,block,0);
+            ram_default(drive,block+SECT_BYTES,RAM_FAT);
         }
-        ram_blocks[i]=block;
+        pages[i]=block;
     }
     BYTE *dst=block+(sector%PAGE_SECTORS)*SECT_BYTES;
     memcpy(dst,in,SECT_BYTES);
-    if (sector == RAM_FAT) ram_release_free_data(dst);
+    if (sector == RAM_FAT) ram_release_free_data(drive,dst);
     return RES_OK;
 }
 
@@ -445,6 +504,7 @@ void fs_init(void)
     if (capacity[RAM])
         return;
     capacity[RAM] = RAM_SECTORS;
+    capacity[RUN] = RUN_SECTORS;
     for (unsigned i = 0; i < FF_VOLUMES; i++) {
         char id[] = "0:";
         id[0] += i;
@@ -593,8 +653,8 @@ DRESULT disk_read(BYTE d, BYTE *buf, LBA_t sector, UINT count)
     }
 #endif
     for (; count; count--, sector++, buf += 512) {
-        if (d == RAM)
-            ram_read(sector,buf);
+        if (d == RAM || d == RUN)
+            ram_read(d,sector,buf);
         else if (d == SD) {
             FATFS *fs=&volumes[SD];
             DRESULT rc=guards_sd() && primary_fat(fs,sector)
@@ -629,8 +689,8 @@ DRESULT disk_write(BYTE d, const BYTE *buf, LBA_t sector, UINT count)
     }
 #endif
     for (; count; count--, sector++, buf += 512) {
-        if (d == RAM) {
-            DRESULT rc=ram_write(sector,buf);
+        if (d == RAM || d == RUN) {
+            DRESULT rc=ram_write(d,sector,buf);
             if (rc != RES_OK) return rc;
         } else if (d == SD) {
             // A mutation during the initial count invalidates partial results.
@@ -795,7 +855,7 @@ static int tmp_scan_step(void)
         if (fr) return tmp_scan_end(fs_errno(fr));
         strcpy(tmp_native, path);
         f_mount(NULL, "0:", 0);
-        for (unsigned i = 0; i < RAM_BLOCKS; ++i) ram_release(i);
+        for (unsigned i = 0; i < RAM_BLOCKS; ++i) ram_release(RAM,i);
         f_mount(&volumes[RAM], "0:", 0);
         klog("/tmp", "SD", path + 2);
 #ifdef __arm__
@@ -885,9 +945,9 @@ int tmp_umount(void)
 void mount_status(char *out)
 {
     static const char *const kinds[] = {"unmounted", "FAT12", "FAT16", "FAT32"};
-    static const char *const paths[] = {"/tmp", "/sd", "/internal", "/stock"};
+    static const char *const paths[] = {"/tmp", "/sd", "/internal", "/stock", "/run"};
     const char *source[] = {tmp_scanning ? "SD scan pending" : "sparse RAM", platform == VITA_BOARD ? "card" : "image", "RAM overlay",
-                            platform == VITA_BOARD ? "NV ro" : "backup ro"};
+                            platform == VITA_BOARD ? "NV ro" : "backup ro", "sparse RAM"};
     *out = 0;
     for (unsigned i = 0; i < FF_VOLUMES; i++) {
         unsigned type = volumes[i].fs_type;
@@ -967,8 +1027,8 @@ static void size_text(char *out, unsigned sectors)
 
 void disk_report(char *out, unsigned mode)
 {
-    static const char *const paths[] = {"/tmp", "/sd", "/internal", "/stock"};
-    static const char *const names[] = {"ram0", "mmcblk0", "nv-cow", "nv-ro"};
+    static const char *const paths[] = {"/tmp", "/sd", "/internal", "/stock", "/run"};
+    static const char *const names[] = {"ram0", "mmcblk0", "nv-cow", "nv-ro", "run0"};
     fs_init();
     strcpy(out, mode == 2 ? "NAME SIZE MOUNT" :
                 mode == 1 ? "FS Size Used Free" : "FS Total Used Free (512B)");
