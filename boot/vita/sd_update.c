@@ -3,8 +3,7 @@
 #include "pios.h"
 #include "pios/storage.h"
 
-#define REQUEST "1:/update.ab"
-#define CLAIMED "1:/update.run"
+#include "sd_claim.h"
 
 static int read_at(const void *handle, uint32_t offset, uint8_t *dst, uint32_t size)
 {
@@ -39,10 +38,11 @@ void sd_update_boot(void)
     if((REG32(0x143b0000)&~1u)!=BOOT_MAGIC || sd_health("update")) return;
     /* Claim once. A reset or failed trial cannot trigger a reinstall loop.
      * Keep the claimed file for diagnosis until explicitly removed. */
-    FRESULT result=f_rename(REQUEST,CLAIMED);
+    const char *claimed=NULL;
+    FRESULT result=sd_claim_once(&claimed);
     if(result==FR_NO_FILE) return;
-    if(result!=FR_OK || f_open(&file,CLAIMED,FA_READ)!=FR_OK){
-        klog("update","claim","check update.run and SD");
+    if(result!=FR_OK || f_open(&file,claimed,FA_READ)!=FR_OK){
+        klog("update","claim","check SD update requests and claims");
         return;
     }
     int rc=install_masked(read_at,&file,f_size(&file));

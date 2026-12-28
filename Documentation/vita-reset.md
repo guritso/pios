@@ -293,12 +293,17 @@ reboot has been validated on hardware yet.
 
 Sign build-vita/pios.bin with the NOR seed and an increasing release via
 tools/boot_ab.py sign SEED RELEASE build-vita/pios.bin update.ab.
-Use SFTP over PAN to upload under a temporary name in the SD root,
-then rename to update.ab only after transfer completes. The same file
-can be copied to a mounted card. Keep the private seed on the host.
+On 12.1+, stage the signed file under a temporary name and rename it to
+/boot/update.ab only after verifying a complete transfer. Over PAN the SFTP
+export intentionally excludes /boot; if needed upload a new, uniquely named
+file on /sd and use the authenticated shell to move it. The preferred online
+route remains pkg (no loose file). 12.0 and older accept only /sd/update.ab.
+Keep the private signing seed on the host.
 
 On a confirmed NOR boot, before radio startup, the kernel claims
-/sd/update.ab as /sd/update.run. It validates the running signed bank,
+/boot/update.ab as /boot/update.run (or the legacy /sd/update.ab in place).
+If both inboxes have requests or either already has a claim, the new
+kernel preserves all files and does not flash. It validates the running signed bank,
 checks flash policy, streams the signed update twice and commits the
 inactive bank after mapped readback. See dmesg for the result. Retain
 update.run for diagnosis, then explicitly remove it before staging

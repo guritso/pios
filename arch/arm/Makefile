@@ -184,3 +184,5 @@ arm/app/battery.o: force-battery-profile
 ifneq ($(BATTERY_PROFILE),)
 arm/app/battery.o: APP_CFLAGS += -DPIOS_BATTERY_PROFILE -include $(abspath $(BATTERY_PROFILE))
 endif
+
+arm/app/sd_update.o: ../boot/vita/sd_claim.h
