@@ -68,9 +68,11 @@ assert int.from_bytes(cpu.mem_read(symbols["backoff_ms"], 4), "little") == 20000
 print("ARM pairing prompts, peer filtering, log redaction and failure handling passed")
 cpu.mem_write(symbols["failed_this_attempt"], bytes(4))
 cpu.mem_write(symbols["connecting"], bytes([1, 0, 0, 0]))
+screen_before=list(screen)
 event(0xc3, bytes(13))
 assert not any(cpu.mem_read(symbols["connecting"], 4))
-assert screen[-1] == b"BT NAP timeout"
+assert string(symbols["last_error"]) == b"BT NAP timeout"
+assert logs[-1] == b"NAP timeout" and screen == screen_before
 
 cpu.mem_write(symbols["scanning"], b"\x01")
 name = b"Redmi\x1b"
@@ -86,13 +88,13 @@ for i in range(30):
     data[0] = i + 10
     event(0xdc, bytes(data) + name)
 event(0xdd, bytes(1))
-assert screen[-1] == b"BT 24+ found: bt list", screen
+assert logs[-1] == b"BT 24+ found: bt list" and screen == screen_before, logs
 print("ARM discovery deduplication, sanitization and capacity passed")
 
 # A rejected Inquiry command has no subsequent GAP completion.
 cpu.mem_write(symbols["scanning"], b"\x01")
 event(0x0f, bytes([0x12, 1, 1, 4]))
-assert screen[-1] == b"BT scan rejected 0x12"
+assert logs[-1] == b"BT scan rejected 0x12" and screen == screen_before
 assert not cpu.mem_read(symbols["scanning"], 1)[0]
 
 def tick(now):
@@ -122,7 +124,8 @@ for accepted in (False, True):
     tick(start + 11000)
     assert not cpu.mem_read(symbols["scanning"], 1)[0]
     event(0xdd, b"\0")
-    assert screen[-1] == (b"BT scan timeout" if accepted else b"BT scan no HCI status")
+    expected=b"BT scan timeout" if accepted else b"BT scan no HCI status"
+    assert expected in logs and string(symbols["scan_result"])==expected and screen==screen_before
 assert len(cancel) == 2
 print("ARM inquiry rejection, timeout, timer wrap and late completion passed")
 
@@ -133,7 +136,7 @@ def flag(name, value):
 flag("connected", 1)
 flag("scanning", 1)
 event(0x0f, bytes([12, 1, 1, 4]))
-assert b"bt disconnect" in screen[-1]
+assert b"bt disconnect" in logs[-1] and screen == screen_before
 flag("connected", 0)
 flag("working", 1)
 flag("scanning", 1)
@@ -162,7 +165,7 @@ assert logs[-1] == b"basic mode enabled"
 # Simulate the second Inquiry reaching the controller.
 flag("scan_phase", 0)
 event(0x0f, bytes([12, 1, 1, 4]))
-assert screen[-1] == b"BT scan rejected 0x0c"
+assert logs[-1] == b"BT scan rejected 0x0c" and screen == screen_before
 tick(due + 10)
 assert modes == [0, 2]
 print("ARM 0x0c online guidance, retry delay, basic mode and EIR restoration passed")
