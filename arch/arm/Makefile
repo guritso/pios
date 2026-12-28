@@ -92,8 +92,8 @@ arm/app/rtc.o arm/app/time.o arm/app/proc.o: ../drivers/rtc/rtc.h ../include/pio
 ifeq ($(VITA_NOR),1)
 vpath %.c ../boot/vita
 vpath ab.c ../boot
-APP_OBJS1 += arm/app/ab.o arm/app/sd_update.o
-arm/app/ab.o arm/app/sd_update.o: ../boot/ab.h ../boot/vita/board.h
+APP_OBJS1 += arm/app/ab.o arm/app/sd_update.o arm/app/live.o
+arm/app/live.o arm/app/ab.o arm/app/sd_update.o: ../include/pios/bootctl.h  ../boot/ab.h ../boot/vita/board.h
 vpath %.s ../boot/vita
 CFLAGS_NOR = -DPIOS_NOR_BOOT
 arm/app/log.o: ../boot/vita/board.h
@@ -136,7 +136,7 @@ USER_FLAGS = $(if $(filter 1,$(PAN)),-DPIOS_PAN) -Os -mthumb -march=armv5te -ffr
     -fno-asynchronous-unwind-tables -fno-unwind-tables -I../include \
     -Wl,-T,../arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-n -Wl,--strip-all
 arm/app/proc.o arm/app/pty.o: ../drivers/tty/pty.h ../include/pios/termios.h
-USER_DEPS = ../include/pios/termios.h ../include/pios/tty.h ../usr/env.h ../arch/arm/Makefile ../usr/user.h ../usr/user_rt.c ../include/pios/proc.h ../arch/arm/user.ld
+USER_DEPS = ../include/pios/bootctl.h ../include/pios/termios.h ../include/pios/tty.h ../usr/env.h ../arch/arm/Makefile ../usr/user.h ../usr/user_rt.c ../include/pios/proc.h ../arch/arm/user.ld
 
 $(SH_ELF): ../usr/shell_user.c ../usr/line_edit.h ../usr/cli.h ../usr/env.h ../include/pios/keymap.h ../include/pios/multitap.h ../include/pios/keys.h $(USER_DEPS) | objdir
 	$(CC) $(USER_FLAGS) $< ../usr/user_rt.c -o $@

@@ -1,3 +1,4 @@
+#include "pios/bootctl.h"
 #include "pios/battery.h"
 #define PIOS_DISPLAY_DRIVER
 #include "pios/memory.h"
@@ -3487,7 +3488,26 @@ __attribute__((noinline)) static void handle_other_syscall(struct trapframe *tf)
     case SYS_BT:
         tf->r[0] = (uint32_t)bt_service(current, tf->r[0], tf->r[1], tf->r[2], tf->r[3]);
         break;
+#ifdef PIOS_NOR_BOOT
+    case SYS_BOOTCTL: {
+        unsigned op=tf->r[0];
+        if(op==BOOT_REBOOT){
+            if(copy_busy() || live_busy() || shutdown_pending) tf->r[0]=-EBUSY_;
+            else { shutdown_pending=2; tf->r[0]=0; }
+            break;
+        }
+        struct boot_status info;
+        int rc=live_control(op,&info);
+        if(!rc && op==BOOT_STATUS && copy_to_user(current,tf->r[1],&info,sizeof info))
+            rc=-EFAULT_;
+        tf->r[0]=rc;
+        break;
+    }
+#endif
     case SYS_SHUTDOWN:
+#ifdef PIOS_NOR_BOOT
+        if(live_busy()){ tf->r[0]=-EBUSY_; break; }
+#endif
         if (copy_busy())
             tf->r[0] = (uint32_t)-EBUSY_;
         else {

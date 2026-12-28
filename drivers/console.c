@@ -1,3 +1,4 @@
+#include "pios/bootctl.h"
 #include "pios/memory.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -1167,7 +1168,12 @@ static void handle_event(int k, int down)
     }
     if (power_menu || locked || pc_media) {
         if (down && power_menu) {
-            if (k == VITA_OK && !red_last && !copy_busy()) shutdown_pending = 1;
+            if (k == VITA_OK && !red_last && !copy_busy()) {
+#ifdef PIOS_NOR_BOOT
+                if (live_busy()) return;
+#endif
+                shutdown_pending = 1;
+            }
             else if (k == VITA_SOFT_RIGHT) end_modal();
         } else if (down && pc_media && !locked) {
             switch (k) {

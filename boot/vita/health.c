@@ -1,3 +1,4 @@
+#include "pios/bootctl.h"
 #include "board.h"
 
 /* Reserved bottom of the kernel boot stack. Only a pending trial needs
@@ -24,6 +25,7 @@ int boot_health_ok(void)
     if((token&~3u)!=BOOT_MAGIC || REG32(0x143b0004)!=REG32(SLOT_ADDR(bank)+8))
         return -1;
     if((token&2) && confirm_masked(bank)) return -1;
+    live_init(bank);
     REG32(0x143b0000)=0;
     return 0;
 }

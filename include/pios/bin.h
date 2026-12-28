@@ -36,3 +36,4 @@ int bin_tmp_detach(void);
 int bin_can_publish(const char *name, int update);
 int bin_publish(const char *name, int update, struct bin_image *image);
 int bin_manage(unsigned op, const char *name, char *out);
+int bin_seal_stage(struct bin_image *p);

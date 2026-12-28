@@ -32,3 +32,15 @@ install_masked:
     bl install_staged
     msr cpsr_c,r4
     pop {r4,pc}
+
+/* One transaction per scheduler pass. No SD, hashing or callbacks here. */
+.global flash_masked
+.type flash_masked,%function
+flash_masked:
+    push {r4,lr}
+    mrs r4,cpsr
+    orr ip,r4,#0xc0
+    msr cpsr_c,ip
+    bl flash_command
+    msr cpsr_c,r4
+    pop {r4,pc}

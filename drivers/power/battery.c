@@ -365,6 +365,10 @@ __attribute__((noinline)) int battery_control(unsigned op, struct battery_info *
     return 0;
 }
 
+#ifdef PIOS_NOR_BOOT
+static int flash_power;
+int battery_flash_ok(void) { return flash_power; }
+#endif
 __attribute__((noinline)) void battery_tick(void)
 {
     if (platform!=VITA_BOARD) return;
@@ -376,6 +380,10 @@ __attribute__((noinline)) void battery_tick(void)
     if (!poll && !gauge_due) return;
     struct battery_sample s;
     read_sample(&s);
+#ifdef PIOS_NOR_BOOT
+    flash_power=s.adc_state==BAD_OK && s.present==1 && !s.bat_ov && !s.ext_ov &&
+                s.percent>10;
+#endif
     if (poll) {
         monitoring=1;
         last_monitor=now;

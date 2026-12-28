@@ -1,4 +1,5 @@
 """Execute the ARM reset vector and both RAM stages with modeled SFC and ADI."""
+import os
 import struct
 import subprocess
 import sys
@@ -15,7 +16,7 @@ RAM=0x14000000
 SFC=0x20a00000
 ADI=0x82000000
 HANDOFF=0x143b0000
-ROOT=Path('build-vita')
+ROOT=Path(os.environ.get('VITA_OUT','build-vita'))
 pack=lambda value: struct.pack('<I',value)
 
 
@@ -320,6 +321,38 @@ class Reset(unittest.TestCase):
 
     def test_sfc_install(self):
         self.install(False)
+
+    def test_live_transactions(self):
+        symbols=subprocess.check_output(['llvm-nm',ROOT/'arm/pios.elf'],text=True)
+        entry=int(next(l.split()[0] for l in symbols.splitlines() if l.endswith(' flash_masked')),16)
+        for target in (0,1):
+            board=Board(self.fixture())
+            board.sr1=0x38
+            board.parameters[0]=b'\xff'*4
+            cpu=board.cpu
+            cpu.mem_write(RAM,self.kernel)
+            buf=RAM+0x220000
+            cpu.mem_write(buf,b'x'*512)
+
+            def call(offset,data,length):
+                cpu.reg_write(UC_ARM_REG_SP,RAM+0x230000)
+                cpu.reg_write(UC_ARM_REG_LR,RAM+0x240000)
+                for reg,value in zip((UC_ARM_REG_R0,UC_ARM_REG_R1,UC_ARM_REG_R2,UC_ARM_REG_R3),
+                                     (target,offset,data,length)):
+                    cpu.reg_write(reg,value)
+                cpu.emu_start(entry,RAM+0x240000,count=5000000)
+                self.assertEqual(cpu.reg_read(UC_ARM_REG_PC),RAM+0x240000)
+                self.assertEqual(board.sr1,0x38)
+                self.assertFalse(board.wel)
+                return cpu.reg_read(UC_ARM_REG_R0)
+
+            self.assertEqual(call(0,0,0),0)
+            self.assertNotEqual(call(1,0,4096),0)
+            self.assertNotEqual(call(ab.SIZE,0,4096),0)
+            self.assertEqual(call(0,0,4096),0)
+            self.assertEqual(call(0,buf,512),0)
+            start=(target+1)*ab.SIZE
+            self.assertEqual(board.flash[start:start+4096],b'x'*512+b'\xff'*3584)
 
     def test_kernel_update(self):
         self.install(True)

@@ -673,3 +673,14 @@ void bin_restore(void)
     restoring = 0;
     free(best);
 }
+
+#ifdef PIOS_NOR_BOOT
+/* Transfer ownership of an unpublished SD object to the update reader. */
+int bin_seal_stage(struct bin_image *p)
+{
+    if(staging!=p || !disk_current(p) || f_tell(&stage_file)!=p->size ||
+       f_close(&stage_file)!=FR_OK) return -EIO_;
+    staging=NULL;
+    return 0;
+}
+#endif

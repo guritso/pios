@@ -39,7 +39,7 @@ int boot_watchdog(int enable)
     if(write16(CTRL,0) || read16(CTRL)!=0) goto out;
     if(enable){
         /* 60 seconds at 32768 Hz. LOAD_LOW latches both halves. */
-        if(write16(CTRL,12) || write16(LOAD+4,30) || write16(LOAD,0)) goto out;
+        if(write16(CTRL,12) || write16(LOAD+4,enable==2 ? 1 : 30) || write16(LOAD,0)) goto out;
         unsigned i;
         for(i=0;i<10000;i++){
             int flags=read16(RAW);

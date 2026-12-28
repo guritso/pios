@@ -84,6 +84,7 @@ enum {
     SYS_VIBRATE = 91,
     SYS_SIM = 92,
     SYS_BATTERY = 93,
+    SYS_BOOTCTL = 94,
 };
 enum { WAIT_NOHANG = 1u, WAIT_UNTRACED = 2u, WAIT_CONTINUED = 4u };
 enum { SPAWN_NEW_PGROUP = 1u, SPAWN_RESTRICTED = 2u };

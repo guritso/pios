@@ -169,3 +169,18 @@ int nor_erase(unsigned bank)
     invalidate(SLOT_BASE+bank*SLOT_SIZE,SLOT_SIZE);
     return finish(bank,rc);
 }
+
+#ifdef PIOS_NOR_BOOT
+/* NULL data selects a sector erase. A zero length only probes the chip. */
+int flash_command(unsigned bank,unsigned off,const uint8_t *data,unsigned len)
+{
+    if(!len) return nor_probe();
+    if(data) return len<=AB_PAGE ? nor_program(bank,off,data,len) : -1;
+    if(!enabled || bank>1 || len!=4096 || off>=SLOT_SIZE || off%4096 ||
+       begin(bank)) return -1;
+    unsigned addr=SLOT_BASE+bank*SLOT_SIZE+off;
+    int rc=mutate(0x20,addr,0,0);
+    invalidate(addr,4096);
+    return finish(bank,rc);
+}
+#endif

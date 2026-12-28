@@ -13,5 +13,6 @@ struct battery_info {
     unsigned count;
     uint16_t history[16]; /* millivolts, oldest first */
 };
+int battery_flash_ok(void);
 void battery_tick(void);
 int battery_control(unsigned op, struct battery_info *out);

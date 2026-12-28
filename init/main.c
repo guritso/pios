@@ -1,3 +1,4 @@
+#include "pios/bootctl.h"
 #ifdef PIOS_PAN
 #include "pan.h"
 #include "pios/service.h"
@@ -265,6 +266,7 @@ int main(void)
         unsigned elapsed=sys_timer_ms()-start;
         schedule(elapsed);
 #ifdef PIOS_NOR_BOOT
+        if(!shutdown_pending) ab_live_tick();
         /* Require the user-mode supervisor to have reached its event loop.
          * A stalled scheduler, failed spawn or dead service never confirms. */
         if(awaiting_health && elapsed>=3000 && !shutdown_pending &&
@@ -287,6 +289,9 @@ int main(void)
         radio();
     (void)tmp_umount();
     eject_sd();
+#ifdef PIOS_NOR_BOOT
+    if(shutdown_pending==2 && !boot_watchdog(2)) for(;;) {}
+#endif
     board_off();
     return 0;
 }
