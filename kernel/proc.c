@@ -1,4 +1,7 @@
 #include "pios/bootctl.h"
+#ifdef PIOS_NOR_BOOT
+unsigned kernel_release;
+#endif
 #include "pios/battery.h"
 #define PIOS_DISPLAY_DRIVER
 #include "pios/memory.h"
@@ -4954,6 +4957,12 @@ int proc_info_text(int kind, char *out, unsigned cap)
     tmp[0] = 0;
     switch (kind) {
     case INFO_VERSION:
+#ifdef PIOS_NOR_BOOT
+        if (kernel_release) {
+            snprintf(tmp,sizeof tmp,"PiOS %u.0.0 armv5te VITA IV SC6531E",kernel_release);
+            break;
+        }
+#endif
         strcpy(tmp, platform == NATIVE_SIM    ? "PiOS 0.1 Linux host build"
                     : platform == UNICORN_ARM ? "PiOS 0.1 ARM926 Unicorn"
                                               : "PiOS 0.1 armv5te VITA IV SC6531E");

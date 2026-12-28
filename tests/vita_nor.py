@@ -435,12 +435,29 @@ class Reset(unittest.TestCase):
         cpu.mem_write(addr('__bss_start'),bytes(addr('__bss_end')-addr('__bss_start')))
         cpu.reg_write(UC_ARM_REG_LR,RAM+0x240000)
         cpu.reg_write(UC_ARM_REG_SP,RAM+0x230000)
+        # Capture the trial slot release before confirmation consumes the token.
+        def skip_device(cpu, pc, size, data):
+            cpu.reg_write(UC_ARM_REG_R0,0)
+            cpu.reg_write(UC_ARM_REG_PC,cpu.reg_read(UC_ARM_REG_LR))
+        for fn in ('sys_timer_ms','console_boot_row'):
+            cpu.hook_add(UC_HOOK_CODE,skip_device,begin=addr(fn),end=addr(fn))
+        cpu.emu_start(addr('console_boot_begin')|1,RAM+0x240000,count=100000)
+        self.assertEqual(cpu.reg_read(UC_ARM_REG_PC),RAM+0x240000)
+        cpu.reg_write(UC_ARM_REG_LR,RAM+0x240000)
         cpu.reg_write(UC_ARM_REG_R0,1)
         cpu.emu_start(addr('confirm_masked'),RAM+0x240000,count=5000000)
         self.assertEqual(cpu.reg_read(UC_ARM_REG_PC),RAM+0x240000)
         self.assertEqual(cpu.reg_read(UC_ARM_REG_R0),0)
         self.assertEqual(board.word(ADI+0x1048),0)
         self.assertEqual(board.flash[3*ab.SIZE-512:3*ab.SIZE],bytes(512))
+        cpu.mem_write(HANDOFF,bytes(8))
+        cpu.reg_write(UC_ARM_REG_LR,RAM+0x240000)
+        cpu.reg_write(UC_ARM_REG_R0,1) # INFO_VERSION
+        cpu.reg_write(UC_ARM_REG_R1,RAM+0x220000)
+        cpu.reg_write(UC_ARM_REG_R2,128)
+        cpu.emu_start(addr('proc_info_text')|1,RAM+0x240000,count=100000)
+        self.assertEqual(cpu.reg_read(UC_ARM_REG_PC),RAM+0x240000)
+        self.assertTrue(cpu.mem_read(RAM+0x220000,128).startswith(b'PiOS 2.0.0 '))
 
 
 if __name__=='__main__':

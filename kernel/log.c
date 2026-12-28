@@ -66,6 +66,7 @@ __attribute__((noinline, used)) void console_boot_begin(void)
         source = "unknown";
         if ((token & ~3u) == BOOT_MAGIC &&
             REG32(0x143b0004) == REG32(SLOT_ADDR(token & 1u) + 8)) {
+            kernel_release=REG32(0x143b0004);
             source = token & 1u ? "NOR B" : "NOR A";
         }
 #else

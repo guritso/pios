@@ -34,6 +34,9 @@ void console_boot_status(int result, const char *action, const char *name);
 /* Complete an operation which was actually queued during startup. */
 void console_boot_result(int result, const char *action, const char *name);
 void console_motd(void);
+#ifdef PIOS_NOR_BOOT
+extern unsigned kernel_release;
+#endif
 void log_read(const char *, char *);
 void log_read_skip(unsigned, char *);
 enum platform { VITA_BOARD, UNICORN_ARM, NATIVE_SIM };
