@@ -38,7 +38,13 @@ __attribute__((noreturn)) void _start(int argc,char **argv,char **envp)
     if(argc>1&&str_eq(argv[1],"dual")){
         /* The application keeps its own active FAT writer throughout the
          * supervisor stdout rotation and appends again afterwards. */
-        const char *name=getenv("PIOS_SERVICE");
+        const char prefix[]="PIOS_SERVICE=";
+        const char *name=0;
+        for(char **entry=envp;*entry;entry++){
+            unsigned n=0;
+            while(n<sizeof prefix-1 && (*entry)[n]==prefix[n])n++;
+            if(n==sizeof prefix-1){name=*entry+n;break;}
+        }
         if(!name || text_len(name)>=PROC_NAME)sys_exit(31);
         char path[sizeof "/var/log/" + PROC_NAME + sizeof ".log"];
         copy_str(path,"/var/log/");
