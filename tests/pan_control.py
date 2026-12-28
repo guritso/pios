@@ -21,7 +21,9 @@ def set_word(name, value):
 assert not {"remoted", "remote_enqueue", "remote_init", "remote_direct", "remote_send",
             "channel_request", "channel_poll", "channel_incident"} & v.addr.keys()
 v.call("schedule", 1)
-assert "remoted" not in local("ps") and "copy" in local("ps")
+assert "tty1 sh" in local("ps")
+tasks = local("cat /proc/tasks")
+assert "remoted" not in tasks and "copy run" in tasks, tasks
 assert local("dmesg -b") == "ENOSYS"
 assert local("bt list") == "No devices. Use bt scan"
 assert local("display") == "pio\n"
@@ -84,7 +86,7 @@ v.call("services_poll")
 assert state == starting and requests == [1]
 state = active
 v.call("services_poll")
-assert local("service --status-all") == "bluetooth active"
+assert local("service --status-all") == "bluetooth active\n"
 assert local("bt off") == "bluetooth stopping"
 v.call("services_poll")
 assert state == stopping
