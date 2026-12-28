@@ -167,8 +167,8 @@ def run(folder):
         assert "This is a directory" in listing,listing
         assert "ssh.pwd" not in listing and "PIOS-TMP" not in listing,listing
         # The output echoes the commands; match names in the actual listing.
-        fields = listing.split()
-        assert all(n.casefold() not in {x.casefold() for x in fields} for n in ("home","swap",*rin_legacy)),listing
+        fields = {Path(field).name.casefold() for field in listing.split() if field.startswith("/sd/")}
+        assert all(n.casefold() not in fields for n in ("home","swap",*rin_legacy)),listing
         assert "rin-notes.txt" in fields and "home.txt" in fields,listing
         assert (folder/"frame.png").read_bytes()==screen
         print(f"sftp get: exact {len(screen)}-byte PNG, sha256={hashlib.sha256(screen).hexdigest()}; directory paging OK",flush=True)
