@@ -36,6 +36,7 @@ unsigned kernel_release;
 #include "drivers/tty/pty.h"
 #include "pios/layout.h"
 #include "pios/proc.h"
+#include "pios/account.h"
 #include "drivers/video/windows.h"
 #include "pios/storage.h"
 #include "pios/swap.h"
@@ -1152,6 +1153,14 @@ static int startup_append(struct startup_vector *v, const char *str)
     return 0;
 }
 
+static int startup_account_pair(const char *key,const char *value)
+{
+    /* Only called with keys and numeric-account values from account.h. */
+    char pair[80];
+    int n=snprintf(pair,sizeof pair,"%s=%s",key,value);
+    return n<0 || (unsigned)n>=sizeof pair ? -E2BIG_ : startup_append(&startup.env,pair);
+}
+
 static int startup_append_user(struct startup_vector *v, uint32_t va)
 {
     if (!va) return -EFAULT_;
@@ -1724,8 +1733,12 @@ __attribute__((noinline, used)) int proc_spawn_path(const char *path, unsigned s
                                                     int tty, int ppid)
 {
     if (!path) return -EINVAL_;
+    struct proc *owner=ppid?proc_by_pid(ppid):NULL;
     int rc = prepare_args(base_name(path), 0, 0);
+    if (!rc) rc=pios_account_environment(owner?owner->cred.uid:0,startup_account_pair);
     if (!rc) rc = spawn_elf_path("/tmp", path, stack_pages, tty, ppid, NULL, &startup);
+    /* Keep shortcut-owned stdio, not the launching shell's redirections. */
+    if(rc>0 && owner) proc_by_pid(rc)->cred=owner->cred;
     reset_startup();
     return rc;
 }
@@ -3075,8 +3088,9 @@ __attribute__((noinline)) static void handle_process_syscall(struct trapframe *t
         if (!rc) rc = copy_string_from_user(current, (uintptr_t)attr.path, path, sizeof path);
         if (!rc)
             rc = prepare_args(base_name(path), attr.argc, (uintptr_t)attr.argv);
-        if (!rc && num != SYS_SPAWN)
-            rc = prepare_env((uintptr_t)attr.envp);
+        if (!rc) rc = num==SYS_SPAWN
+            ? pios_account_environment(current->cred.uid,startup_account_pair)
+            : prepare_env((uintptr_t)attr.envp); /* Explicit envp, even empty, wins. */
         if (!rc)
             rc = spawn_elf_path(current->cwd, path, 2, current->tty, current->pid, current, &startup);
         /* The process cannot run between creation and group assignment. */
@@ -4406,14 +4420,13 @@ static int spawn_shell(int tty, const char *command)
     struct tab *master = find_tab(tty);
     int owner = master && master->owner > 0 ? master->owner : 0;
     if (owner) login = 1;
+    struct proc *seat=owner?proc_by_pid(owner):NULL;
+    unsigned uid=seat?seat->cred.uid:0;
     int rc = prepare_args((login || local) && !command ? "-sh" : "sh", 0, 0);
     if (!rc && command) rc = startup_append(&startup.argv, "-c");
     if (!rc && command) rc = startup_append(&startup.argv, command);
-    if (!rc) rc = startup_append(&startup.env, "PATH=/bin");
+    if (!rc) rc=pios_account_environment(uid,startup_account_pair);
     if (!rc && (local || owner)) rc = startup_append(&startup.env, "DISPLAY=:0");
-    if (!rc && (login || local)) rc = startup_append(&startup.env, "HOME=/root");
-    if (!rc && (login || local)) rc = startup_append(&startup.env, "USER=root");
-    if (!rc && (login || local)) rc = startup_append(&startup.env, "LOGNAME=root");
     if (!rc && login && !owner && !command)
         rc = startup_append(&startup.env,"PIOS_REMOTE=1");
     if (!rc && owner) rc = startup_append(&startup.env, "TERM=vt100");
@@ -4428,8 +4441,11 @@ static int spawn_shell(int tty, const char *command)
         struct proc *sh = proc_by_pid(pid);
         /* Keep the actual, usable /tmp cwd if the SD home cannot be opened.
          * HOME describes the account, not whichever directory was available. */
-        if (vfs_chdir(sh, "/root") == -ENOENT_ && !sd_create_root_home())
-            (void)vfs_chdir(sh, "/root");
+        if(seat)sh->cred=seat->cred; /* PTY descriptors belong to this seat, not UID 0. */
+        char home[24];pios_account_home(uid,home);
+        if (vfs_chdir(sh, home) == -ENOENT_ &&
+            !(uid?vfs_mkdir(sh,home):sd_create_root_home()))
+            (void)vfs_chdir(sh, home);
     }
     return pid;
 }
@@ -4650,7 +4666,10 @@ static int ptm_ioctl(struct proc *owner, int fd, unsigned op, uint32_t arg)
         pid = spawn_image(&load_tmp, tab->tty, owner->pid, base_name(path),
                           !strcmp(path,"/bin/sh"), NULL, &startup);
         reset_startup();
-        if (pid > 0) memcpy(proc_by_pid(pid)->cwd, owner->cwd, sizeof owner->cwd);
+        if (pid > 0) {
+            struct proc *child=proc_by_pid(pid);child->cred=owner->cred;
+            memcpy(child->cwd,owner->cwd,sizeof child->cwd);
+        }
     }
     if (pid <= 0) return pid;
     if (page_free_count() < COMMAND_RESERVE) {

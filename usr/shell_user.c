@@ -269,7 +269,7 @@ static int exec_name(int argc, char **argv, int legacy)
     while (*dir) {
         unsigned n = 0;
         while (dir[n] && dir[n] != ':') n++;
-        if (n + len + 2 <= sizeof resolved) {
+        if (n && n + len + 2 <= sizeof resolved) {
             for (unsigned i = 0; i < n; i++) resolved[i] = dir[i];
             unsigned end = n;
             if (resolved[end - 1] != '/') resolved[end++] = '/';

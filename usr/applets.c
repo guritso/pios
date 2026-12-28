@@ -6,6 +6,7 @@ PIOS_PACKAGE_VERSION(CLI_VERSION);
 #endif
 #include "pkg_cli.h"
 #include "env.h"
+#include "pios/account.h"
 #include "pios/service.h"
 #include "pios/display.h"
 #include "pios/light.h"
@@ -941,6 +942,12 @@ static int nohup_redirect(int fd, const char *path, int flags)
 
 #include "date_cli.h"
 
+static int drop_account_env(const char *key,const char *value)
+{
+    if(str_eq(key,"PATH") && getenv(key))return 0;
+    return setenv(key,value,1);
+}
+
 static void dispatch(enum applet app, int argc, char **argv, char **envp)
 {
     const char *arg = argc > 1 ? argv[1] : "";
@@ -962,8 +969,10 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
             !*argv[2] || !*argv[4] || !parse_u32(argv[2], &uid) || !parse_u32(argv[4], &gid) ||
             uid > INT32_MAX || gid > INT32_MAX) { fail(-EINVAL_); break; }
         env_init(envp);
+        int old_uid = sys_getuid();
         int rc = sys_setgid(gid);
         if (!rc) rc = sys_setuid(uid);
+        if (!rc && (unsigned)old_uid!=uid) rc=pios_account_environment(uid,drop_account_env);
         if (!rc) rc = exec_path(argv + 5);
         fail(rc);
         break;
@@ -999,7 +1008,7 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
     case APP_file: cmd_file(argc, argv); break;
 #ifdef PIOS_PAN
     case APP_service: cmd_service(argc, argv); break;
-    case APP_serviced: serviced_main(); break;
+    case APP_serviced: env_init(envp); serviced_main(); break;
     case APP_sshd:
         if (argc == 1) service_call("sshd", SERVICE_START);
         else fail(-EINVAL_);

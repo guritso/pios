@@ -11,7 +11,9 @@ enum {
     PROC_NAME = 16,
     PROC_ARGC = 12,
     PROC_ARG_BYTES = 512,
-    PROC_ENVC = 16, PROC_ENV_BYTES = 384,
+    /* Room for nine account defaults without consuming the old export budget.
+     * Shell export flags use one 32-bit word; exec wire layout is unchanged. */
+    PROC_ENVC = 24, PROC_ENV_BYTES = 640,
     NET_TICKET = 8,
 };
 

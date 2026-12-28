@@ -147,8 +147,10 @@ static void unit_start(struct run_unit *u)
         sys_close(fd);
         if(a<0||b<0){rc=a<0?a:b;unit_stdio();goto failed;}
     }
-    char *const env[]={"PATH=/bin","HOME=/root",0};
-    rc=spawnve_flags(c.exec,c.argc,c.argv,env,SPAWN_NEW_PGROUP);
+    /* Use the supervisor's boot account, never the requesting SSH session's
+     * environment. Distinguish this named service from a personal login. */
+    rc=setenv("PIOS_SERVICE",u->info.name,1);
+    if(!rc)rc=spawnve_flags(c.exec,c.argc,c.argv,environ,SPAWN_NEW_PGROUP);
     unit_stdio();
     if(rc>0){u->info.pid=rc;unit_publish(u,SERVICE_ON,0);return;}
 failed:

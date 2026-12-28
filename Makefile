@@ -201,6 +201,10 @@ check-emulator-ssh: pan-test-build emu-arm-clock
 	uv run --no-project --with pygame-ce --with unicorn --with pynacl --with pyte==0.8.2 python -B tests/emulator_ssh.py
 	uv run --no-project --with pygame-ce --with unicorn --with pynacl python -B tests/emulator_layout.py
 
+.PHONY: check-fhs-dirs
+check-fhs-dirs: legacy-arm
+	PIOS_ARM_BUILD=build-legacy uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/lazy_ro/run_existing.py tests/fhs_dirs.py
+
 .PHONY: check-storage
 check-storage: legacy-arm verify build/hello.elf
 	PIOS_ARM_BUILD=build-legacy sh tests/mmc/run.sh
