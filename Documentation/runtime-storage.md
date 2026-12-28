@@ -30,7 +30,9 @@ With no account database, root has `/root` and non-root UIDs have
 `/home/<decimal-uid>`. Only the matching UID may create its missing
 home and read or modify its contents. The home itself cannot be removed
 or renamed by that user. `/run/user/0` is prepared on first use;
-dropping credentials to another UID provisions its 0700 runtime area.
+dropping credentials to another UID normally provisions its 0700 runtime
+area. If /run is full the privilege drop still takes effect; once space
+is freed, the same UID can retry mkdir of its private runtime area.
 Permissions follow the actual credentials, not HOME, XDG variables,
 long/short FAT suffixes or a caller-supplied username. Raw card paths
 do not expose another route for unprivileged users. The existing

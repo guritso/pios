@@ -244,6 +244,7 @@ static int name_is(const char *a,const char *b)
 int vfs_mutation_protected(const char *p)
 {
     if (vfs_tmp_protected(p)) return 1;
+    if (name_is(p,"/run/user") || name_is(p,"/run/user/0")) return 1;
     if (!strncmp(p,"/sd/",4)) p+=3;
     return name_is(p,"/var") || name_is(p,"/var/lib");
 }
@@ -889,6 +890,14 @@ int vfs_mkdir(struct proc *p, const char *path)
         char own[24];
         snprintf(own,sizeof own,"/home/%u",p->cred.uid);
         if (!strcmp(own,rooted)) return sd_prepare_home(p->cred.uid);
+        snprintf(own,sizeof own,"/run/user/%u",p->cred.uid);
+        if (!strcmp(own,rooted)) {
+            int err=run_prepare_user(0);
+            if (err) return err;
+            snprintf(native,sizeof native,"4:/user/%u",p->cred.uid);
+            FRESULT fr=f_mkdir(native);
+            return fr==FR_DENIED ? -ENOSPC_ : fs_errno(fr);
+        }
     }
     int rc = resolve_path(p, path, rooted, native);
     if (rc) return rc;

@@ -12,11 +12,11 @@ int cred_call(struct proc *p, unsigned nr, unsigned id)
         if (id > INT32_MAX) return -EINVAL_;
         unsigned *slot = nr == SYS_SETUID ? &p->cred.uid : &p->cred.gid;
         if (p->cred.uid && id != *slot) return -EPERM_;
-        if (nr == SYS_SETUID && id && id != *slot) {
-            int rc=run_prepare_user(id);
-            if (rc) return rc;
-        }
+        unsigned old=*slot;
         *slot = id;
+        /* A full /run must never keep a caller privileged. The private
+         * directory is best-effort and can be retried by its own UID. */
+        if (nr == SYS_SETUID && id && id != old) (void)run_prepare_user(id);
         return 0;
     }
     default: return -ENOSYS_;

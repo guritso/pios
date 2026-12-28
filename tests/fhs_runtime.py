@@ -72,13 +72,30 @@ class Runtime(CardFixture):
         self.assertEqual(self.cmd("cat /run/rin/service.lock"),"ENOENT")
         self.assertEqual(self.cmd("cat /run/user/0/mine"),"ENOENT")
 
+    def test_full_run_does_not_prevent_dropping_privileges(self):
+        self.boot()
+        for i in range(150):
+            rc=self.cmd(f"mkdir /run/f{i}")
+            if rc=="ENOSPC": break
+            self.assertEqual(rc,"OK")
+        else: self.fail("64 KiB runtime never became full")
+        restricted="setpriv --reuid 77 --regid 20 "
+        self.assertEqual(self.cmd(restricted+"id"),"uid=77 gid=20")
+        self.assertEqual(self.cmd(restricted+"mkdir /run/user/77"),"ENOSPC")
+        self.ok("rmdir /run/f0")
+        # The next setuid can provision it; repeated mkdir must be EEXIST.
+        self.assertEqual(self.cmd(restricted+"mkdir /run/user/77"),"EEXIST")
+        self.assertEqual(self.cmd("rmdir /run/USER/0"),"EBUSY")
+
     def test_persistent_siblings_homes_and_aliases(self):
         self.format()
         with PyFatFS(str(self.path)) as f:
-            for d in ("etc","usr","usr/lib","usr/share","usr/share/tinystories","var","var/lib","var/lib/pkg"): f.makedir(d)
+            for d in ("etc","usr","usr/lib","usr/share","usr/share/tinystories","usr/share/tinystories/v1","var","var/lib","var/lib/pkg"): f.makedir(d)
             f.writebytes("etc/fstab",b"/swap none swap sw,size=8M 0 0\n")
             f.writebytes("usr/lib/probe",b"lib")
             f.writebytes("usr/share/tinystories/probe",b"resource")
+            f.writebytes("usr/share/tinystories/v1/stories.q12",b"Q12")
+            f.writebytes("usr/share/tinystories/v1/tokenizer.bin",b"TOK")
             f.writebytes("var/lib/pkg/admin",b"untouched")
             for d in ("etc/rin","var/lib/rin"): f.makedir(d)
             f.writebytes("etc/rin/dummy identity.txt",b"dummy only")
@@ -95,6 +112,10 @@ class Runtime(CardFixture):
                 "write /var/lib/rin/id stable","write /var/tmp/reboot durable",
                 "mkdir /run/rin","write /run/rin/token volatile")
         self.assertEqual(self.cmd(a+"cat /usr/share/tinystories/probe"),"resource")
+        listing=self.cmd(a+"ls /usr/share/tinystories/v1").lower()
+        self.assertIn("stories.q12",listing)
+        self.assertIn("tokenizer.bin",listing)
+        self.assertEqual(self.cmd(a+"cat /usr/share/tinystories/v1/tokenizer.bin"),"TOK")
         self.assertEqual(self.cmd(a+"cat /lib/probe"),"lib")
         self.assertEqual(self.cmd(a+"write /usr/share/tinystories/probe no"),"EACCES")
         self.assertEqual(self.cmd(a+"cat /sd/usr/share/tinystories/probe"),"EACCES")

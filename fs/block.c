@@ -264,6 +264,10 @@ int run_prepare_user(unsigned uid)
 {
     static int boot_user_ready;
     if (uid > INT32_MAX) return -EINVAL_;
+    if (!boot_user_ready && uid) {
+        int rc=run_prepare_user(0);
+        if (rc) return rc;
+    }
     if (!uid && boot_user_ready) return 0;
     fs_init();
     int rc = display_policy_dir("4:/user");
