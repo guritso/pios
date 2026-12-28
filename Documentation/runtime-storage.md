@@ -20,7 +20,8 @@ PiOS uses two independent filesystems for transient data:
   by resolving the alias.
 * `/lib` maps to the physical `/usr/lib` already provisioned by the
   repository layout. This does not add dynamic linking. `/usr/share`
-  remains part of the repository-managed tree.
+  and `/usr/lib` are public read-only resources, including for non-root
+  callers. The physical `/sd/usr` spelling isn't separate read access.
 * Services write to siblings of `/var/lib/pkg`, e.g. `/var/lib/rin`;
   the verified package metadata itself, and rename/removal of its
   ancestors, remain protected through both virtual and raw SD paths.

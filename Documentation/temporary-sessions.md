@@ -43,8 +43,37 @@ switch out a populated/open RAM /tmp afterwards. An explicit mount
 retries safely when it is empty and idle. An I/O fault on an already
 mounted SD /tmp still never silently switches its backing.
 
-`tests/tmp_reaper.py` exercises the real ARM kernel on disposable FAT16
+On SD, each active session, including its directory, is charged in
+actually allocated clusters. The limit is **32 MiB or one eighth of the
+volume's usable data clusters, whichever is smaller**. Directory growth
+counts as well as file data, regardless of how many files or writers a
+process uses. A truncate/unlink refunds those clusters; renaming an
+ordinary staged file out to the persistent package store refunds its
+charge only after the rename succeeds. Directory moves or imports
+across the session boundary are refused rather than accidentally
+adopting an unrelated tree. Installing signed packages still requires
+enough *actual* workspace and persistent free space.
+
+Scratch also leaves **eight genuinely free clusters** available to
+persistent writers (4 KiB with 512-byte clusters, 256 KiB with 32 KiB
+clusters). It does not preallocate a reservation file or trust a stale
+FSInfo free count. To allocate scratch FatFs must find a ninth free
+cluster. A bounded foreground probe and incremental idle probes search for
+them, parking after a full pass until another free occurs. A fragmented
+volume may temporarily return ENOSPC while probing. Nonempty file writes
+return a positive partial count or ENOSPC, not false success or a zero-byte
+retry loop. A persistent writer can still fill the card independently.
+
+`tests/tmp_quota.py` uses the real ARM file syscalls to fill two files in
+one quota, preserves a persistent 4 KiB write even with a nearly-full
+FAT12 card, then proves exact refunds on truncate and the normal export
+path. `tests/tmp_reaper.py` exercises the real ARM kernel on disposable FAT16
 images: unknown/legacy files and catalog, overlapping FAT ownership,
 interrupting collection halfway through a 1 MiB file, an injected write
 failure, and recovery of usable space on a completely full card without
-hiding files created meanwhile in RAM. Its clean images pass fsck -n.
+hiding files created meanwhile in RAM. It also checks an 80 MiB FAT32
+image with 512-byte clusters, spanning two ownership windows: a lone
+allocated orphan high in both FAT copies blocks deletion; removing only
+that injected fault lets the next boot reclaim the expired session.
+These are emulated scheduler turns, not handset performance results.
+Clean images pass `fsck.fat -n`.

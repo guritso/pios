@@ -897,7 +897,9 @@ int vfs_mkdir(struct proc *p, const char *path)
     if (stock_path(rooted)) return -EROFS_;
     if (copy_busy()) return -EBUSY_;
     fs_init();
-    return fs_errno(f_mkdir(native));
+    FRESULT fr=f_mkdir(native);
+    if (fr==FR_DENIED && (tmp_path(rooted) || native[0]=='0'+RUN)) return -ENOSPC_;
+    return fs_errno(fr);
 }
 
 int vfs_unlink(struct proc *p, const char *path, int rmdir)
@@ -1003,6 +1005,7 @@ int vfs_rename_noreplace(struct proc *p,const char *source,const char *destinati
     FRESULT fr=f_stat(src_nat,&info);
     if(fr)return fs_errno(fr);
     if(!strcmp(src_nat,dst_nat))return 0;
+    if ((info.fattrib&AM_DIR) && src_nat[0]=='0'+SD && tmp_path(src)!=tmp_path(dst)) return -EXDEV_;
     if((info.fattrib&AM_DIR)&&descendant(src_nat,dst_nat))return -EINVAL_;
     fr=f_stat(dst_nat,&info);
     if(!fr)return -EEXIST_;
@@ -1032,6 +1035,7 @@ int vfs_move(struct proc *p, const char *src_in, const char *dst_in, int move)
     if (fr)
         return fs_errno(fr);
     int directory = (info.fattrib & AM_DIR) != 0;
+    if (directory && move && src_nat[0]=='0'+SD && tmp_path(src)!=tmp_path(dst)) return -EXDEV_;
     if (directory && !move)
         return -EISDIR_;
     if (stock_path(dst))

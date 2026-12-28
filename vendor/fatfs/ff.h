@@ -164,6 +164,11 @@ typedef struct {
 	WCHAR*	lfnbuf;		/* Pointer to LFN working buffer */
 #endif
 #if !FF_FS_READONLY
+	/* PiOS scratch allocation account, never read from FSInfo/disk. The
+	 * newly created active session is empty when this is established. */
+	DWORD scratch_root, scratch_left, scratch_limit;
+	DWORD scratch_reserve[9], scratch_cursor, scratch_remaining;
+	BYTE scratch_nreserve;
 	DWORD	last_clst;	/* Last allocated cluster (invalid if >=n_fatent) */
 	DWORD	free_clst;	/* Number of free clusters (invalid if >=fs->n_fatent-2) */
 #endif
@@ -197,6 +202,7 @@ typedef struct {
 	WORD	id;			/* Volume mount ID when this object was opened */
 	BYTE	attr;		/* Object attribute */
 	BYTE	stat;		/* Object chain status (exFAT: b1-0: =0:not contiguous, =2:contiguous, =3:fragmented in this session, b2:sub-directory stretched) */
+	BYTE scratch; /* path walk passed through the active scratch cluster */
 	DWORD	sclust;		/* Object data cluster (0:no data or root directory) */
 	FSIZE_t	objsize;	/* Object size (valid when sclust != 0) */
 #if FF_FS_EXFAT
@@ -329,6 +335,7 @@ enum { FF_GC_MORE, FF_GC_TRIM, FF_GC_UNLINK };
 FRESULT f_gc_tail (FIL*, FF_GC_WALK*, int*);
 FRESULT f_gc_directory (DIR*, DWORD parent);
 FRESULT f_gc_entry (FATFS*, DWORD cluster, DWORD* value);
+int f_scratch_reserve (FATFS*, UINT probes);
 
 FRESULT f_open (FIL* fp, const TCHAR* path, BYTE mode);				/* Open or create a file */
 FRESULT f_abandon (FIL* fp); /* PiOS: release failed-close descriptor without retrying I/O */

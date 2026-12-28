@@ -1149,9 +1149,8 @@ long fd_write(struct proc *p, int fd, const void *buf, uint32_t len)
         }
         UINT n = 0;
         FRESULT rc = f_write(&slot->fil, buf, (UINT)len, &n);
-        if (rc)
-            return map_fr(rc);
-        return n;
+        if (rc) return map_fr(rc);
+        return n ? (long)n : -ENOSPC_; /* FatFs signals full media with a short write. */
     }
     if (e->type == FD_PIPE) {
         return pipe_end_write(e, buf, len);

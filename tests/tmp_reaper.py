@@ -1,6 +1,8 @@
 """Mark-based scratch collection, cold boot and fault injection on a disposable FAT16."""
 import shutil
 import struct
+import subprocess
+import time
 import unittest
 from unittest.mock import patch
 from pyfatfs.PyFatFS import PyFatFS
@@ -106,6 +108,36 @@ class Reaper(CardFixture):
             f.seek(b+26)
             self.assertEqual(f.read(6),bytes(data[a+26:a+32]))
             f.seek(b+26); f.write(original)
+
+    def test_multiwindow_fat32_rejects_high_orphan_then_recovers(self):
+        subprocess.run(["mkfs.fat","-C","-F","32","-s","1",self.path,"81920"],check=True,capture_output=True)
+        self.boot();self.ok("write /tmp/a owned");self.stop()
+        self.boot();self.stop();self.boot();self.stop()
+        with self.path.open("r+b") as f:
+            b=f.read(512)
+            first=struct.unpack_from("<H",b,14)[0]
+            fatsz=struct.unpack_from("<I",b,36)[0]
+            total=struct.unpack_from("<I",b,32)[0]
+            high=(total-first-b[16]*fatsz)//b[13]-3
+            self.assertGreater(high,16384*8+2)
+            loc=[(first+i*fatsz)*512+high*4 for i in range(b[16])]
+            for pos in loc:
+                f.seek(pos);self.assertEqual(f.read(4),b"\0"*4)
+                f.seek(pos);f.write(b"\xff\xff\xff\x0f")
+        self.boot()
+        self.ticks(3500)
+        self.stop()
+        with PyFatFS(str(self.path),read_only=True) as fs:
+            self.assertTrue(fs.exists("PIOS-TMP/T0000000"))
+        with self.path.open("r+b") as f:
+            for pos in loc: f.seek(pos);f.write(b"\0"*4)
+        start=time.monotonic()
+        self.boot()
+        self.ticks(3500)
+        self.stop()
+        with PyFatFS(str(self.path),read_only=True) as fs:
+            self.assertFalse(fs.exists("PIOS-TMP/T0000000"))
+        print(f"FAT32 two-window clean scan + 3500 emulated scheduler turns: {time.monotonic()-start:.2f}s",flush=True)
 
     def test_full_card_background_gc_does_not_hide_ram_tmp(self):
         self.fresh()

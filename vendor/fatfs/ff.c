@@ -1450,6 +1450,7 @@ static FRESULT remove_chain (	/* FR_OK(0):succeeded, !=0:error */
 )
 {
 	FRESULT res = FR_OK;
+	int scratch_hint=0;
 	DWORD nxt;
 	FATFS *fs = obj->fs;
 #if FF_FS_EXFAT || FF_USE_TRIM
@@ -1476,6 +1477,18 @@ static FRESULT remove_chain (	/* FR_OK(0):succeeded, !=0:error */
 		if (!FF_FS_EXFAT || fs->fs_type != FS_EXFAT) {
 			res = put_fat(fs, clst, 0);		/* Mark the cluster 'free' on the FAT */
 			if (res != FR_OK) return res;
+		}
+		if (fs->scratch_root) {
+			fs->scratch_remaining=fs->n_fatent-2; /* revisit after actual frees */
+			if (obj->scratch && fs->scratch_left<fs->scratch_limit) ++fs->scratch_left;
+			if (fs->scratch_nreserve<9) {
+				/* This allocated cluster was just freed; it cannot already
+				 * be in the verified-free pool. */
+				fs->scratch_reserve[fs->scratch_nreserve++]=clst;
+			} else if (!scratch_hint) {
+				/* Start the next bounded probe at this newly freed area. */
+				fs->scratch_cursor=clst-1; scratch_hint=1;
+			}
 		}
 		if (fs->free_clst < fs->n_fatent - 2) {	/* Update allocation information if it is valid */
 			fs->free_clst++;
@@ -1538,6 +1551,31 @@ static FRESULT remove_chain (	/* FR_OK(0):succeeded, !=0:error */
 /* FAT handling - Stretch a chain or Create a new chain                  */
 /*-----------------------------------------------------------------------*/
 
+static int scratch_reserved(FATFS *fs,DWORD cl)
+{
+	for (unsigned j=0;j<fs->scratch_nreserve;j++) if (fs->scratch_reserve[j]==cl) return 1;
+	return 0;
+}
+
+/* Protect eight *actually free* clusters, not an often stale FSInfo
+ * count. No physical reservation writes. Ordinary persistent writers
+ * may consume these clusters; only the managed scratch allocator must
+ * leave them alone. Probe incrementally on fragmented/near-full media. */
+int f_scratch_reserve(FATFS *fs,UINT probes)
+{
+	if (!fs->scratch_root) return 0;
+	FFOBJID obj={0}; obj.fs=fs;
+	while (fs->scratch_nreserve<9 && fs->scratch_remaining && probes--) {
+		--fs->scratch_remaining;
+		DWORD cl=fs->scratch_cursor+1;
+		if (cl<2 || cl>=fs->n_fatent) cl=2;
+		fs->scratch_cursor=cl;
+		DWORD entry=get_fat(&obj,cl);
+		if (entry==0xFFFFFFFF) return -1;
+		if (!entry && !scratch_reserved(fs,cl)) fs->scratch_reserve[fs->scratch_nreserve++]=cl;
+	}
+	return fs->scratch_nreserve==9;
+}
 static DWORD create_chain (	/* 0:No free cluster, 1:Internal error, 0xFFFFFFFF:Disk error, >=2:New cluster# */
 	FFOBJID* obj,		/* Corresponding object */
 	DWORD clst			/* Cluster# to stretch, 0:Create a new chain */
@@ -1558,6 +1596,15 @@ static DWORD create_chain (	/* 0:No free cluster, 1:Internal error, 0xFFFFFFFF:D
 		if (cs == 0xFFFFFFFF) return cs;	/* Test for disk error */
 		if (cs < fs->n_fatent) return cs;	/* It is already followed by next cluster */
 		scl = clst;							/* Cluster to start to find */
+	}
+	/* Count allocated clusters (including directory clusters and FatFs
+	 * kernel-package staging), not cumulative I/O. No card-wide free
+	 * space query is necessary merely to write the first temporary file. */
+	if (fs->scratch_root && obj->scratch) {
+		if (!fs->scratch_left) return 0;
+		int enough=f_scratch_reserve(fs,64);
+		if (enough<0) return 0xFFFFFFFF;
+		if (!enough) return 0;
 	}
 	if (fs->free_clst == 0) return 0;		/* No free cluster */
 
@@ -1588,30 +1635,40 @@ static DWORD create_chain (	/* 0:No free cluster, 1:Internal error, 0xFFFFFFFF:D
 	} else
 #endif
 	{	/* On the FAT/FAT32 volume */
-		ncl = 0;
-		if (scl == clst) {						/* Stretching an existing chain? */
-			ncl = scl + 1;						/* Test if next cluster is free */
-			if (ncl >= fs->n_fatent) ncl = 2;
-			cs = get_fat(obj, ncl);				/* Get next cluster status */
-			if (cs == 1 || cs == 0xFFFFFFFF) return cs;	/* Test for error */
-			if (cs != 0) {						/* Not free? */
-				cs = fs->last_clst;				/* Start at suggested cluster if it is valid */
-				if (cs >= 2 && cs < fs->n_fatent) scl = cs;
-				ncl = 0;
-			}
-		}
-		if (ncl == 0) {	/* The new cluster cannot be contiguous and find another fragment */
-			ncl = scl;	/* Start cluster */
-			for (;;) {
-				ncl++;							/* Next cluster */
-				if (ncl >= fs->n_fatent) {		/* Check wrap-around */
-					ncl = 2;
-					if (ncl > scl) return 0;	/* No free cluster found? */
-				}
-				cs = get_fat(obj, ncl);			/* Get the cluster status */
-				if (cs == 0) break;				/* Found a free cluster? */
+		if (fs->scratch_root && obj->scratch) {
+			/* The ninth verified-free cluster is the allocation candidate.
+			 * Never do an unbounded free-cluster search for scratch or
+			 * accidentally consume the eight remaining reserve clusters. */
+			ncl=fs->scratch_reserve[--fs->scratch_nreserve];
+			cs=get_fat(obj,ncl);
+			if (cs==0xFFFFFFFF) return cs;
+			if (cs) return 0;
+		} else {
+			ncl = 0;
+			if (scl == clst) {						/* Stretching an existing chain? */
+				ncl = scl + 1;						/* Test if next cluster is free */
+				if (ncl >= fs->n_fatent) ncl = 2;
+				cs = get_fat(obj, ncl);				/* Get next cluster status */
 				if (cs == 1 || cs == 0xFFFFFFFF) return cs;	/* Test for error */
-				if (ncl == scl) return 0;		/* No free cluster found? */
+				if (cs != 0) {						/* Not free? */
+					cs = fs->last_clst;				/* Start at suggested cluster if it is valid */
+					if (cs >= 2 && cs < fs->n_fatent) scl = cs;
+					ncl = 0;
+				}
+			}
+			if (ncl == 0) {	/* The new cluster cannot be contiguous and find another fragment */
+				ncl = scl;	/* Start cluster */
+				for (;;) {
+					ncl++;							/* Next cluster */
+					if (ncl >= fs->n_fatent) {		/* Check wrap-around */
+						ncl = 2;
+						if (ncl > scl) return 0;	/* No free cluster found? */
+					}
+					cs = get_fat(obj, ncl);			/* Get the cluster status */
+					if (cs == 0) break;				/* Found a free cluster? */
+					if (cs == 1 || cs == 0xFFFFFFFF) return cs;	/* Test for error */
+					if (ncl == scl) return 0;		/* No free cluster found? */
+				}
 			}
 		}
 		res = put_fat(fs, ncl, 0xFFFFFFFF);		/* Mark the new cluster 'EOC' */
@@ -1622,6 +1679,16 @@ static DWORD create_chain (	/* 0:No free cluster, 1:Internal error, 0xFFFFFFFF:D
 
 	if (res == FR_OK) {			/* Update allocation information if the function succeeded */
 		fs->last_clst = ncl;
+		if (fs->scratch_root) {
+			fs->scratch_remaining=fs->n_fatent-2; /* revisit after actual frees */
+			if (obj->scratch) --fs->scratch_left;
+			else for (unsigned j=0;j<fs->scratch_nreserve;j++) {
+				if (fs->scratch_reserve[j]==ncl) {
+					fs->scratch_reserve[j]=fs->scratch_reserve[--fs->scratch_nreserve];
+					break;
+				}
+			}
+		}
 		if (fs->free_clst > 0 && fs->free_clst <= fs->n_fatent - 2) {
 			fs->free_clst--;
 			fs->fsi_flag |= 1;
@@ -3114,6 +3181,7 @@ static FRESULT follow_path (	/* FR_OK(0): successful, !=0: error code */
 	FATFS *fs = dp->obj.fs;
 
 
+	dp->obj.scratch=0;
 	/* Determins the start directory (current directory or forced root directory) */
 #if FF_FS_RPATH
 	if (!IsSeparator(*path) && (FF_STR_VOLUME_ID != 2 || !IsTerminator(*path))) {	/* Without heading separator */
@@ -3209,6 +3277,7 @@ static FRESULT follow_path (	/* FR_OK(0): successful, !=0: error code */
 #endif
 			{
 				dp->obj.sclust = ld_clust(fs, fs->win + dp->dptr % SS(fs));	/* Open next directory */
+				if (fs->scratch_root && dp->obj.sclust==fs->scratch_root) dp->obj.scratch=1;
 			}
 		}
 	}
@@ -3771,6 +3840,7 @@ FRESULT f_mount (
 	}
 
 	if (fs) {					/* Register new filesystem object */
+		fs->scratch_root=fs->scratch_left=fs->scratch_limit=0;
 		fs->pdrv = LD2PD(vol);	/* Volume hosting physical drive */
 #if FF_FS_REENTRANT				/* Create a volume mutex */
 		fs->ldrv = (BYTE)vol;	/* Owner volume ID */
@@ -3943,6 +4013,7 @@ FRESULT f_open (
 #if FF_USE_FASTSEEK
 			fp->cltbl = 0;		/* Disable fast seek mode */
 #endif
+			fp->obj.scratch=dj.obj.scratch;
 			fp->obj.id = fs->id;	/* Set current volume mount ID */
 			fp->flag = mode;	/* Set file access mode */
 			fp->err = 0;		/* Clear error flag */
@@ -5358,6 +5429,7 @@ FRESULT f_mkdir (
 			res = (dj.fn[NSFLAG] & (NS_DOT | NS_NONAME)) ? FR_INVALID_NAME : FR_EXIST;
 		}
 		if (res == FR_NO_FILE) {				/* It is clear to create a new directory */
+			sobj.scratch=dj.obj.scratch;
 			sobj.fs = fs;						/* New object ID to create a new chain */
 			dcl = create_chain(&sobj, 0);		/* Allocate a cluster for the new directory */
 			res = FR_OK;
@@ -5430,6 +5502,7 @@ FRESULT f_rename (
 	FRESULT res;
 	FATFS *fs;
 	DIR djo, djn;
+	DWORD scratch_export=0;
 	BYTE buf[FF_FS_EXFAT ? SZDIRE * 2 : SZDIRE], *dir;
 	DEF_NAMEBUFF
 
@@ -5491,6 +5564,16 @@ FRESULT f_rename (
 				memcpy(buf, djo.dir, SZDIRE);			/* Save directory entry of the object */
 				memcpy(&djn, &djo, sizeof djn);			/* Duplicate the directory object */
 				res = follow_path(&djn, path_new);		/* Make sure if new object name is not in use */
+				if (res==FR_NO_FILE && fs->scratch_root && djo.obj.scratch!=djn.obj.scratch) {
+					/* Never import an unknown tree into a volatile session. Export
+					 * a regular file (notably a verified pkg staging ELF) normally,
+					 * refunding its clusters only after the rename synced. */
+					if (djn.obj.scratch || (buf[DIR_Attr]&AM_DIR)) res=FR_DENIED;
+					else {
+						DWORD size=ld_32(buf+DIR_FileSize);
+						scratch_export=size ? (size-1)/(fs->csize*(DWORD)SS(fs))+1 : 0;
+					}
+				}
 				if (res == FR_OK) {						/* Is new name already in use by another object? */
 					res = (djn.obj.sclust == djo.obj.sclust && djn.dptr == djo.dptr) ? FR_NO_FILE : FR_EXIST;
 				}
@@ -5527,6 +5610,10 @@ FRESULT f_rename (
 				}
 			}
 /* End of the critical section */
+			if (res==FR_OK && scratch_export) {
+				DWORD charged=fs->scratch_limit-fs->scratch_left;
+				fs->scratch_left+=scratch_export>charged ? charged : scratch_export;
+			}
 		}
 		FREE_NAMEBUFF();
 	}

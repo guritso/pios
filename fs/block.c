@@ -879,6 +879,17 @@ static int tmp_scan_step(void)
             (void)f_closedir(&tmp_session);
             return tmp_scan_end(fr==FR_DENIED ? -ENOSPC_ : fs_errno(fr));
         }
+        FATFS *fs=tmp_session.obj.fs;
+        DWORD max=(32u*1024u*1024u)/(512u*fs->csize);
+        DWORD share=(fs->n_fatent-2)/8;
+        if (max>share) max=share;
+        if (!max) max=1;
+        fs->scratch_limit=max;
+        fs->scratch_left=max-1; /* already allocated the session's root */
+        fs->scratch_nreserve=0;
+        fs->scratch_cursor=fs->last_clst;
+        fs->scratch_remaining=fs->n_fatent-2;
+        fs->scratch_root=tmp_session.obj.sclust;
         strcpy(tmp_native, path);
         f_mount(NULL, "0:", 0);
         for (unsigned i = 0; i < RAM_BLOCKS; ++i) ram_release(RAM,i);
@@ -965,6 +976,7 @@ int tmp_umount(void)
     gc_stop();
     (void)f_closedir(&tmp_session);
     (void)f_closedir(&tmp_container);
+    volumes[SD].scratch_root=volumes[SD].scratch_left=volumes[SD].scratch_limit=0;
     tmp_native[0]=0;
     tmp_sd_guard=0;
     klog("/tmp","mount","RAM fallback");
@@ -1004,6 +1016,8 @@ void disk_scan_tick(void)
     }
     if (gc_running() && !copy_busy()) gc_step();
     FATFS *fs = &volumes[SD];
+    if (!sd_failed && !fs->wflag && fs->scratch_root && fs->scratch_remaining && fs->scratch_nreserve<9 && !copy_busy())
+        (void)f_scratch_reserve(fs,32);
     if (!scan_entry || copy_busy())
         return;
     unsigned budget = platform == VITA_BOARD ? 1 : 16;
