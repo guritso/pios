@@ -199,13 +199,9 @@ static void cmd_ls(int argc, char **argv)
         fail(-EINVAL_);
         return;
     }
-    if (!stream && str_eq(abuf, "/")) {
-        put("/tmp /sd /internal /stock /proc /bin /etc /dev /root");
-        return;
-    }
-    /* Preserve compact console formatting, but enumerate the actual
-       procfs so drivers can publish diagnostics without editing ls. */
-    char separator = str_eq(abuf, "/proc") ? ' ' : '\n';
+    /* Never hard-code a subset of mounts in the compact console renderer. */
+    int root_compact = !stream && str_eq(abuf,"/");
+    char separator = root_compact || str_eq(abuf, "/proc") ? ' ' : '\n';
     unsigned offset = 0;
     if (!parse_u32(offset_arg, &offset)) {
         sys_fslog(FSLOG_LS, -EINVAL_);
@@ -252,9 +248,10 @@ static void cmd_ls(int argc, char **argv)
             append_char(cbuf, &used, OUT_CAP, ']');
             break;
         }
+        if (root_compact) append_char(cbuf,&used,OUT_CAP,'/');
         for (unsigned i = 0; i < slen; ++i)
             append_char(cbuf, &used, OUT_CAP, pbuf[i]);
-        if (kind == 2)
+        if (!root_compact && kind == 2)
             append_char(cbuf, &used, OUT_CAP, '/');
         append_char(cbuf, &used, OUT_CAP, separator);
         ++seen;
@@ -896,7 +893,8 @@ static void cmd_swap(enum applet app, int argc, char **argv)
         if (rc < 0) fail(rc); else put("Swap RAM enabled");
         return;
     }
-    if (arg[0] != '/' || !shell_canon("/", arg, pbuf) || pbuf[1] != 's' || pbuf[2] != 'd' || pbuf[3] != '/') {
+    if (arg[0] != '/' || !shell_canon("/", arg, pbuf) ||
+        (!str_eq(pbuf,"/swap") && (pbuf[1] != 's' || pbuf[2] != 'd' || pbuf[3] != '/'))) {
         fail(-EINVAL_);
         return;
     }

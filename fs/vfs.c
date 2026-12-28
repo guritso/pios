@@ -774,6 +774,9 @@ static const char *dispatch(enum terminal tty, const char *cmd, char *arg, char 
             return "EISDIR";
         if (!(info.fattrib & AM_DIR) && IS("rmdir"))
             return "ENOTDIR";
+        /* FatFs also returns FR_DENIED for the FAT read-only attribute,
+           independently of whether a directory contains children. */
+        if (info.fattrib & AM_RDO) return "EACCES";
         rc = f_unlink(src);
         return IS("rmdir") && rc == FR_DENIED ? "ENOTEMPTY" : fs_error(rc);
     }
@@ -881,6 +884,7 @@ int vfs_unlink(struct proc *p, const char *path, int rmdir)
         return -EISDIR_;
     if (!directory && rmdir)
         return -ENOTDIR_;
+    if (info.fattrib & AM_RDO) return -EACCES_;
     fr = f_unlink(native);
     if (rmdir && fr == FR_DENIED)
         return -ENOTEMPTY_;
