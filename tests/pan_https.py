@@ -8,6 +8,7 @@ import datetime
 import os
 import socket
 import ssl
+import shutil
 import struct
 import subprocess
 import sys
@@ -98,6 +99,11 @@ def run(d):
         fs.writebytes("/etc/tls/ca.pem",public+b"\n"+good_ca[1].read_bytes()+ecc_ca[1].read_bytes())
         if public:print("Public CA fixture roots",public.count(b"-----BEGIN CERTIFICATE-----"),"bytes",len(public),flush=True)
         fs.writebytes("/etc/tls.utc-offset",b"-180\n")
+    if "--syscfg3" in sys.argv:
+        backup=d/"original.img"
+        shutil.copyfile(card,backup)
+        subprocess.run([sys.executable,"tools/migrate_sysconfig.py",str(backup),"--image",
+                        str(card),"--apply","--all-readers-v3"],check=True)
     build=os.environ.get("PIOS_HTTPS_BUILD","build-https")
     v=Vita(card,build=build)
     # RTC yields local civil time, not UTC; ensure offset conversion matters.
@@ -121,7 +127,7 @@ def run(d):
     v.cpu.mem_write(v.buffer,seed);assert v.call("loop_start",v.buffer)==0
     seen=[];tick=0; low=10**9
     def memory():
-        out=v.buffer+256;assert v.call("heap_scan",out,0)==1
+        out=v.buffer+256;assert v.call("heap_scan",out,0,0)==1
         return int.from_bytes(v.cpu.mem_read(out,4),"little")
     class Handler(BaseHTTPRequestHandler):
         def log_message(self,*_):pass
@@ -202,4 +208,4 @@ def run(d):
             v.close();peer.close();gw.terminate()
 
 if __name__=="__main__":
-    with tempfile.TemporaryDirectory(dir="build-https") as tmp:run(Path(tmp))
+    with tempfile.TemporaryDirectory(dir=os.environ.get("PIOS_HTTPS_BUILD","build-https")) as tmp:run(Path(tmp))
