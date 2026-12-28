@@ -420,3 +420,13 @@ The error renderer and glyphs execute from the mapped NOR section after
 the copied stage. Normal boot does not draw an error frame or wait for
 input. The cold stage copies four sequential words per iteration. The
 linker pads the stage to a multiple of 16 bytes.
+
+### Measuring from power press
+
+Run `python3 tools/boot_time.py` on the host. Press Enter at the power key
+press, first visible logo, and first visible desktop frame. Alternatively
+supply two cumulative stopwatch readings in seconds with
+`--laps LOGO DESKTOP`. Human reaction time affects these readings.
+Optionally pass `--log FILE` with the same run's early `dmesg --all`
+output. Framebuffer open precedes the first visible desktop frame.
+Keep the loader and kernel clock intervals separate from wall time.

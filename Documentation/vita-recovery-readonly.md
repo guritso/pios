@@ -80,3 +80,8 @@ or reset/jump occurred. The verified copies were saved privately
 outside the repository. The build reproduces precisely the physically
 tested agent; the default SDK USB code is unaltered by the optional
 recovery compile flag.
+
+The Linux reader copies the approved image to a sealed memfd before
+waiting for USB. The uploader inherits that descriptor and reads via
+/proc/self/fd. A rebuild during the wait cannot replace the selected
+payload. If the host cannot seal the file, the reader stops before upload.
