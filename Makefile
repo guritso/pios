@@ -107,6 +107,7 @@ build/serviceprobe.elf: tests/service_probe.c usr/user_rt.c usr/user.h include/p
 	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Iusr -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-n -Wl,--strip-all $< usr/user_rt.c -o $@
 check-services: arm build/serviceprobe.elf
 	PIOS_ARM_BUILD=build uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/lazy_ro/run_existing.py tests/services_arm.py
+	PIOS_ARM_BUILD=build uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/lazy_ro/run_existing.py tests/service_logs.py
 .PHONY: check-screenshot-shortcut
 check-screenshot-shortcut: arm build/wmprobe.elf
 	$(MAKE) -C "$(PIOS_APPS)/screenshot" $(APP_FIXTURE)

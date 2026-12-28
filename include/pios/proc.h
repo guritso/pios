@@ -186,6 +186,7 @@ enum {
     O_APPEND = 16,
     O_EXCL = 32,
     O_DIRECTORY = 64, FD_CLOEXEC = 128,
+    O_PIOS_SERVICE_LOG = 256, /* Only supervisor, canonical managed append path. */
 };
 
 /* Negative errno-style returns used by syscalls and the VFS bridge. */

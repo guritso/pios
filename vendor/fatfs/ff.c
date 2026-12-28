@@ -4472,6 +4472,25 @@ FRESULT f_close (
 
 
 
+/* PiOS error path: discard this descriptor, not a filesystem object.
+ * If sync/close failed, the caller must preserve on-disk data and report
+ * the error, but the in-memory open-file lock must not leak forever. */
+FRESULT f_abandon (FIL *fp)
+{
+    FATFS *fs;
+    FRESULT res=validate(&fp->obj,&fs);
+    if(res==FR_OK){
+#if FF_FS_LOCK
+        res=dec_share(fp->obj.lockid);
+#endif
+        if(res==FR_OK)fp->obj.fs=0;
+#if FF_FS_REENTRANT
+        unlock_volume(fs,FR_OK);
+#endif
+    }
+    return res;
+}
+
 #if FF_FS_RPATH >= 1
 /*-----------------------------------------------------------------------*/
 /* API: Change Current Drive                                             */

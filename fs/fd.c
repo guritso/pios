@@ -17,6 +17,7 @@
 #include "pios/fd.h"
 #include "pios/proc.h"
 #include "pios/storage.h"
+#include "pios/service.h"
 #include "drivers/mmc/sd_ro.h"
 #include "pios/swap.h"
 #ifdef PIOS_PAN
@@ -33,6 +34,8 @@ struct kfile {
     unsigned refs;
     struct pios_stat stat;
     uint32_t beyond; /* Logical offset past EOF, shared by dup/fork. */
+    char *log_path; /* Only managed supervisor stdout/stderr; shared by dup/fork. */
+    uint8_t log_closed;
     FIL fil;
 };
 
@@ -109,7 +112,8 @@ static struct kpipe pipes[MAX_PIPES];
 int fd_volume_busy(unsigned drive)
 {
     for (unsigned i=0;i<MAX_OPEN_FILES;++i) {
-        if (kfiles[i].used && kfiles[i].fil.obj.fs && kfiles[i].fil.obj.fs->pdrv == drive)
+        if (kfiles[i].used && ((kfiles[i].log_path && drive==1) ||
+            (kfiles[i].fil.obj.fs && kfiles[i].fil.obj.fs->pdrv == drive)))
             return 1;
         if (kdirs[i].used && kdirs[i].kind == KDIR_FAT &&
             kdirs[i].dir.obj.fs && kdirs[i].dir.obj.fs->pdrv == drive)
@@ -122,6 +126,8 @@ static int map_fr(FRESULT rc)
 {
     return fs_errno(rc);
 }
+
+#include "service_log.inc"
 
 static void log_device(const struct proc *p, unsigned type, const char *event)
 {
@@ -238,6 +244,7 @@ int fd_fcntl(struct proc *p, int fd, unsigned op, unsigned arg)
          * O_NONBLOCK or other shared flags not represented in the ABI. */
         if (arg & ~(O_ACCMODE|O_APPEND)) return -EINVAL_;
         if (e->type!=FD_FAT) return (arg & O_APPEND) ? -EINVAL_ : 0;
+        if(kfiles[e->index].log_path && !(arg&O_APPEND))return -EPERM_;
         kfiles[e->index].flags=(kfiles[e->index].flags & ~O_APPEND) | (arg & O_APPEND);
         return 0;
     default: return -EINVAL_;
@@ -397,7 +404,12 @@ int fd_close(struct proc *p, int fd)
             if (kfiles[idx].refs)
                 kfiles[idx].refs--;
             if (!kfiles[idx].refs) {
-                rc = map_fr(f_close(&kfiles[idx].fil));
+                if(!kfiles[idx].log_closed){
+                    FRESULT fr=f_close(&kfiles[idx].fil);
+                    if(fr && kfiles[idx].log_path)(void)f_abandon(&kfiles[idx].fil);
+                    rc=map_fr(fr);
+                }
+                free(kfiles[idx].log_path);
                 memset(&kfiles[idx], 0, sizeof kfiles[idx]);
             }
         }
@@ -638,6 +650,11 @@ int fd_open(struct proc *p, const char *path, int flags)
         return -EINVAL_;
 
     if (!path_allowed(p, rooted, want_write || (flags & (O_CREAT | O_TRUNC)))) return -EACCES_;
+    if(flags&O_PIOS_SERVICE_LOG){
+        if(p->cred.uid || p->pid!=service_user_owner())return -EPERM_;
+        if((flags&~FD_CLOEXEC)!=(O_WRONLY|O_CREAT|O_APPEND|O_PIOS_SERVICE_LOG) ||
+           !log_path_valid(rooted))return -EINVAL_;
+    }
     if (!strcmp(rooted, UINPUT_DEVICE)) {
         if (flags & O_DIRECTORY) return -ENOTDIR_;
         if ((flags & ~FD_CLOEXEC) != O_WRONLY) return -EINVAL_;
@@ -925,9 +942,17 @@ int fd_open(struct proc *p, const char *path, int flags)
             mode |= FA_OPEN_EXISTING;
     }
     memset(slot, 0, sizeof *slot);
-    FRESULT fr = f_open(&slot->fil, native, mode);
-    if (fr)
-        return map_fr(fr);
+    if(flags&O_PIOS_SERVICE_LOG){
+        slot->log_path=kmalloc(MEM_FS,strlen(native)+1);
+        if(!slot->log_path)return -ENOMEM_;
+        strcpy(slot->log_path,native);
+        int lr=log_open_active(slot);
+        if(lr<0){free(slot->log_path);memset(slot,0,sizeof *slot);return lr;}
+    }else{
+        FRESULT open=f_open(&slot->fil,native,mode);
+        if(open)return map_fr(open);
+    }
+    FRESULT fr;
     if (want_write && (flags & O_TRUNC) && !((flags & O_CREAT) && (flags & O_EXCL))) {
         fr = f_truncate(&slot->fil);
         if (fr) {
@@ -936,7 +961,7 @@ int fd_open(struct proc *p, const char *path, int flags)
             return map_fr(fr);
         }
     }
-    if (want_write && (flags & O_APPEND)) {
+    if (want_write && (flags & O_APPEND) && !slot->log_path) {
         fr = f_lseek(&slot->fil, f_size(&slot->fil));
         if (fr) {
             f_close(&slot->fil);
@@ -998,12 +1023,13 @@ int fd_fsync(struct proc *p,int fd)
 {
     struct kfile *slot=fat_fd(p,fd);
     if(!slot)return -EBADF_;
-    return map_fr(f_sync(&slot->fil));
+    return slot->log_closed?-EIO_:map_fr(f_sync(&slot->fil));
 }
 int fd_ftruncate(struct proc *p,int fd,int32_t size)
 {
     struct kfile *slot=fat_fd(p,fd);
     if(!slot||!fd_writable(&p->fds[fd]))return -EBADF_;
+    if(slot->log_path)return -EPERM_;
     if(size<0)return -EINVAL_;
     uint32_t pos=fat_offset(slot);
     int rc=0;
@@ -1111,6 +1137,7 @@ long fd_write(struct proc *p, int fd, const void *buf, uint32_t len)
             return -EBADF_;
         struct kfile *slot=&kfiles[e->index];
         if(!len)return 0;
+        if(slot->log_path)return log_write(slot,buf,len);
         if(slot->flags&O_APPEND){
             int rc=fat_position(slot,(uint32_t)f_size(&slot->fil));if(rc)return rc;
         }else if(slot->beyond){
@@ -1151,6 +1178,7 @@ long fd_lseek(struct proc *p, int fd, int32_t offset, int whence)
         if (e->index >= MAX_OPEN_FILES || !kfiles[e->index].used)
             return -EBADF_;
         struct kfile *slot=&kfiles[e->index];
+        if(slot->log_path)return -EPERM_;
         FIL *f = &slot->fil;
         long long size = (long long)f_size(f);
         long long base;

@@ -2,7 +2,7 @@
 /* User-mode service supervisor: literal unit files, one process group per
  * service, real child status and timed restart. Nothing here runs in kernel. */
 #include "pios/service.h"
-#include "env.h"
+#include "dirs.h"
 
 #define UNIT_DIR "/etc/services"
 #define UNIT_EXT ".conf"
@@ -141,7 +141,17 @@ static void unit_start(struct run_unit *u)
     if(rc&&!str_eq(c.cwd,"/root"))goto failed;
     if(rc){rc=sys_chdir("/tmp");if(rc)goto failed;}
     if(c.log&&!str_eq(c.log,"none")){
-        int fd=sys_open(c.log,O_WRONLY|O_CREAT|O_APPEND);
+        char managed[sizeof "/var/log/" + PROC_NAME + sizeof ".log"];
+        copy_str(managed,"/var/log/");
+        copy_str(managed+text_len(managed),u->info.name);
+        copy_str(managed+text_len(managed),".log");
+        int flags=O_WRONLY|O_CREAT|O_APPEND;
+        if(str_eq(c.log,managed)){
+            rc=pios_mkdirs("/var/log");
+            if(rc<0)goto failed;
+            flags|=O_PIOS_SERVICE_LOG;
+        }
+        int fd=sys_open(c.log,flags);
         if(fd<0){rc=fd;goto failed;}
         int a=svc3(SYS_DUP,fd,1,0),b=svc3(SYS_DUP,fd,2,0);
         sys_close(fd);

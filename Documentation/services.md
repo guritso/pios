@@ -22,7 +22,7 @@ arg=--background
 restart=on-failure
 restart_ms=1000
 cwd=/root
-log=/sd/my-worker.log
+log=/var/log/my-worker.log
 ```
 
 Each `arg=` line is a literal argument; no command expansion, globbing, or
@@ -32,6 +32,29 @@ default the working directory is /root (or /tmp with no home), PATH=/bin,
 stdin/stdout/stderr are /dev/null, and restart=no. An explicit log path
 appends the application's stdout and stderr to a file. The supervisor logs
 lifecycle changes to dmesg regardless of that setting.
+
+Use exactly `log=/var/log/NAME.log` for managed logs (where NAME is the unit
+name). Their shared append-only file description follows the service's dup'ed
+stdout/stderr and children. The active file is capped at 32 KiB and one
+previous generation is retained in `/var/log/NAME.log.archive/previous.log`.
+An older oversized active file is preserved whole on its first rotation;
+subsequent generations are capped. There is no polling or per-service log
+daemon. Other explicit paths continue to append without this policy, and
+`log=none` still discards both streams.
+
+The archive directory is exclusively acquired and marked with a versioned
+owner record. Do not place unrelated files in it. Existing unowned names,
+including an operator's NAME.log.1, are never removed or overwritten. Rotation
+syncs and verifies the next segment before renaming the active file; the old
+previous is temporarily parked until publication. Recovery recognizes the
+marked transaction and never truncates the old files to make space. On
+storage failure or archive collision the writer receives a normal write
+error at the cap; inspect dmesg/service status and repair storage offline.
+Large writes may return short, as with other file writes. FAT is not a
+journaled filesystem: retain backups, especially before editing the archive
+or removing the card. The previous generation can be read during service
+operation; stop the service before opening the current active FAT writer
+for inspection.
 
 The restart policy can be `no`, `on-failure`, or `always`. The configurable
 restart delay must be at least 100 ms to avoid a failing service consuming
