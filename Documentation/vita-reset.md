@@ -220,7 +220,52 @@ equality before requesting reset. A factory write has no A/B protection.
 Power failure can destroy the reset vector. A successful readback cannot
 establish that the flash status allows subsequent PiOS updates.
 
-## Updating an installed system
+## Online updates on a confirmed NOR boot
+
+The first upgrade from a kernel without SYS_BOOTCTL still uses the SD
+bootstrap below. Once running a compatible kernel, use a signed repository
+with a kernel entry and the resident manager or standalone pkg 1.3.0+.
+
+```sh
+pkg -Syu
+bootctl status
+reboot
+bootctl list
+```
+
+A release signed with the loader key is distributed as kernel@N.0.0.
+The publisher takes the signed image and public boot key via add-kernel.
+The on-device updater requires a healthy SD-backed temporary volume.
+Keep the legacy update.ab path empty. The two mechanisms are independent.
+The running kernel stays in RAM. After the HTTP transfer, a kernel worker
+holds the unpublished SD file even if the terminal goes away. Check
+bootctl status after reconnecting. A failed application update skips the
+kernel. Earlier application changes survive a kernel rollback.
+
+The worker authenticates the running slot and incoming image, including
+the catalog digest and the signed release. It erases the inactive slot
+backwards, programs it, reads back the header and hashes the payload from
+NOR before writing the commit page. The scheduler runs between 4 KiB
+sector erases and 512-byte programming calls. Interrupts are masked during
+each controller operation. This can still cause pauses. The updater checks
+battery presence, valid ADC, estimated charge above 10% and overvoltage
+flags. A failed check aborts the operation. Normal power commands are
+blocked while busy. A reboot drains storage and requests a watchdog reset.
+
+The star in bootctl output identifies the running kernel. Slot labels
+report flash markers. The loader authenticates the selected payload at
+boot and keeps its existing single trial and automatic fallback policy.
+
+**Manual rollback changes NOR immediately.** With a pending trial,
+`bootctl rollback` consumes the attempt. With two confirmed slots, it
+first authenticates the other image and then erases the last sector of
+the running slot, including its commit marker. The installed loader has
+no separate preference record. This operation leaves only the previous
+kernel bootable until a new installation. Reboot to switch. The command
+refuses a missing or damaged fallback. No online write or short watchdog
+reboot has been validated on hardware yet.
+
+## Updating an installed system via SD bootstrap
 
 Sign build-vita/pios.bin with the NOR seed and an increasing release via
 tools/boot_ab.py sign SEED RELEASE build-vita/pios.bin update.ab.

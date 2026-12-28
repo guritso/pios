@@ -47,7 +47,7 @@ class Repository:
         paths = {}
         for name, (version, data) in sorted(apps.items()):
             h = digest(data)
-            obj = paths[name] = "/pool/" + h + ".elf"
+            obj = paths[name] = "/pool/" + h + (".pab" if name == "kernel" else ".elf")
             self.objects[obj] = data
             raw += struct.pack(
                 "<61s10sxI32s4x", name.encode(), version.encode(), len(data), bytes.fromhex(h)
@@ -101,8 +101,9 @@ class Terminal:
         for _ in range(6500):
             self.step()
             output.extend(self.ssh.stdout.read() or b"")
-            if output.endswith(b"~ $ "):
-                return output[:-4].decode(errors="replace").replace("\r", "")
+            for prompt in (b"~ $ ", b"~ \x1b[31m$\x1b[0m "):
+                if output.endswith(prompt):
+                    return output[:-len(prompt)].decode(errors="replace").replace("\r", "")
             if self.ssh.poll() is not None:
                 break
         raise AssertionError(("SSH prompt timeout", self.ssh.poll(), bytes(output[-4096:])))
@@ -118,13 +119,13 @@ def verify(terminal, repo, initial, hello, manager):
     assert "\npkg 1.0.0\n" in cmd("pkg -V"), "use an ARM image with the resident manager"
     installed = cmd("pkg -Sy pkg")
     assert "updated /bin/pkg" in installed, installed
-    assert "\npkg 1.2.0\n" in cmd("pkg -V"), "use standalone pkg 1.2.0"
+    assert "\npkg 1.3.0\n" in cmd("pkg -V"), "use standalone pkg 1.3.0"
     for name, (version, _) in initial.items():
         if name == "pkg":
             continue
         log = cmd("pkg -S " + name)
         assert f"Installing {name}" in log and f"installed /bin/{name} {version}" in log, log
-    print("ARM SSH: installed pkg 1.2.0 and baseline packages with version logs", flush=True)
+    print("ARM SSH: installed pkg 1.3.0 and baseline packages with version logs", flush=True)
 
     late = next(name for name in initial if name.startswith("zz-"))
     lower = next(name for name in initial if name.startswith("lower-"))
@@ -141,7 +142,7 @@ def verify(terminal, repo, initial, hello, manager):
         equal: app("equal-different-object", "2.0.0"),
         lower: app(lower, "1.0.0"),
         "notinstalled": app("notinstalled", "9.0.0"),
-        "pkg": ("1.3.0", manager.replace(b"1.2.0\0", b"1.3.0\0")),
+        "pkg": ("1.4.0", manager.replace(b"1.3.0\0", b"1.4.0\0")),
         late: app(late, "10.0.0"),
     }
     paths = repo.publish(2, new)
@@ -166,17 +167,25 @@ def verify(terminal, repo, initial, hello, manager):
     repo.requests.clear()
     log = cmd("pkg -Syu")
     for name, old, new_version in (("alpha", "1.9.0", "1.10.0"), (late, "2.0.0", "10.0.0"),
-                                   ("pkg", "1.2.0", "1.3.0")):
+                                   ("pkg", "1.3.0", "1.4.0")):
         assert f"updated /bin/{name} {old} -> {new_version}" in log, log
     assert "Updated: 3, failed: 0" in log, log
     assert repo.requests == ["/index.bin", paths["alpha"], paths[late], paths["pkg"]], repo.requests
     versions({"alpha": "1.10.0", late: "10.0.0", equal: "2.0.0",
-              lower: "2.0.0", "retired": "1.1.0", "pkg": "1.3.0"})
+              lower: "2.0.0", "retired": "1.1.0", "pkg": "1.4.0"})
     assert "\nENOENT\n" in cmd("pkg -Q notinstalled")
-    assert "\npkg 1.3.0\n" in cmd("pkg -V")
+    assert "\npkg 1.4.0\n" in cmd("pkg -V")
     repo.requests.clear()
     log = cmd("pkg -Syu")
     assert "Nothing to update" in log and repo.requests == ["/index.bin"], (log, repo.requests)
+
+
+    # A RAM-only build must reject NOR updates before fetching the payload.
+    repo.publish(3, {"kernel": ("9.0.0", bytes(120))})
+    repo.requests.clear()
+    log = cmd("pkg -Syu")
+    assert "Kernel:" in log and "failed: 1" in log, log
+    assert repo.requests == ["/index.bin"], repo.requests
 
 
 def run(folder):
@@ -186,7 +195,7 @@ def run(folder):
         "alpha": "1.9.0", "equal-" + "e" * 48: "2.0.0", "lower-" + "d" * 48: "2.0.0",
         "retired": "1.1.0", "zz-" + "z" * 48: "2.0.0",
     }
-    initial = {"pkg": ("1.2.0", manager)}
+    initial = {"pkg": ("1.3.0", manager)}
     for name, version in initial_versions.items():
         initial[name] = version, versioned(hello, "1.0.0", version) + name.encode()
     repo = Repository(folder)

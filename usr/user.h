@@ -1,3 +1,4 @@
+#include "pios/bootctl.h"
 /* Freestanding Thumb user runtime for the PiOS SVC ABI. */
 #pragma once
 #include <stdint.h>

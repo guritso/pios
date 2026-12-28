@@ -1367,21 +1367,21 @@ class Tests(unittest.TestCase):
             self.assertEqual(self.local("pkg version"), "pkg 1.0.0")
             for frame in frames:
                 self.assertEqual(self.cmd(frame), "OK")
-            self.assertEqual(self.result(ticket), "updated /bin/pkg 1.0.0 -> 1.2.0")
-            self.assertEqual(self.cmd("pkg version"), "pkg 1.2.0")
+            self.assertEqual(self.result(ticket), "updated /bin/pkg 1.0.0 -> 1.3.0")
+            self.assertEqual(self.cmd("pkg version"), "pkg 1.3.0")
             self.assertEqual(self.list_bin().count("pkg"), 1)
 
-            changed = image.replace(b"1.2.0", b"1.2.1")
+            changed = image.replace(b"1.3.0", b"1.3.1")
             self.assertNotEqual(changed, image)
             ticket, frames = begin(changed)
             self.assertEqual(self.cmd("@intr " + ticket), "done\nECANCELED")
             self.assertEqual(self.cmd(next(frames)), "ENOENT")
-            self.assertEqual(self.cmd("pkg version"), "pkg 1.2.0")
+            self.assertEqual(self.cmd("pkg version"), "pkg 1.3.0")
             ticket, frames = begin(changed)
             for frame in frames:
                 self.assertEqual(self.cmd(frame), "OK")
-            self.assertEqual(self.result(ticket), "updated /bin/pkg 1.2.0 -> 1.2.1")
-            self.assertEqual(self.cmd("pkg version"), "pkg 1.2.1")
+            self.assertEqual(self.result(ticket), "updated /bin/pkg 1.3.0 -> 1.3.1")
+            self.assertEqual(self.cmd("pkg version"), "pkg 1.3.1")
             self.assertEqual(Vita().command("pkg version"), "pkg 1.0.0")
 
     def test_pkg_keypad_progress(self):

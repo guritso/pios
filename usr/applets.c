@@ -1280,6 +1280,37 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
     case APP_pwd: display(sys_getcwd(cbuf, sizeof cbuf)); break;
     case APP_rm: cmd_simple(FSLOG_RM, 2, argc, arg); break;
     case APP_rmdir: cmd_simple(FSLOG_RMDIR, 3, argc, arg); break;
+    case APP_reboot: {
+        int rc=argc==1 ? (int)svc3(SYS_BOOTCTL,BOOT_REBOOT,0,0) : -EINVAL_;
+        if(rc) fail(rc); else put("rebooting");
+        break;
+    }
+    case APP_bootctl: {
+        struct boot_status s;
+        if(argc>2){ fail(-EINVAL_); break; }
+        if(argc==2 && str_eq(arg,"rollback")){
+            int rc=svc3(SYS_BOOTCTL,BOOT_ROLLBACK,0,0);
+            if(!rc) rc=boot_wait(&s);
+            if(rc) fail(rc);
+            break;
+        }
+        if(argc==2 && !str_eq(arg,"list") && !str_eq(arg,"status")){ fail(-EINVAL_); break; }
+        int rc=boot_info(&s);
+        if(rc){ fail(rc); break; }
+        const char *states[]={"invalid","pending","tried","confirmed"};
+        for(unsigned i=0;i<2;i++){
+            put(i==s.running ? "* " : "  "); put(i ? "B " : "A ");
+            put_uint(s.version[i]); put(" "); put(states[s.state[i]]); put("\n");
+        }
+        if(!str_eq(arg,"list")){
+            const char *names[]={"idle","check","erase","write","verify","rollback","pending reboot","retired","failed"};
+            put(names[s.phase]);
+            if(s.phase>=UPDATE_CHECK && s.phase<=UPDATE_ROLLBACK){
+                put(" "); put_uint(s.percent); put("%");
+            }
+        }
+        break;
+    }
     case APP_shutdown: {
         int rc = sys_shutdown();
         if (rc < 0) fail(rc); else put("power off");

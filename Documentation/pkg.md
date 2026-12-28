@@ -1,8 +1,12 @@
 # Managing PiOS packages
 
-The PAN build downloads a signed HTTP index. Version 1.2.0 supports
+The PAN build downloads a signed HTTP index. Version 1.3.0 supports
 `pkg -Syu` to refresh the index and update all installed packages with a
-newer published version. It also supports
+newer published version, then prepare a newer signed kernel if listed.
+See [NOR updates and rollback](vita-reset.md#online-updates-on-a-confirmed-nor-boot).
+Use `pkg -Sy kernel` to refresh and request the kernel alone. Check the
+running release with `bootctl status`. Kernel images never enter /bin.
+The manager also supports
 `pkg -Sy nano` to refresh the catalog and install or update nano. Verification
 failure stops the command before the install request. To upgrade an earlier
 manager, run `pkg -Sy`, then `pkg -S pkg`. Check the active version with `pkg -V`.
@@ -19,7 +23,7 @@ only the final blocking wait.
 | Command | Long form | Action |
 | --- | --- | --- |
 | `pkg -Sy [NAME]` | | Refresh the signed index and optionally install or replace NAME. |
-| `pkg -Syu` | | Refresh the signed index and upgrade installed packages to newer versions. |
+| `pkg -Syu` | | Refresh the signed index and upgrade installed packages, then stage the kernel. |
 | `pkg -Sl` | `pkg --sync --list` | List catalog names and published versions, one per line. |
 | `pkg -S hello` | `pkg --sync hello` | Download and install hello, replacing the installed copy if present. |
 | `pkg -Q` | `pkg --query` | Show the active manager and installed packages with their versions. |

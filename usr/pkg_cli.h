@@ -74,6 +74,7 @@ static int pkg_transfer(unsigned op, const char *name, int upgrade, char *reply)
     rc = sys_net(NET_OP_WAIT, id, reply, OUT_CAP);
     if (rc || op == NET_OP_PKG_LIST) return rc;
     if (op == NET_OP_PKG_SYNC && str_eq(reply, "catalog synchronized")) return 0;
+    if (str_eq(name,"kernel") && str_eq(reply,"kernel queued")) return 0;
     if (op != NET_OP_PKG_SYNC) {
         const char *prefix = op == NET_OP_PKG_UPDATE ? "updated /bin/" : "installed /bin/";
         const char *p = pkg_after_prefix(reply, prefix);
@@ -204,10 +205,64 @@ static int pkg_upgrade_one(const char *name, const char *offer, const unsigned w
     return 1;
 }
 
+static int boot_info(struct boot_status *s)
+{
+    return svc3(SYS_BOOTCTL,BOOT_STATUS,(unsigned)(uintptr_t)s,0);
+}
+
+static int boot_wait(struct boot_status *s)
+{
+    const char *names[]={"Idle","Checking","Erasing","Writing","Verifying",
+                         "Rollback","Pending reboot","Retired","Failed"};
+    unsigned last=0;
+    for (;;) {
+        int rc=boot_info(s);
+        if(rc) return rc;
+        unsigned progress=1000*s->phase+s->percent/10;
+        if(progress!=last && s->phase<=UPDATE_FAILED){
+            put(names[s->phase]);
+            if(s->phase>=UPDATE_CHECK && s->phase<=UPDATE_ROLLBACK){
+                put(" "); put_uint(s->percent); put("%");
+            }
+            put("\n");
+            last=progress;
+        }
+        if(s->phase==UPDATE_FAILED) return -EIO_;
+        if(s->phase<UPDATE_CHECK || s->phase>UPDATE_ROLLBACK) return 0;
+        svc3(SYS_SLEEP_MS,200,0,0);
+    }
+}
+
+static void upgrade_kernel(unsigned release,struct pkg_upgrade_result *result)
+{
+    struct boot_status s;
+    char reply[OUT_CAP]="";
+    int rc=boot_info(&s);
+    if(!rc){
+        if(release<=s.version[s.running]) return;
+        if(release<=s.version[1-s.running]){
+            put(s.state[1-s.running]==1 ? "Kernel pending reboot\n" : "Kernel previously tried\n");
+            return;
+        }
+        rc=pkg_transfer(NET_OP_PKG_UPDATE,"kernel",0,reply);
+        if(!rc){
+            rc=boot_wait(&s);
+            if(!rc && s.phase==UPDATE_PENDING && s.version[1-s.running]==release){
+                ++result->updated;
+                return;
+            }
+            if(!rc) rc=-EIO_;
+        }
+    }
+    put("Kernel: "); pkg_error(rc,reply); put("\n");
+    ++result->failed;
+}
+
 static int pkg_upgrade_all(void)
 {
     char catalog[OUT_CAP], last[BIN_NAME + 1] = "", manager[PKG_VERSION_CAP] = "";
     struct pkg_upgrade_result result = {0};
+    unsigned kernel=0;
     /* A successful refresh proves this kernel has a signed source. Do not
      * send bulk updates through the unsigned development bridge. */
     int rc = pkg_transfer(NET_OP_PKG_SYNC, "", 0, catalog);
@@ -250,7 +305,10 @@ static int pkg_upgrade_all(void)
                 !pkg_version_parts(version, want)) goto invalid;
             copy_str(last, token);
             ++entries;
-            if (str_eq(token, "pkg")) copy_str(manager, version);
+            if (str_eq(token,"kernel")) {
+                if(!want[0] || want[1] || want[2]) goto invalid;
+                kernel=want[0];
+            } else if (str_eq(token, "pkg")) copy_str(manager, version);
             else if (pkg_upgrade_one(token, version, want, &result)) goto summary;
         }
         if (!entries) goto invalid;
@@ -262,6 +320,7 @@ static int pkg_upgrade_all(void)
         if (pkg_version_parts(manager, want))
             pkg_upgrade_one("pkg", manager, want, &result);
     }
+    if(kernel && !result.failed) upgrade_kernel(kernel,&result);
     goto summary;
 invalid:
     put("Invalid catalog page "); put_uint(page);
@@ -352,7 +411,7 @@ static int pkg_cli(int argc, char **argv, const char *version)
             "  -l, --list  Show catalog\n"
             "Examples:\n"
             "  pkg -Sy  Refresh index\n  pkg -Sy hello\n"
-            "  pkg -Syu Upgrade apps\n"
+            "  pkg -Syu Apps + kernel\n"
             "  pkg -Sl 2\n"
             "  pkg -S hello");
         return 0;
@@ -402,6 +461,14 @@ static int pkg_cli(int argc, char **argv, const char *version)
             rc = pkg_transfer(NET_OP_PKG_SYNC, "", 0, reply);
             if (rc) { pkg_error(rc, reply); return 1; }
             if (pkg_logs()) put("catalog synchronized\n");
+        }
+        if(target && str_eq(name,"kernel") && (op==NET_OP_PKG_INSTALL || op==NET_OP_PKG_UPDATE)){
+            rc=pkg_transfer(NET_OP_PKG_UPDATE,name,0,reply);
+            if(rc){ pkg_error(rc,reply); return 1; }
+            struct boot_status s;
+            rc=boot_wait(&s);
+            if(rc){ pkg_error(rc,""); return 1; }
+            return s.phase!=UPDATE_PENDING;
         }
         char previous[PKG_VERSION_CAP] = "unknown", installed[PKG_VERSION_CAP] = "unknown";
         int change = op == NET_OP_PKG_INSTALL || op == NET_OP_PKG_UPDATE;
