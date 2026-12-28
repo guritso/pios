@@ -5,6 +5,24 @@ the selected PAN kernel into VITA RAM using the existing FDL and host
 provisioning path. Leave the normal USB service unchanged for ordinary
 development. No tool in this flow programs the handset NOR.
 
+## Checking the physical NOR build without installing anything
+
+`make vita-kernel` checks the actual payload size before any signing or
+installation. One 1 MiB slot must hold the 112-byte signed header and three
+512-byte durable marker pages, leaving **1,046,928 bytes** for the kernel.
+The build prints the exact size and remaining margin; an oversized build
+fails without accessing keys, the handset or the SD card.
+
+`make check-nor-builtins` verifies that the produced kernel contains the
+exact runnable bytes of both embedded recovery programs, boots their real
+terminal entry points in ARM emulation and tests nested shell profiles.
+Only those two user ELFs use Clang `-Oz`; standalone repository payloads,
+kernel/network/crypto flags, firmware layout and board data are unmodified.
+There is no decompressor, extra scratch buffer or new boot step.
+`tests/nor_builtin.py --compare OTHER_BUILD BUILD` additionally compares
+the provisioned board bytes and both user programs' writable data/BSS
+against a matched reference build (e.g. built with `BUILTIN_OPT=-Os`).
+
 ## Build and prepare a known working baseline
 
 Run from the PiOS checkout. Keep the release signing seed on the signing

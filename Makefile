@@ -376,7 +376,12 @@ $(VITA_OUT)/board_data.c: tools/embed.py tools/vita_board.py tools/bt_packet.py 
 vita-kernel: pan-deps build/pack_reloc $(VITA_OUT)/board_data.c | $(VITA_OUT)
 	install -D build/pack_reloc $(VITA_OUT)/pack_reloc
 	$(MAKE) -C $(VITA_OUT) $(ARM_FLAGS) PAN=1 VITA_NOR=1 all
-	python3 tools/check_ram.py $(VITA_OUT)/pios.bin $(VITA_OUT)/arm/pios.elf
+	python3 tools/check_ram.py $(VITA_OUT)/pios.bin $(VITA_OUT)/arm/pios.elf --nor
+
+.PHONY: check-nor-builtins
+check-nor-builtins: vita-kernel
+	$(PY) tests/nor_builtin.py $(VITA_OUT)
+	PIOS_ARM_BUILD=$(VITA_OUT) uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/shell_profiles.py
 
 .PHONY: check-vita-reset
 check-vita-reset: boot-ab vita-kernel

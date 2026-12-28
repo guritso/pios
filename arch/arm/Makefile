@@ -133,7 +133,11 @@ LDSCRIPT = ../arch/arm/vita.ld
 APP_CFLAGS += -DPI_SD_READ_DMA=1 -DPI_SD_WRITE_TRIAL=1 -std=c99 -I.. -I../include -I$(SYSDIR) -I$(SDK)/fpmenu
 
 ## The loader copies segments; nmagic removes file padding, not MMU page alignment.
-USER_FLAGS = $(if $(filter 1,$(PAN)),-DPIOS_PAN) -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector \
+# The recovery shell and multicall binary are resident bytes in every NOR
+# slot. Optimize only these two accepted user programs, not the kernel,
+# external packages, signing paths or the board data.
+BUILTIN_OPT = $(if $(filter clang,$(COMPILER)),-Oz -DPIOS_BUILTIN_ELF,-Os)
+USER_FLAGS = $(if $(filter 1,$(PAN)),-DPIOS_PAN) $(BUILTIN_OPT) -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector \
     -fno-asynchronous-unwind-tables -fno-unwind-tables -I../include \
     -Wl,-T,../arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-n -Wl,--strip-all
 arm/app/proc.o arm/app/pty.o: ../drivers/tty/pty.h ../include/pios/termios.h

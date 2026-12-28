@@ -25,3 +25,14 @@ void __aeabi_memclr4(void *ptr, size_t n)
     unsigned char *p = ptr;
     while (n--) *p++ = 0;
 }
+
+#ifdef PIOS_BUILTIN_ELF
+/* Clang -Oz emits an out-of-line EABI copy for small aggregate moves.
+ * Avoid an external runtime or a page of temporary storage. */
+void __aeabi_memcpy(void *destination, const void *source, size_t n)
+{
+    unsigned char *d=destination;
+    const unsigned char *s=source;
+    while (n--) *d++=*s++;
+}
+#endif

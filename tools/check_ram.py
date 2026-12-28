@@ -22,5 +22,21 @@ def check(image, elf):
         raise SystemExit(f"Missing RAM entry point for {image}")
 
 
+def check_nor_size(nbytes):
+    # Share the signer's A/B wire layout (including its three marker pages).
+    # This build-only check needs neither a key nor a device.
+    from boot_ab import END, START
+    cap = END - START
+    if not 0 < nbytes <= cap:
+        raise SystemExit(f"NOR payload {nbytes} bytes outside signed slot budget 1..{cap}")
+    return cap - nbytes
+
+
 if __name__ == "__main__":
-    check(Path(sys.argv[1]), Path(sys.argv[2]))
+    if len(sys.argv) not in (3, 4) or (len(sys.argv) == 4 and sys.argv[3] != "--nor"):
+        raise SystemExit("usage: check_ram.py IMAGE ELF [--nor]")
+    image = Path(sys.argv[1])
+    check(image, Path(sys.argv[2]))
+    if len(sys.argv) == 4:
+        n = image.stat().st_size
+        print(f"NOR A/B payload {n} bytes; {check_nor_size(n)} bytes spare")

@@ -283,7 +283,8 @@ static int exec_name(int argc, char **argv, int legacy)
     return -ENOENT_;
 }
 
-static void help(int argc, char **argv)
+/* Keep the help listing's workspace off the recursive source/dispatch stack. */
+static __attribute__((noinline)) void help(int argc, char **argv)
 {
     unsigned offset = 0;
     if (argc > 2 || (argc == 2 && (!*argv[1] || !parse_u32(argv[1], &offset)))) {
