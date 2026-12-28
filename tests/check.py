@@ -972,7 +972,7 @@ class Tests(unittest.TestCase):
         )
 
     def test_local_tty_prompt(self):
-        self.assertIn("Welcome to PiOS.", [line[2] for line in self.v.lines])
+        self.assertNotIn("Welcome to PiOS.", [line[2] for line in self.v.lines])
         self.assertNotIn("ARM emulated", str(self.v.lines))
         self.assertNotIn("BT connected", str(self.v.lines))
         self.key(*"echo $HOME", 13)

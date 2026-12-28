@@ -79,39 +79,6 @@ __attribute__((noinline, used)) void console_boot_begin(void)
     klog("kernel", "boot", source);
 }
 
-/* /etc is stored on the SD volume. Respect an empty MOTD and never create
- * or overwrite a file to display it. Stream text into the console history. */
-__attribute__((noinline, used)) void console_motd(void)
-{
-    FIL f;
-    fs_init();
-    if (f_open(&f, "1:/etc/motd", FA_READ)) {
-        output("Welcome to PiOS.");
-        return;
-    }
-    char chunk[128], line[27];
-    unsigned len = 0;
-    UINT n;
-    while (!f_read(&f, chunk, sizeof chunk, &n) && n) {
-        for (unsigned i = 0; i < n; ++i) {
-            char c = chunk[i];
-            if (c == '\r') continue;
-            if (c == '\n' || len == sizeof line - 1) {
-                line[len] = 0;
-                output(line);
-                len = 0;
-                if (c == '\n') continue;
-            }
-            line[len++] = c >= 32 && c <= 126 ? c : '?';
-        }
-    }
-    if (len) {
-        line[len] = 0;
-        output(line);
-    }
-    f_close(&f);
-}
-
 /* Called from the first real scheduler iteration, after its ready event. */
 void console_boot_end(void)
 {
@@ -124,9 +91,8 @@ void console_boot_end(void)
      * never wait for a frame or for a service to change state. */
     refresh();
     /* The shell can still be restoring packages and choosing a session.
-     * Keep genuine startup progress visible; MOTD/output belong to TTY. */
+     * Keep genuine startup progress visible; shell output belong to TTY. */
     boot_console = BOOT_LOGIN;
-    console_motd();
     if (rc < 0) console_boot_handoff();
 }
 #else
@@ -136,7 +102,6 @@ int console_boot_active(void) { return 0; }
 int console_boot_initializing(void) { return 0; }
 void console_boot_handoff(void) {}
 void console_boot_end(void) {}
-void console_motd(void) {}
 void console_boot_status(int result, const char *action, const char *name)
 {
     (void)result; (void)action; (void)name;

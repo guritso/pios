@@ -43,12 +43,13 @@ def run(folder):
     def local(line):
         vita.cpu.mem_write(vita.buffer, line.encode() + bytes(1))
         vita.call("shell_service", 0, vita.buffer, vita.buffer + 256)
-        return bytes(vita.cpu.mem_read(vita.buffer + 256, 208)).split(bytes(1))[0].decode()
+        return bytes(vita.cpu.mem_read(vita.buffer + 256, 208)).split(bytes(1))[0].decode().rstrip("\n")
 
     keys = local("cat /root/.ssh/authorized_keys")
     assert keys.count("ssh-ed25519") == 1 and public.split()[1].decode() in keys, keys
     assert "PubkeyAuthentication yes" in local("cat /etc/ssh/sshd_config")
-    assert local("service --status-all") == "sshd active"
+    status_all = local("service --status-all")
+    assert status_all == "sshd active", repr(status_all)
     assert local("service sshd stop") == "sshd stopping"
     vita.call("schedule", 0)
     assert "sshd off" in local("service sshd status")
@@ -175,6 +176,7 @@ fi
                     break
                 if not sent and b"$" in result:
                     assert b"~ $ " in result, result
+                    assert b"Welcome to PiOS " in result and b"Memory " in result and b"Uptime " in result, result
                     assert result.count(b"Welcome from the test card.") == 1, result
                     proc.stdin.write(b"top\r")
                     proc.stdin.flush()
@@ -240,6 +242,7 @@ fi
                     os.set_blocking(proc.stdout.fileno(), False)
                     sent, result = 9, b""
                 if sent == 9 and b"$" in result:
+                    assert b"Welcome to PiOS " in result and b"Memory " in result and b"Uptime " in result, result
                     assert result.count(b"Welcome from the test card.") == 1, result
                     proc.stdin.write(b"service sshd status\rservice sshd stop\rbt stats\rbt scan\rping 10.0.2.2\r")
                     proc.stdin.flush()

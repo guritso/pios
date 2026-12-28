@@ -262,14 +262,13 @@ static void failed(const char *stage, unsigned code, int authentication)
     retry = sys_now() + backoff_ms;
     snprintf(last_error, sizeof last_error, "%s 0x%02x", stage, code);
     klog("pan", "failure", last_error);
-    output(last_error);
     status(authentication ? "auth failed" : "NAP refused");
     if (!fallback_active && authentication && restored_bond &&
         (code == ERROR_CODE_AUTHENTICATION_FAILURE || code == ERROR_CODE_PIN_OR_KEY_MISSING)) {
         /* Retry without the rejected cached key. Keep the card copy until a new bond works. */
         gap_drop_link_key_for_bd_addr(nap);
         restored_bond = bonded = 0;
-        output("BT retry: new pairing");
+        klog("pan","action","BT retry: new pairing");
     }
 }
 
@@ -311,7 +310,6 @@ static void scan_end(const char *reason, unsigned error)
         snprintf(scan_result, sizeof scan_result, "BT %u%s found: bt list", peer_count,
                  overflow ? "+" : "");
     klog("pan", "scan", scan_result);
-    output(scan_result);
 }
 
 /* Stop can synchronously emit a completion. Publish the reason first. */
@@ -549,7 +547,7 @@ static void remember_target(void)
         return;
     if (!ensure_dir("1:/etc") ||
         !replace_record(NAP_FILE, "1:/etc/nap.tmp", "1:/etc/nap.bak", nap, 6)) {
-        output("BT target not saved");
+        klog("pan","action","BT target not saved");
         klog("pan", "nap.mac", "write error");
     }
 }
@@ -596,17 +594,17 @@ static void manage(void)
     struct bond *saved = NULL;
     if (op == BT_OP_SAVED_CONNECT || op == BT_OP_SAVED_FORGET) {
         saved = bond_find(NULL, pending_index);
-        if (!saved) { output("BT unknown device"); return; }
+        if (!saved) { klog("pan","action","BT unknown device"); return; }
     }
     if (op == BT_OP_FORGET || op == BT_OP_SAVED_FORGET) {
         bd_addr_t addr, target;
         memcpy(addr, saved ? saved->addr : nap, 6);
         if (fat_read_record(NAP_FILE, target, 6) == 6 && !memcmp(target, addr, 6) &&
             (!remove_file("1:/etc/nap.bak") || !remove_file(NAP_FILE))) {
-            output("BT target: SD error");
+            klog("pan","action","BT target: SD error");
             return;
         }
-        if (!bond_forget(addr)) { output("BT forget: SD error"); return; }
+        if (!bond_forget(addr)) { klog("pan","action","BT forget: SD error"); return; }
         if (!memcmp(preferred,addr,6)) {
             memset(preferred,0,6);
             fallback_active=fallback_next=prefer_next=0;
@@ -618,7 +616,7 @@ static void manage(void)
             selected = bonded = restored_bond = 0;
             status("no target");
         }
-        output("BT device forgotten");
+        klog("pan","action","BT device forgotten");
         return;
     }
     if (op == BT_OP_PAIR || op == BT_OP_CONNECT || op == BT_OP_SAVED_CONNECT) {
@@ -634,13 +632,13 @@ static void manage(void)
         if (saved && !bonded) {
             paused = 1;
             status("bond unavailable");
-            output("BT key read failed");
+            klog("pan","action","BT key read failed");
             return;
         }
         if (op == BT_OP_PAIR && bonded) {
             paused = 1;
             status("paired");
-            output("BT already paired");
+            klog("pan","action","BT already paired");
             return;
         }
     }
@@ -758,7 +756,6 @@ static void event(uint8_t type, uint16_t cid, uint8_t *p, uint16_t len)
         else {
             save_bond();
             status("paired");
-            output("BT ready: bt connect");
         }
         break;
 
@@ -843,7 +840,6 @@ static void event(uint8_t type, uint16_t cid, uint8_t *p, uint16_t len)
             backoff_ms = 10000;
             save_bond();
             status("paired");
-            output("BT paired");
         }
         break;
     }
@@ -854,7 +850,6 @@ static void event(uint8_t type, uint16_t cid, uint8_t *p, uint16_t len)
             if (can_rotate()) fallback_next=1;
             status("NAP timeout");
             strcpy(last_error, "BT NAP timeout");
-            output(last_error);
         }
         break;
     case BNEP_EVENT_CHANNEL_OPENED: {
@@ -895,7 +890,6 @@ static void event(uint8_t type, uint16_t cid, uint8_t *p, uint16_t len)
             if (!ctrl_cid) stack_fenced=1;
             if (platform==VITA_BOARD && !stack_fenced) status("CM4 DHCP");
             else status(dhcp_start(nic) == ERR_OK ? "DHCP" : "DHCP failed");
-            output(state);
         } else {
             failed("BT NAP", result, 0);
             if (page_timeout) {
@@ -921,7 +915,6 @@ static void event(uint8_t type, uint16_t cid, uint8_t *p, uint16_t len)
         connected = connecting = 0;
         retry = sys_now() + (auth_failed ? backoff_ms : 5000);
         status("disconnected");
-        output("BT disconnected");
         break;
     }
 }
@@ -1102,7 +1095,7 @@ void pan_poll(void)
         status(auth_failed ? "retry auth" : "connecting NAP");
         failed_this_attempt = 0;
         if (auth_failed)
-            output("BT retry pairing");
+            klog("pan","action","BT retry pairing");
         connecting = 1;
         int rc = bnep_lwip_connect(nap, 0x000f, 0x1115, 0x1116);
         if (rc) {
@@ -1126,7 +1119,7 @@ void pan_poll(void)
         mail_tx = tx_late;
         char ip[16];
         ip4addr_ntoa_r(netif_ip4_addr(netif_default), ip, sizeof ip);
-        output(ip);
+        klog("pan","address",ip);
         last_error[0] = 0;
     }
     online = up;

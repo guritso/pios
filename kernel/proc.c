@@ -4413,6 +4413,8 @@ static int spawn_shell(int tty, const char *command)
     if (!rc && (login || local)) rc = startup_append(&startup.env, "HOME=/root");
     if (!rc && (login || local)) rc = startup_append(&startup.env, "USER=root");
     if (!rc && (login || local)) rc = startup_append(&startup.env, "LOGNAME=root");
+    if (!rc && login && !owner && !command)
+        rc = startup_append(&startup.env,"PIOS_REMOTE=1");
     if (!rc && owner) rc = startup_append(&startup.env, "TERM=vt100");
     int pages = rc ? rc : startup_stack_pages(2, &startup);
     int pid = pages;

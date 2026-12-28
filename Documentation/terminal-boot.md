@@ -7,30 +7,25 @@ failed markers are red; the operation names remain normal text. This includes th
 initialization, FAT mount policy and swap, registered services, the scheduler
 and the real local login session. Boot status occupies its own screen without
 a shell prompt. At the handoff the startup display is cleared; the terminal's
-history begins with its message of the day and prompt. Startup status is
+history begins with the prompt. Startup status is
 never copied into shell scrollback. It does not replace the original diagnostic records in
 `dmesg --all`, and do not claim that a service has started until its own
 lifecycle reports that it is active. The normal display refresh path sends
 frames; there is no additional startup polling, waiting or simulated progress.
 Operations still pending at the local login continue normally without delaying
 the prompt or injecting messages into a running terminal. Their genuine
-completion remains available with service status and `dmesg --all`. The message of
-the day appears after the scheduler and login. ARM emulation reports events
+completion remains available with service status and `dmesg --all`. ARM emulation reports events
 from its own actual initialization, not physical hardware it does not have.
 
 On a handset, kernel log timestamps measure elapsed milliseconds from the
 real boot-console start. Existing scheduler timeouts and task deadlines retain
 their original time origin.
 
-The message of the day is read from `/etc/motd`, backed by `/sd/etc/motd`.
-It is plain text: the local screen wraps it to the terminal columns. A missing
-or inaccessible file displays `Welcome to PiOS.`; an empty file displays no
-greeting. Card preparation creates that default file only if it does not
-already exist. Neither boot nor login overwrites it.
-
-Interactive SSH login shells display the same file before the first prompt.
-Noninteractive SSH commands, SFTP sessions and ordinary nested shells do not
-receive MOTD bytes.
+Interactive SSH logins show the running kernel release, uptime, memory
+and network details before the prompt. Optional text from `/etc/motd`
+on the card follows the summary. An empty file suppresses the greeting.
+Local consoles, nested shells, SSH commands and SFTP skip this output.
+Bluetooth status changes go to the kernel log. Pairing prompts stay local.
 
 ## Root login directory
 

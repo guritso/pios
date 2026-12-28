@@ -883,7 +883,7 @@ static void select_vt(unsigned slot)
     else if(vt->overlay)redraw_overlay();
     int login = tty_vt_login(vt->tty);
     if (login < 0) output(errno_text(login));
-    if (fresh) { vt->initialized = 1; console_motd(); }
+    if (fresh) vt->initialized = 1;
     old->ctrl = old->last_key = 0;
     gesture.key = 0;
     vt->edited_at = uptime_ms;

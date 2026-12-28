@@ -35,8 +35,6 @@ def main():
     folder.mkdir(exist_ok=True)
     (args.mount / "root").mkdir(exist_ok=True)
     files = {}
-    if not (folder / "motd").exists():
-        files["motd"] = b"Welcome to PiOS.\n"
     if not (folder / "profile").exists():
         files["profile"] = (b"# PiOS login shell defaults\n"
                             b"# Uncomment to disable the status-colored prompt:\n"

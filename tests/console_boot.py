@@ -1,4 +1,4 @@
-"""Real boot records and local /etc/motd, through the ARM LCD renderer."""
+"""Real boot records and local MOTD suppression, through the ARM LCD renderer."""
 import os
 import subprocess
 import sys
@@ -114,8 +114,8 @@ class ConsoleBoot(unittest.TestCase):
         self.assertNotIn("Local MOTD", startup)
         self.assertNotIn("Custom welcome", startup)
         rows = self.clean_terminal(v)
-        self.assertIn("Local MOTD", rows)
-        self.assertIn("Custom welcome", rows)
+        self.assertNotIn("Local MOTD", rows)
+        self.assertNotIn("Custom welcome", rows)
         self.assertNotIn("help   # enter", rows)
         self.assertNotIn("* erase", rows)
         # The original diagnostic format is preserved, not replaced by UI tags.
@@ -137,7 +137,7 @@ class ConsoleBoot(unittest.TestCase):
         self.clean_terminal(v)
 
     def test_default_motd(self):
-        self.assertIn("Welcome to PiOS.", self.rows(self.boot(None)))
+        self.assertNotIn("Welcome to PiOS.", self.rows(self.boot(None)))
 
     def test_empty_motd(self):
         v = self.boot(b"")

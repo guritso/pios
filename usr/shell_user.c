@@ -940,16 +940,56 @@ error:
 
 /* Display MOTD only for an interactive login (argv[0] == "-sh").
  * Do not add bytes to an SSH exec, non-PTY command stream, or subshell. */
+static int motd_line(const char *path,char *buf)
+{
+    int fd=sys_open(path,O_RDONLY);
+    if(fd<0)return 0;
+    int n=sys_read(fd,buf,127);
+    sys_close(fd);
+    if(n<=0)return 0;
+    buf[n]=0;
+    for(int i=0;i<n;i++)if(buf[i]=='\n'){buf[i]=0;break;}
+    return 1;
+}
+
+static void system_greeting(char *buf)
+{
+    if(motd_line("/proc/version",buf)){
+        put("Welcome to "); put(buf); put("\n\n");
+    }
+    if(motd_line("/proc/uptime",buf)){
+        unsigned ms=0;
+        for(char *s=buf;*s>='0'&&*s<='9';s++)ms=10*ms+*s-'0';
+        extern unsigned __aeabi_uidiv(unsigned,unsigned);
+        unsigned sec=ms/1000, min=__aeabi_uidiv(sec,60), hour=__aeabi_uidiv(min,60);
+        put("  Uptime     "); put_uint(hour); put("h ");
+        put_uint(min-hour*60); put("m "); put_uint(sec-min*60); put("s\n");
+    }
+    if(!svc3(SYS_RAM,(uintptr_t)buf,128,0)){
+        char *total=buf+4,*used=total;
+        while(*used && *used!=' ')used++;
+        if(*used){
+            *used++=0;
+            char *end=used;while(*end && *end!=' ')end++;
+            *end=0;
+            put("  Memory     ");put(used);put(" / ");put(total);put(" KiB\n");
+        }
+    }
+    if(motd_line("/proc/net",buf)){put("  Network    ");put(buf);put("\n");}
+    put("\n");
+}
+
 static void login_motd(void)
 {
     char buf[128];
     int fd = sys_open("/etc/motd", O_RDONLY);
     if (fd < 0) {
-        put("Welcome to PiOS.\n");
+        if(fd==-ENOENT_) system_greeting(buf);
         return;
     }
-    int n, last = '\n';
+    int n, last = '\n', first=1;
     while ((n = sys_read(fd, buf, sizeof buf)) > 0) {
+        if(first){char info[128];system_greeting(info);first=0;}
         int pos = 0;
         while (pos < n) {
             int written = sys_write(1, buf + pos, n - pos);
@@ -997,7 +1037,7 @@ __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
         int local = tty_vt_number(sys_tty()) &&
                     svc3(SYS_FDTYPE, 0, 0, 0) == FD_CONSOLE;
         if (!startup_done && (interactive || local)) {
-            if (login && interactive) login_motd();
+            if (login && interactive && getenv("PIOS_REMOTE")) login_motd();
             shell_startup(login);
             if(local && login) {
                 const char *binding=getenv("PIOS_FN0");
