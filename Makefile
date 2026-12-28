@@ -31,7 +31,7 @@ legacy-arm: build/pack_reloc
 	python3 tools/check_ram.py build-legacy/pios.bin build-legacy/arm/pios.elf
 build-legacy/arm/sh_elf.c build-legacy/arm/apps_elf.c: | legacy-arm
 	@test -s $@
-build/pios: build-legacy/arm/sh_elf.c build-legacy/arm/apps_elf.c usr/applet_help.h include/pios/applets.def $(CORE) tools/sim.c include/pios.h include/pios/bin.h include/pios/net.h include/pios/pkg.h include/pios/storage.h include/pios/layout.h include/pios/proc.h vendor/fatfs/ffconf.h | build
+build/pios: fs/tmp_audit.inc fs/tmp_reaper.inc build-legacy/arm/sh_elf.c build-legacy/arm/apps_elf.c usr/applet_help.h include/pios/applets.def $(CORE) tools/sim.c include/pios.h include/pios/bin.h include/pios/net.h include/pios/pkg.h include/pios/storage.h include/pios/layout.h include/pios/proc.h vendor/fatfs/ffconf.h | build
 	clang $(FLAGS) $(CORE) build-legacy/arm/sh_elf.c build-legacy/arm/apps_elf.c tools/sim.c -o $@
 verify:
 	cd backup && sha256sum -c SHA256SUMS

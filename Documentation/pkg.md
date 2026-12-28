@@ -152,3 +152,7 @@ recovery and the next explicit set restores it before retrying. A
 pre-1.4.1 kernel does not know this recovery name; finish a pending
 configuration transaction before intentionally rolling it back. Do
 not edit the scratch files or delete the legacy settings manually.
+
+See also [the storage contract and mixed-kernel rollout rules](filesystem.md).
+The publication of a signed index is not permission to activate new state
+formats while an incompatible rollback kernel remains selectable.
