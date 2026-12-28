@@ -2219,7 +2219,7 @@ static int bt_service(struct proc *p, unsigned op, uint32_t out_va, unsigned cap
 #ifdef PIOS_PAN
     if (op != BT_OP_STATUS && op != BT_OP_LIST && op != BT_OP_PAIRED &&
         op != BT_OP_STATS && op != BT_OP_RADIO && op != BT_OP_REGS && op != BT_OP_CM4 &&
-        op != BT_OP_HWREGS && op != BT_OP_AUDIO_STATUS && !tty_local_control(p))
+        op != BT_OP_HWREGS && op != BT_OP_FALLBACK && op != BT_OP_AUDIO_STATUS && !tty_local_control(p))
         return -EPERM_;
     char result[MSG];
     int rc = pan_control(op, index, result);

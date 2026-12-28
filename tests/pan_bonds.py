@@ -63,6 +63,24 @@ with tempfile.TemporaryDirectory() as folder:
     v = boot(card)
     check(3, a)
     assert len(command("bt paired").strip().splitlines()) == 2
+    assert command("bt fallback") == "Off"
+    check(4, a)
+    assert command("bt fallback on") == "Requested"
+    check(2, a)
+    assert command("bt fallback") == "On"
+    check(4, b)
+    check(5, b)
+    assert command("bt fallback") == "On (alternate)"
+    v.close()
+    v=boot(card)
+    check(3, a)
+    assert command("bt fallback") == "On"
+    check(6, b)  # first DHCP timeout, including timer wrap
+    check(4, a)
+    assert command("bt fallback off") == "Requested"
+    check(2, a)
+    check(4, a)
+    assert command("bt fallback") == "Off"
     assert command("bt connect p9999").startswith("ENOENT")
     assert command("bt connect " + device(b).lower()) == "Requested"
     check(2, b)

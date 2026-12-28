@@ -246,6 +246,9 @@ static void mailbox(void)
 static int ensure_dir(const char *);
 #include "bonds.h"
 
+static int selected;
+#include "fallback.h"
+
 static void failed(const char *stage, unsigned code, int authentication)
 {
     if (authentication)
@@ -254,13 +257,14 @@ static void failed(const char *stage, unsigned code, int authentication)
     if (failed_this_attempt)
         return;
     failed_this_attempt = 1;
+    if (!connected && can_rotate()) fallback_next=1;
     backoff_ms = backoff_ms >= 60000 ? 120000 : backoff_ms * 2;
     retry = sys_now() + backoff_ms;
     snprintf(last_error, sizeof last_error, "%s 0x%02x", stage, code);
     klog("pan", "failure", last_error);
     output(last_error);
     status(authentication ? "auth failed" : "NAP refused");
-    if (authentication && restored_bond &&
+    if (!fallback_active && authentication && restored_bond &&
         (code == ERROR_CODE_AUTHENTICATION_FAILURE || code == ERROR_CODE_PIN_OR_KEY_MISSING)) {
         /* Retry without the rejected cached key. Keep the card copy until a new bond works. */
         gap_drop_link_key_for_bd_addr(nap);
@@ -277,7 +281,7 @@ static struct peer {
     int rssi;
 } peers[MAX_PEERS];
 static unsigned peer_count, pending_op, pending_index;
-static int scanning, pairing, paused, selected, overflow;
+static int scanning, pairing, paused, overflow;
 
 /* Six Classic inquiry units take 7.68 s. Allow controller scheduling slack. */
 enum { SCAN_UNITS = 6, SCAN_TIMEOUT_MS = 11000 };
@@ -412,6 +416,13 @@ int pan_control(unsigned op, unsigned index, char *out)
 {
     char mac[18];
     switch (op) {
+    case BT_OP_FALLBACK:
+        snprintf(out, MSG, "%s%s", fallback_enabled ? "On" : "Off",
+                 fallback_error ? " (SD error)" : fallback_active ? " (alternate)" : "");
+        return 0;
+    case BT_OP_FALLBACK_SET:
+        if (index>1) return -EINVAL_;
+        break;
     case BT_OP_AUDIO_ON:
     case BT_OP_AUDIO_OFF:
     case BT_OP_AUDIO_STATUS:
@@ -550,6 +561,10 @@ static void manage(void)
         return;
     pending_op = 0;
     int rc;
+    if (op == BT_OP_FALLBACK_SET) {
+        fallback_set(pending_index);
+        return;
+    }
     if (op == BT_OP_SCAN_STOP) {
         if (scanning)
             scan_stop("scan stopped");
@@ -592,6 +607,10 @@ static void manage(void)
             return;
         }
         if (!bond_forget(addr)) { output("BT forget: SD error"); return; }
+        if (!memcmp(preferred,addr,6)) {
+            memset(preferred,0,6);
+            fallback_active=fallback_next=prefer_next=0;
+        }
         gap_drop_link_key_for_bd_addr(addr);
         if (!memcmp(nap, addr, 6)) {
             paused = 1;
@@ -610,6 +629,8 @@ static void manage(void)
             bond_load();
         }
         selected = 1;
+        fallback_next=fallback_active=prefer_next=0;
+        memcpy(preferred,nap,6);
         if (saved && !bonded) {
             paused = 1;
             status("bond unavailable");
@@ -623,6 +644,8 @@ static void manage(void)
             return;
         }
     }
+    fallback_next=0;
+    if (fallback_active) prefer_next=1;
     auth_failed = failed_this_attempt = 0;
     backoff_ms = 10000;
     retry = sys_now();
@@ -759,7 +782,7 @@ static void event(uint8_t type, uint16_t cid, uint8_t *p, uint16_t len)
         if (len < 8)
             break;
         hci_event_pin_code_request_get_bd_addr(p, addr);
-        if (memcmp(addr, nap, 6)) {
+        if (fallback_active || memcmp(addr, nap, 6)) {
             gap_pin_code_negative(addr);
             break;
         }
@@ -779,7 +802,7 @@ static void event(uint8_t type, uint16_t cid, uint8_t *p, uint16_t len)
         if (len < 12)
             break;
         hci_event_user_confirmation_request_get_bd_addr(p, addr);
-        if (memcmp(addr, nap, 6)) {
+        if (fallback_active || memcmp(addr, nap, 6)) {
             gap_ssp_confirmation_negative(addr);
             break;
         }
@@ -828,6 +851,7 @@ static void event(uint8_t type, uint16_t cid, uint8_t *p, uint16_t len)
         connecting = 0;
         if (!failed_this_attempt) {
             retry = sys_now() + backoff_ms;
+            if (can_rotate()) fallback_next=1;
             status("NAP timeout");
             strcpy(last_error, "BT NAP timeout");
             output(last_error);
@@ -859,12 +883,15 @@ static void event(uint8_t type, uint16_t cid, uint8_t *p, uint16_t len)
                 radio_begin(link->con_handle);
             else memset(&link_sample, 0, sizeof link_sample);
             tx_reset(bnep_event_channel_opened_get_bnep_cid(p));
-            remember_target();
+            fallback_next=0;
+            if (!fallback_active) remember_target();
             auth_failed = 0;
             backoff_ms = 10000;
             save_bond();
             handoff=lease_safe=0;
             launched=sys_now();
+            lease_start=launched;
+            awaiting_lease=1;
             if (!ctrl_cid) stack_fenced=1;
             if (platform==VITA_BOARD && !stack_fenced) status("CM4 DHCP");
             else status(dhcp_start(nic) == ERR_OK ? "DHCP" : "DHCP failed");
@@ -889,6 +916,8 @@ static void event(uint8_t type, uint16_t cid, uint8_t *p, uint16_t len)
         cm4_closed(ctrl_cid);
         dhcp_stop(nic);
         netif_set_addr(nic, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
+        awaiting_lease=0;
+        if (connected && fallback_active && !fallback_next) prefer_next=1;
         connected = connecting = 0;
         retry = sys_now() + (auth_failed ? backoff_ms : 5000);
         status("disconnected");
@@ -909,6 +938,7 @@ static void pan_controller_init(void)
     hci_init(&transport, NULL);
     hci_set_link_key_db(btstack_link_key_db_memory_instance());
     bond_init();
+    fallback_init();
     if (selected) bond_load();
 }
 
@@ -933,6 +963,20 @@ int loop_bond(unsigned op, uint8_t *data)
         save_bond();
     }
     if (op == 2) manage();
+    if (op == 4) {
+        failed_this_attempt=0;
+        failed("BT NAP",ERROR_CODE_PAGE_TIMEOUT,0);
+        if (!fallback_prepare()) return 0;
+    }
+    if (op == 5 && !fallback_active) remember_target();
+    if (op == 6) {
+        awaiting_lease=1;
+        lease_start=0xffffffe0u;
+        if (lease_timed_out(lease_start+59999u,0)) return 0;
+        if (!lease_timed_out(lease_start+60000u,0)) return 0;
+        if (lease_timed_out(lease_start+60001u,0)) return 0;
+        if (!fallback_prepare()) return 0;
+    }
     link_key_type_t type;
     if (!gap_get_link_key_for_bd_addr(nap, data + 7, &type)) return 0;
     memcpy(data, nap, 6);
@@ -1044,6 +1088,15 @@ void pan_poll(void)
     bt_audio_poll(nap,working && selected && bonded && !scanning && !pairing,sys_now());
     if (working && selected && !paused && !scanning && !pairing && !connected && !connecting && !bt_audio_active() &&
         (int32_t)(sys_now() - retry) >= 0) {
+        if (fallback_next || prefer_next) {
+            hci_connection_t *old=hci_connection_for_bd_addr_and_type(nap,BD_ADDR_TYPE_ACL);
+            if (old) {
+                if (old->con_handle!=HCI_CON_HANDLE_INVALID) gap_disconnect(old->con_handle);
+                retry=sys_now()+1000;
+                return;
+            }
+            if (!fallback_prepare()) { retry=sys_now()+backoff_ms; return; }
+        }
         attempt_started = sys_now();
         retry = attempt_started + backoff_ms;
         status(auth_failed ? "retry auth" : "connecting NAP");
@@ -1060,6 +1113,10 @@ void pan_poll(void)
     if (platform==VITA_BOARD && connected && !stack_fenced)
         pan_stack_poll();
     int up = connected && pan_lease_up(bnep_lwip_get_interface());
+    if (connected && !paused && !bt_audio_active() && lease_timed_out(sys_now(),up)) {
+        status("DHCP timeout");
+        bnep_disconnect(nap);
+    }
     if (up != online)
         status(up ? "lease acquired" : "no lease");
     if (up && !online) {

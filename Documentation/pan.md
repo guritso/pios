@@ -556,3 +556,25 @@ the normal socket ownership and asynchronous completion rules still apply.
 TCP window, MSS and send-buffer sizes are unchanged. Run
 `bash tests/cm4_socket_options.sh` with PAN dependencies available to test the
 real worker against the lwIP TCP PCB implementation.
+
+## Optional paired PAN fallback
+
+From a local terminal use `bt fallback on` or `bt fallback off`. The
+equivalent switch is System → Connections → Bluetooth → Auto fallback.
+`bt fallback` reads the applied policy, including over SSH. Changes are
+queued. Wait for the reported state before shutting down. The default is
+off. The PAN task saves one ASCII digit in /etc/nap.auto using staged
+replacement and readback.
+
+With two or more valid indexed bonds, a failed primary PAN connection
+schedules the next saved peer in bond list order after the existing
+retry delay. An initial DHCP wait of 60 seconds without a lease also
+qualifies. There is no internet probe. An established lease or an active
+audio link is not interrupted to search for a faster gateway. The manager
+loads each alternate's existing key and declines PIN and confirmation
+requests for automatic alternatives. Explicit disconnect pauses retries.
+
+An automatic connection leaves /etc/nap.mac unchanged. After exhausting
+alternatives, losing an established alternate, or rebooting, the manager
+returns to the preferred peer. A successful explicit connection can change
+that preference. Switches between networks do not migrate SSH sessions.

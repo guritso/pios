@@ -780,7 +780,13 @@ static void cmd_bt(int argc, char **argv)
         return;
     }
 #endif
-    if (str_eq(verb,"audio") && argc<=3) {
+    if (str_eq(verb,"fallback")) {
+        if (argc==2) op=BT_OP_FALLBACK;
+        else if (argc==3 && (str_eq(argv[2],"on") || str_eq(argv[2],"off"))) {
+            op=BT_OP_FALLBACK_SET;
+            index=str_eq(argv[2],"on") ? 1 : 0;
+        } else { fail(-EINVAL_); return; }
+    } else if (str_eq(verb,"audio") && argc<=3) {
         if(argc==2 || str_eq(argv[2],"status"))op=BT_OP_AUDIO_STATUS;
         else if(str_eq(argv[2],"on"))op=BT_OP_AUDIO_ON;
         else if(str_eq(argv[2],"off"))op=BT_OP_AUDIO_OFF;
