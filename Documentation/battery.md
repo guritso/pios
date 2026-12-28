@@ -233,3 +233,13 @@ chgr_ctrl2 (ADI offsets 0x550, 0x554, 0x558). Individual failures report
 unknown. CTRL0 bits 11..6 are the fine code, 5..4 the end-voltage selection
 and bit 0 power-down. CTRL2 bit 1 selects CC mode. These are configuration
 bits, not a measurement of current. The write allowlist is unchanged.
+
+### Physical release 7, December 28
+
+Transferred 1,036,012 signed bytes over SFTP, verified exact SD readback
+and staged /sd/update.ab. A6 logged B pending at 35412 ms. On the next
+power cycle B logged boot handoff confirmed at 4529 ms. With power
+disconnected, A6 reported ADC 3118, 3733 mV, 27 percent. B7 reported
+3117, 3983 mV, 71 percent using stock-ram. The percentage change is a
+recalculation. CTRL0/1/2 read 0x400/0x00e/0x000 unplugged. These are
+the documented reset codes, with fine code 16 and CC enable clear.
