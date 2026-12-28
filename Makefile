@@ -31,7 +31,7 @@ legacy-arm: build/pack_reloc
 	python3 tools/check_ram.py build-legacy/pios.bin build-legacy/arm/pios.elf
 build-legacy/arm/sh_elf.c build-legacy/arm/apps_elf.c: | legacy-arm
 	@test -s $@
-build/pios: fs/tmp_audit.inc fs/tmp_reaper.inc build-legacy/arm/sh_elf.c build-legacy/arm/apps_elf.c usr/applet_help.h include/pios/applets.def $(CORE) tools/sim.c include/pios.h include/pios/bin.h include/pios/net.h include/pios/pkg.h include/pios/storage.h include/pios/layout.h include/pios/proc.h vendor/fatfs/ffconf.h | build
+build/pios: include/pios/pkg_version.h fs/tmp_audit.inc fs/tmp_reaper.inc build-legacy/arm/sh_elf.c build-legacy/arm/apps_elf.c usr/applet_help.h include/pios/applets.def $(CORE) tools/sim.c include/pios.h include/pios/bin.h include/pios/net.h include/pios/pkg.h include/pios/storage.h include/pios/layout.h include/pios/proc.h vendor/fatfs/ffconf.h | build
 	clang $(FLAGS) $(CORE) build-legacy/arm/sh_elf.c build-legacy/arm/apps_elf.c tools/sim.c -o $@
 verify:
 	cd backup && sha256sum -c SHA256SUMS
@@ -140,8 +140,13 @@ build/probe.elf: tests/session_app.c include/pios/input.h usr/user_rt.c usr/user
 	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Iusr -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-z,max-page-size=4096 -Wl,--strip-all tests/session_app.c usr/user_rt.c -o $@
 build/sky.elf: usr/app_sky.c usr/graphics.h include/pios/input.h usr/user_rt.c usr/user.h usr/env.h include/pios/proc.h include/pios/bin.h usr/cli.h include/pios/display.h include/pios/keys.h arch/arm/user.ld | build
 	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-z,max-page-size=4096 -Wl,--strip-all usr/app_sky.c usr/user_rt.c -o $@
-build/pkg.elf: include/pios/pkg_version.h include/pios/release.h include/pios/bootctl.h usr/app_pkg.c usr/pkg_cli.h usr/pkg_config_user.h include/pios/pkg_config.h usr/user_rt.c usr/user.h usr/env.h include/pios/proc.h include/pios/bin.h usr/cli.h arch/arm/user.ld | build
-	clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-z,max-page-size=4096 -Wl,--strip-all usr/app_pkg.c usr/user_rt.c -o $@
+PKG_APP_DEPS := include/pios/pkg_version.h include/pios/release.h include/pios/bootctl.h usr/app_pkg.c usr/pkg_cli.h usr/pkg_config_user.h include/pios/pkg_config.h usr/user_rt.c usr/user.h usr/env.h include/pios/proc.h include/pios/bin.h usr/cli.h arch/arm/user.ld
+PKG_BUILD = clang --target=arm-none-eabi -fuse-ld=lld -Os -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector -fno-unwind-tables -fno-asynchronous-unwind-tables -Wall -Wextra -Werror -Iinclude -Wl,-T,arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-z,max-page-size=4096 -Wl,--strip-all $(1) usr/app_pkg.c usr/user_rt.c -o $@
+build/pkg.elf: $(PKG_APP_DEPS) | build
+	$(call PKG_BUILD)
+# Test-only releases really compile both metadata and CLI for the requested version.
+build/test-pkg-%.elf: $(PKG_APP_DEPS) | build
+	$(call PKG_BUILD,-DPKG_VERSION='"$*"')
 app-catalog: build/hello.elf build/bench.elf build/pkg.elf build/sky.elf
 	python3 tools/packages.py --out build/catalog hello=build/hello.elf bench=build/bench.elf pkg=build/pkg.elf sky=build/sky.elf
 .PHONY: sim

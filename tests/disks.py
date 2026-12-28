@@ -13,6 +13,7 @@ from pyfatfs.PyFatFS import PyFatFS
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from arm import Vita
+from pkg_fixture import RESIDENT
 from tty_wire import foreground_id, foreground_output, pending_status
 
 
@@ -289,7 +290,7 @@ class Disks(unittest.TestCase):
         self.assertEqual(self.cmd("run /bin/hello"), "EIO")
         self.ok("umount /tmp", "mount /tmp sd")
         self.assertEqual(self.cmd("run /bin/hello"), "ENOENT")
-        self.assertEqual(self.cmd("pkg version"), "pkg 1.0.0")
+        self.assertEqual(self.cmd("pkg version"), f"pkg {RESIDENT}")
         self.boot(auto_tmp=True)
         self.assertEqual(self.cmd("run /bin/hello"), "ENOENT")
 

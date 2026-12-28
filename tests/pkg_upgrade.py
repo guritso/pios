@@ -3,7 +3,8 @@
 From the repository root after building the fixtures:
   make pan-test-build build/hello.elf build/pkg.elf
   uv run --no-project --with unicorn --with pynacl python -B tests/pkg_upgrade.py
-PIOS_ARM_BUILD and PIOS_PKG_ELF can select older fixtures.
+PIOS_ARM_BUILD can select another PAN test build of this kernel release.
+Both incoming manager generations are freshly built from the real standalone CLI.
 """
 import ctypes
 import os
@@ -19,6 +20,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from emulator_ssh import EmulatorSSH
 from packages import digest
+from pkg_fixture import RESIDENT, FIRST, SECOND, compiled_manager
 
 
 def versioned(data, old, new):
@@ -114,18 +116,20 @@ class Terminal:
         return self.prompt()
 
 
-def verify(terminal, repo, initial, hello, manager):
+def verify(terminal, repo, initial, hello, newer_manager):
     cmd = terminal.command
-    assert "\npkg 1.0.0\n" in cmd("pkg -V"), "use an ARM image with the resident manager"
+    assert f"\npkg {RESIDENT}\n" in cmd("pkg -V"), "use an ARM image with the resident manager"
+    assert f"\npkg {RESIDENT}\n" in cmd("pkg -Q pkg")
     installed = cmd("pkg -Sy pkg")
-    assert "updated /bin/pkg" in installed, installed
-    assert "\npkg 1.4.0\n" in cmd("pkg -V"), "use standalone pkg 1.4.0"
+    assert f"updated /bin/pkg {RESIDENT} -> {FIRST}" in installed, installed
+    assert f"\npkg {FIRST}\n" in cmd("pkg -V")
+    assert f"\npkg {FIRST}\n" in cmd("pkg -Q pkg")
     for name, (version, _) in initial.items():
         if name == "pkg":
             continue
         log = cmd("pkg -S " + name)
         assert f"Installing {name}" in log and f"installed /bin/{name} {version}" in log, log
-    print("ARM SSH: installed pkg 1.4.0 and baseline packages with version logs", flush=True)
+    print(f"ARM SSH: installed pkg {FIRST} and baseline packages with version logs", flush=True)
 
     late = next(name for name in initial if name.startswith("zz-"))
     lower = next(name for name in initial if name.startswith("lower-"))
@@ -142,7 +146,7 @@ def verify(terminal, repo, initial, hello, manager):
         equal: app("equal-different-object", "2.0.0"),
         lower: app(lower, "1.0.0"),
         "notinstalled": app("notinstalled", "9.0.0"),
-        "pkg": ("1.5.0", manager.replace(b"1.4.0\0", b"1.5.0\0")),
+        "pkg": (SECOND, newer_manager),
         late: app(late, "10.0.0"),
     }
     paths = repo.publish(2, new)
@@ -167,14 +171,14 @@ def verify(terminal, repo, initial, hello, manager):
     repo.requests.clear()
     log = cmd("pkg -Syu")
     for name, old, new_version in (("alpha", "1.9.0", "1.10.0"), (late, "2.0.0", "10.0.0"),
-                                   ("pkg", "1.4.0", "1.5.0")):
+                                   ("pkg", FIRST, SECOND)):
         assert f"updated /bin/{name} {old} -> {new_version}" in log, log
     assert "Updated: 3, failed: 0" in log, log
     assert repo.requests == ["/index.bin", paths["alpha"], paths[late], paths["pkg"]], repo.requests
     versions({"alpha": "1.10.0", late: "10.0.0", equal: "2.0.0",
-              lower: "2.0.0", "retired": "1.1.0", "pkg": "1.5.0"})
+              lower: "2.0.0", "retired": "1.1.0", "pkg": SECOND})
     assert "\nENOENT\n" in cmd("pkg -Q notinstalled")
-    assert "\npkg 1.5.0\n" in cmd("pkg -V")
+    assert f"\npkg {SECOND}\n" in cmd("pkg -V")
     repo.requests.clear()
     log = cmd("pkg -Syu")
     assert "Nothing to update" in log and repo.requests == ["/index.bin"], (log, repo.requests)
@@ -190,12 +194,14 @@ def verify(terminal, repo, initial, hello, manager):
 
 def run(folder):
     hello = Path("build/hello.elf").read_bytes()
-    manager = Path(os.getenv("PIOS_PKG_ELF", "build/pkg.elf")).read_bytes()
+    manager = compiled_manager(FIRST)
+    newer_manager = compiled_manager(SECOND)
+    assert manager != newer_manager
     initial_versions = {
         "alpha": "1.9.0", "equal-" + "e" * 48: "2.0.0", "lower-" + "d" * 48: "2.0.0",
         "retired": "1.1.0", "zz-" + "z" * 48: "2.0.0",
     }
-    initial = {"pkg": ("1.4.0", manager)}
+    initial = {"pkg": (FIRST, manager)}
     for name, version in initial_versions.items():
         initial[name] = version, versioned(hello, "1.0.0", version) + name.encode()
     repo = Repository(folder)
@@ -219,7 +225,7 @@ def run(folder):
                         terminal.ssh = ssh
                         os.set_blocking(ssh.stdout.fileno(), False)
                         terminal.prompt()
-                        verify(terminal, repo, initial, hello, manager)
+                        verify(terminal, repo, initial, hello, newer_manager)
                     finally:
                         if ssh.poll() is None:
                             ssh.terminate()

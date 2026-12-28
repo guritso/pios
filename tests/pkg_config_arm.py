@@ -4,6 +4,7 @@ from pathlib import Path
 import os
 import tempfile
 from sysconfig_arm import Vita,Image,card,cmd
+from pkg_fixture import RESIDENT
 
 def tests(d):
     prev="etc/pios/pkgcfg/previous"; lock="etc/pios/pkgcfg/writer"
@@ -16,7 +17,8 @@ def tests(d):
             out=cmd(v,"pkg repo"); assert out==(old.decode().strip() if entries else "no pkg.conf"),(i,out)
             out=cmd(v,"pkg repo set http://chosen.invalid");assert out=="OK",(i,out)
             assert cmd(v,"pkg repo")==wanted.decode().strip()
-            assert "1.4.1" in cmd(v,"pkg --version")
+            assert cmd(v,"pkg --version")==f"pkg {RESIDENT}"
+            assert cmd(v,"pkg -Q pkg")==f"pkg {RESIDENT}"
         with closing(Image(p,0)) as fs:
             assert fs.read("etc/pkg.conf",160)==wanted
             for ident in ("PKG.CONF","REPO.URL"):

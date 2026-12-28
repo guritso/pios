@@ -5,6 +5,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from arm import Vita
+from pkg_fixture import RESIDENT, FIRST, compiled_manager
 from bridge import wire_reply
 from packages import packet_stream
 from tty_wire import foreground_id
@@ -49,11 +50,13 @@ class PackageCLI(unittest.TestCase):
         self.assertEqual(self.cmd("pkg -Sl 0"), "EINVAL")
 
     def test_remove_and_override(self):
+        self.assertEqual(self.cmd("pkg --version"), f"pkg {RESIDENT}")
+        self.assertEqual(self.cmd("pkg -Q pkg"), f"pkg {RESIDENT}")
         hello = Path("build/hello.elf").read_bytes()
         self.transfer("hello", "install", hello, "1.0.0")
         self.transfer("hello", "update", hello.replace(b"PIOSV:1.0.0", b"PIOSV:1.2.3"), "1.0.0 -> 1.2.3")
         self.transfer("other", "install", hello.replace(b"PIOSV:", b"LEGACY"), "unknown")
-        self.assertEqual(self.cmd("pkg --query"), "pkg 1.0.0\nhello 1.2.3\nother unknown")
+        self.assertEqual(self.cmd("pkg --query"), f"pkg {RESIDENT}\nhello 1.2.3\nother unknown")
         self.assertIn("Usage", self.cmd("pkg remove hello extra"))
         self.assertIn("Usage", self.cmd("pkg -R --help"))
         self.assertEqual(self.cmd("pkg -Q hello"), "hello 1.2.3")
@@ -62,12 +65,13 @@ class PackageCLI(unittest.TestCase):
         self.assertEqual(self.cmd("run /bin/hello"), "ENOENT")
         self.assertEqual(self.cmd("pkg remove hello"), "ENOENT")
         self.assertEqual(self.cmd("pkg -R ls"), "EROFS")
-        self.assertEqual(self.cmd("pkg -Q"), "pkg 1.0.0\nother unknown")
-        self.transfer("pkg", "update", Path("build/pkg.elf").read_bytes(), "1.0.0 -> 1.4.0")
-        self.assertEqual(self.cmd("pkg -V"), "pkg 1.4.0")
-        self.assertEqual(self.cmd("pkg -Q pkg"), "pkg 1.4.0")
+        self.assertEqual(self.cmd("pkg -Q"), f"pkg {RESIDENT}\nother unknown")
+        self.transfer("pkg", "update", compiled_manager(FIRST), f"{RESIDENT} -> {FIRST}")
+        self.assertEqual(self.cmd("pkg -V"), f"pkg {FIRST}")
+        self.assertEqual(self.cmd("pkg -Q pkg"), f"pkg {FIRST}")
         self.assertEqual(self.cmd("pkg remove pkg"), "removed pkg")
-        self.assertEqual(self.cmd("pkg --version"), "pkg 1.0.0")
+        self.assertEqual(self.cmd("pkg --version"), f"pkg {RESIDENT}")
+        self.assertEqual(self.cmd("pkg -Q pkg"), f"pkg {RESIDENT}")
         self.assertEqual(self.cmd("pkg -R pkg"), "EROFS")
 
 

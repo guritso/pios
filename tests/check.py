@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from pkg_fixture import RESIDENT, FIRST, SECOND, compiled_manager
 from arm import Vita
 from proc import compile_user_elf
 from tty_wire import foreground_id
@@ -1337,8 +1338,9 @@ class Tests(unittest.TestCase):
 
     def test_pkg_self_update_and_progress(self):
         self.v.cpu.mem_write(self.v.addr["repo_source"], b"\0")  # legacy transport
-        image = Path("build/pkg.elf").read_bytes()
-        self.assertEqual(self.cmd("pkg version"), "pkg 1.0.0")
+        image = compiled_manager(FIRST)
+        self.assertEqual(self.cmd("pkg version"), f"pkg {RESIDENT}")
+        self.assertEqual(self.cmd("pkg -Q pkg"), f"pkg {RESIDENT}")
         self.assertEqual(self.cmd("pkg install pkg"), "EEXIST")
         self.assertEqual(self.cmd("pkg update ls"), "EROFS")
         self.assertEqual(self.cmd("pkg update sh"), "EROFS")
@@ -1364,32 +1366,35 @@ class Tests(unittest.TestCase):
                 return ticket, frames
 
             ticket, frames = begin(catalog("pkg"))
-            self.assertEqual(self.local("pkg version"), "pkg 1.0.0")
+            self.assertEqual(self.local("pkg version"), f"pkg {RESIDENT}")
             for frame in frames:
                 self.assertEqual(self.cmd(frame), "OK")
-            self.assertEqual(self.result(ticket), "updated /bin/pkg 1.0.0 -> 1.3.0")
-            self.assertEqual(self.cmd("pkg version"), "pkg 1.3.0")
+            self.assertEqual(self.result(ticket), f"updated /bin/pkg {RESIDENT} -> {FIRST}")
+            self.assertEqual(self.cmd("pkg version"), f"pkg {FIRST}")
             self.assertEqual(self.list_bin().count("pkg"), 1)
 
-            changed = image.replace(b"1.3.0", b"1.3.1")
+            changed = compiled_manager(SECOND)
             self.assertNotEqual(changed, image)
             ticket, frames = begin(changed)
             self.assertEqual(self.cmd("@intr " + ticket), "done\nECANCELED")
             self.assertEqual(self.cmd(next(frames)), "ENOENT")
-            self.assertEqual(self.cmd("pkg version"), "pkg 1.3.0")
+            self.assertEqual(self.cmd("pkg version"), f"pkg {FIRST}")
             ticket, frames = begin(changed)
             for frame in frames:
                 self.assertEqual(self.cmd(frame), "OK")
-            self.assertEqual(self.result(ticket), "updated /bin/pkg 1.3.0 -> 1.3.1")
-            self.assertEqual(self.cmd("pkg version"), "pkg 1.3.1")
-            self.assertEqual(Vita().command("pkg version"), "pkg 1.0.0")
+            self.assertEqual(self.result(ticket), f"updated /bin/pkg {FIRST} -> {SECOND}")
+            self.assertEqual(self.cmd("pkg version"), f"pkg {SECOND}")
+            self.assertEqual(self.cmd("pkg -Q pkg"), f"pkg {SECOND}")
+            fresh = Vita(); self.addCleanup(fresh.close)
+            self.assertEqual(fresh.command("pkg version"), f"pkg {RESIDENT}")
+            self.assertEqual(fresh.command("pkg -Q pkg"), f"pkg {RESIDENT}")
 
     def test_pkg_keypad_progress(self):
         self.v.cpu.mem_write(self.v.addr["repo_source"], b"\0")  # legacy transport
         self.key(*"pkg update pkg", 13)
         ticket, name = self.cmd("@pkgpoll").split()
         self.assertEqual(name, "pkg:update:pkg")
-        image = Path("build/pkg.elf").read_bytes()
+        image = compiled_manager(FIRST)
         frames = packet_stream(ticket, image)
         self.assertEqual(self.cmd(next(frames)), "OK")
         self.assertEqual(self.cmd(next(frames)), "OK")
@@ -1403,7 +1408,7 @@ class Tests(unittest.TestCase):
         self.key(0x103)
         self.step(100)
         self.assertEqual(self.cmd(next(frames)), "ENOENT")
-        self.assertEqual(self.cmd("pkg version"), "pkg 1.0.0")
+        self.assertEqual(self.cmd("pkg version"), f"pkg {RESIDENT}")
 
     def test_pkg_cancellation(self):
         self.v.cpu.mem_write(self.v.addr["repo_source"], b"\0")  # legacy transport
