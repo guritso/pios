@@ -3,9 +3,9 @@
 Run **battery** (or **battery status**) on the phone or over SSH. Apps can open
 **/proc/battery** read-only and parse one newline-terminated key=value per row.
 Each open takes one fresh snapshot. Partial reads, seeks and dup() work on
-that same snapshot. There is no periodic poll, new syscall, charging service,
-battery policy or change to the power button. Stock charger settings, protection
-thresholds and the raw drop counter are never written.
+that same snapshot. The personal indicator policy below adds scheduled
+samples and SYS_BATTERY. The telemetry driver never writes the charger
+settings, protection thresholds or the raw drop counter.
 
 | Key | Meaning |
 | --- | --- |
@@ -137,3 +137,22 @@ The time estimate extrapolates the observed percentage drop only after
 five minutes without a voltage rise and at least two percentage points
 of decline. It depends on load. The kernel logs warnings at 10% and 5%.
 There is no new shutdown threshold.
+
+## VITA IV USB charging observation, 2026-12-28
+
+Over PAN, 514 consecutive 30-second samples with external power present
+covered 00:14:26–04:30:56 local time. Voltage rose from 3243 mV to
+3809 mV when cv_low first asserted at 00:53:26. The 436 samples from
+then through the last connected reading ranged from 3808 to 3813 mV
+(median 3810). The first disconnected sample was 3802 mV, then 3792 mV
+after 30 seconds. This trace does not establish a full charge, battery
+capacity, charge current or a corrected upper endpoint.
+
+The SC6531E/SC6531M specification assigns standby handling to software
+in section 12.3.2. Section 13.1.1.88 describes CHGR_STATUS bit 4 as a
+threshold in constant-voltage mode. The sections give different current
+fractions. Treat the flag as qualitative. The existing PiOS telemetry
+does not establish that charging was terminated. Before changing the
+gauge's range, separately verify the actual charger configuration, ADC
+scale and termination behavior. Do not infer a regulator setting from
+this trace.
