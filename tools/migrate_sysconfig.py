@@ -153,7 +153,6 @@ class Mounted(Files):
 # unsupported units rather than changing an operator-owned malformed file.
 UNIT_MAX = 512 + 3*160 + 128 - 1
 RETIRED_LOGS = {
-    "rin.conf": (b"rin-service", b"log=/sd/rin-service.log", b"log=/var/log/rin.log"),
     "timesync.conf": (b"timesync", b"log=/sd/timesync.log", b"log=/var/log/timesync.stdio.log"),
 }
 

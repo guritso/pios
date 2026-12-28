@@ -50,26 +50,26 @@ class CardFixture(unittest.TestCase):
 class Runtime(CardFixture):
     def test_without_card_private_runtime_and_shared_writer_lock(self):
         self.boot()
-        self.ok("mkdir /run/rin","write /run/rin/service.lock A",
+        self.ok("mkdir /run/demo","write /run/demo/service.lock A",
                 "write /run/user/0/mine admin")
-        holder=disks.Disks.hold_tmp(self,"/run/rin/service.lock",2)
+        holder=disks.Disks.hold_tmp(self,"/run/demo/service.lock",2)
         try:
-            self.assertIn(self.cmd("write /run/rin/service.lock B"),("EBUSY","EAGAIN"))
+            self.assertIn(self.cmd("write /run/demo/service.lock B"),("EBUSY","EAGAIN"))
         finally:
             disks.Disks.release_tmp(self,holder)
-        self.assertEqual(self.cmd("cat /run/rin/service.lock"),"A")
+        self.assertEqual(self.cmd("cat /run/demo/service.lock"),"A")
         a="setpriv --reuid 1000 --regid 20 "
         b="setpriv --reuid 1001 --regid 20 "
         self.assertEqual(self.cmd(a+"/usr/bin/id"),"uid=1000 gid=20")
         self.ok(a+"write /run/user/1000/test private")
         self.assertEqual(self.cmd(a+"cat /run/user/1000/test"),"private")
         for path in ("/run/user/1000/test","/run/user/01000/test","/run/USER/1000/test",
-                     "/run/user/1001/../1000/test","/run/rin/service.lock"):
+                     "/run/user/1001/../1000/test","/run/demo/service.lock"):
             self.assertEqual(self.cmd(b+"cat "+path),"EACCES",path)
         self.assertEqual(self.cmd(a+"rmdir /run/user/1000"),"EACCES")
         self.assertEqual(self.cmd("mount /tmp sd"),"ENODEV")
         self.boot()
-        self.assertEqual(self.cmd("cat /run/rin/service.lock"),"ENOENT")
+        self.assertEqual(self.cmd("cat /run/demo/service.lock"),"ENOENT")
         self.assertEqual(self.cmd("cat /run/user/0/mine"),"ENOENT")
 
     def test_full_run_does_not_prevent_dropping_privileges(self):
@@ -97,11 +97,11 @@ class Runtime(CardFixture):
             f.writebytes("usr/share/tinystories/v1/stories.q12",b"Q12")
             f.writebytes("usr/share/tinystories/v1/tokenizer.bin",b"TOK")
             f.writebytes("var/lib/pkg/admin",b"untouched")
-            for d in ("etc/rin","var/lib/rin"): f.makedir(d)
-            f.writebytes("etc/rin/dummy identity.txt",b"dummy only")
-            f.writebytes("var/lib/rin/dummy counter.txt",b"synthetic")
-            keyalias=f._get_dir_entry("etc/rin/dummy identity.txt").get_short_name()
-            ctalias=f._get_dir_entry("var/lib/rin/dummy counter.txt").get_short_name()
+            for d in ("etc/demo","var/lib/demo"): f.makedir(d)
+            f.writebytes("etc/demo/dummy identity.txt",b"dummy only")
+            f.writebytes("var/lib/demo/dummy counter.txt",b"synthetic")
+            keyalias=f._get_dir_entry("etc/demo/dummy identity.txt").get_short_name()
+            ctalias=f._get_dir_entry("var/lib/demo/dummy counter.txt").get_short_name()
         self.boot()
         self.assertEqual(self.cmd("swapon --show"),"/sd/swap 0/8192 KiB")
         self.assertEqual(self.cmd("cat /lib/probe"),"lib")
@@ -109,8 +109,8 @@ class Runtime(CardFixture):
         b="setpriv --reuid 1001 --regid 20 "
         self.ok(a+"mkdir /home/1000",a+"mkdir /home/1000/.config",
                 a+"write /home/1000/.config/r private",
-                "write /var/lib/rin/id stable","write /var/tmp/reboot durable",
-                "mkdir /run/rin","write /run/rin/token volatile")
+                "write /var/lib/demo/id stable","write /var/tmp/reboot durable",
+                "mkdir /run/demo","write /run/demo/token volatile")
         self.assertEqual(self.cmd(a+"cat /usr/share/tinystories/probe"),"resource")
         listing=self.cmd(a+"ls /usr/share/tinystories/v1").lower()
         self.assertIn("stories.q12",listing)
@@ -119,15 +119,15 @@ class Runtime(CardFixture):
         self.assertEqual(self.cmd(a+"cat /lib/probe"),"lib")
         self.assertEqual(self.cmd(a+"write /usr/share/tinystories/probe no"),"EACCES")
         self.assertEqual(self.cmd(a+"cat /sd/usr/share/tinystories/probe"),"EACCES")
-        self.assertEqual(self.cmd("cat /etc/rin/"+keyalias),"dummy only")
-        self.assertEqual(self.cmd("cat /var/lib/rin/"+ctalias),"synthetic")
-        for path in ("/etc/rin/"+keyalias,"/sd/ETC/RIN/"+keyalias.upper(),
-                     "/var/lib/rin/"+ctalias,"/sd/VAR/LIB/RIN/"+ctalias.upper(),
-                     "/run/rin/token","/RUN/RIN/TOKEN"):
+        self.assertEqual(self.cmd("cat /etc/demo/"+keyalias),"dummy only")
+        self.assertEqual(self.cmd("cat /var/lib/demo/"+ctalias),"synthetic")
+        for path in ("/etc/demo/"+keyalias,"/sd/ETC/DEMO/"+keyalias.upper(),
+                     "/var/lib/demo/"+ctalias,"/sd/VAR/LIB/DEMO/"+ctalias.upper(),
+                     "/run/demo/token","/RUN/DEMO/TOKEN"):
             # Denial occurs *before* FAT name or existence lookup.
             self.assertEqual(self.cmd(b+"cat "+path),"EACCES",path)
             self.assertEqual(self.cmd(b+"write "+path+" changed"),"EACCES",path)
-        for path in ("/etc/rin","/sd/etc/rin","/var/lib/rin","/sd/var/lib/rin","/run/rin"):
+        for path in ("/etc/demo","/sd/etc/demo","/var/lib/demo","/sd/var/lib/demo","/run/demo"):
             self.assertEqual(self.cmd(b+"ls "+path),"EACCES",path)
             self.assertEqual(self.cmd(b+"touch "+path+"/alien"),"EACCES",path)
         self.assertEqual(self.cmd(b+"cat /home/1000/.config/r"),"EACCES")
@@ -138,11 +138,11 @@ class Runtime(CardFixture):
         self.assertEqual(self.cmd("cat /var/lib/pkg/admin"),"untouched")
         self.assertEqual(self.cmd("swapoff -a"),"Swap disabled")
         self.ok("umount /tmp","umount /sd")
-        self.assertEqual(self.cmd("cat /run/rin/token"),"volatile")
+        self.assertEqual(self.cmd("cat /run/demo/token"),"volatile")
         self.boot()
-        self.assertEqual(self.cmd("cat /run/rin/token"),"ENOENT")
+        self.assertEqual(self.cmd("cat /run/demo/token"),"ENOENT")
         for line,value in ((a+"cat /home/1000/.config/r","private"),
-                           ("cat /var/tmp/reboot","durable"),("cat /var/lib/rin/id","stable"),
+                           ("cat /var/tmp/reboot","durable"),("cat /var/lib/demo/id","stable"),
                            ("swapon --show","/sd/swap 0/8192 KiB")):
             self.assertEqual(self.cmd(line),value,line)
         self.stop()

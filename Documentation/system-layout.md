@@ -73,8 +73,7 @@ The transaction reserves `/etc/pios/syscfg3` and binds its plan to the
 exact input records. Files are staged, closed/synced, re-read and
 published with a no-replace rename. Legacy names are retired only after the
 whole destination set verifies, and the originals remain in the offline
-backup. The `rin.conf` unit executing rin-service maps the exact legacy
-`log=/sd/rin-service.log` line to `/var/log/rin.log`. The `timesync.conf`
+backup. The `timesync.conf`
 unit executing timesync maps `log=/sd/timesync.log` to
 `/var/log/timesync.stdio.log`, separate from the application's own
 `/var/log/timesync.log` writer. No substring replacements, other unit edits,

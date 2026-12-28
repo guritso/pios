@@ -32,16 +32,14 @@ def init(path):
             "etc/fstab":b"/sd/swap none swap sw,size=8M 0 0\n",
             "etc/tls/ca.pem":b"fixture trust store","etc/pkg.conf":b"url=http://fixture.invalid\n",
             "etc/ssh/sshd_config":b"PasswordAuthentication no\n",
-            "etc/bluetooth/010203040506.key":b"b"*23,"etc/services/rin.enable":b"",
-            "etc/services/private.conf":b"exec=/bin/rin\nlog=/sd/my-choice.log\n",
-            "etc/services/double.conf":b"exec=/bin/bogus\nlog=/sd/rin-service.log\nlog=none\n",
-            "etc/services/foreign.conf":b"exec=/bin/rin-service\nlog=/sd/rin-service.log\n",
+            "etc/bluetooth/010203040506.key":b"b"*23,"etc/services/demo.enable":b"",
+            "etc/services/private.conf":b"exec=/bin/demo\nlog=/sd/my-choice.log\n",
+            "etc/services/double.conf":b"exec=/bin/bogus\nlog=/sd/timesync.log\nlog=none\n",
+            "etc/services/foreign.conf":b"exec=/bin/timesync\nlog=/sd/timesync.log\n",
             "etc/services/other.conf":b"exec=/bin/timesync\nlog=/sd/timesync.log\n",
             "PIOS-TMP/PKG/keep.idx":b"legacy catalog","System/keep.txt":b"stock",
             "root/.config/desktop/prefs":b"accent=blue","media/unknown":b"personal"}
-    units={"etc/services/rin.conf":(b"# keep\r\nexec=/bin/rin-service\r\nlog=/sd/rin-service.log\r\narg=/sd/rin-service.log\r\n",
-                                  b"# keep\r\nexec=/bin/rin-service\r\nlog=/var/log/rin.log\r\narg=/sd/rin-service.log\r\n"),
-           "etc/services/timesync.conf":(b"exec=/bin/timesync\nlog=/sd/timesync.log",
+    units={"etc/services/timesync.conf":(b"exec=/bin/timesync\nlog=/sd/timesync.log",
                                         b"exec=/bin/timesync\nlog=/var/log/timesync.stdio.log")}
     with image(path,True) as fs:
         for k,data in a.items(): put(fs,RECORDS[k][0],data)
@@ -110,7 +108,7 @@ def tests(d):
         assert fs.kind(ROOT) is None
     reset()
     with image(dest,True) as fs:
-        p="etc/services/rin.conf";fs.remove(p);fs.new(p,b"exec=/bin/rin\nlog=/sd/custom\n")
+        p="etc/services/timesync.conf";fs.remove(p);fs.new(p,b"exec=/bin/demo\nlog=/sd/custom\n")
         expect_error(lambda:migrate(fs,rows,True));assert fs.kind(ROOT) is None
     reset()
     with image(dest,True) as fs:
@@ -138,7 +136,7 @@ def tests(d):
     reset()
     with image(dest,True) as fs:
         replacements={
-            "etc/services/rin.conf":b"exec=/bin/custom\nlog=/sd/rin-service.log\n",
+            "etc/services/foreign.conf":b"exec=/bin/custom\nlog=/sd/timesync.log\n",
             "etc/services/timesync.conf":b"exec=/bin/timesync\nlog=/sd/private.log\n"}
         for path,value in replacements.items():
             fs.remove(path);fs.new(path,value)

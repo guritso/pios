@@ -77,12 +77,6 @@ stores: one READY marker does not authorize changes in another.
   exporter. Nano's editing scratch is transient; saving still edits only the
   chosen document. Files defaults to HOME with an accessible fallback and
   toggles dotfiles; Desktop continues to use existing config suffixes.
-* New Rin and rin-service are a pair. Use the **companion repository's**
-  `integrations/rin/README.md` for release gates, local provisioning, offline
-  backup, forward/resume and reversal. Keep the currently working service
-  when a fallback slot is not eligible; never reset counters or publish a key
-  in an ELF/archive. Leave normal application upgrades off the 12.0 transition
-  catalog until their rollback requirements hold.
 * Static resources do not warrant replacing the signed ELF container here:
   shared launcher files can be administrator-provisioned, and optional user
   models are data. No unsigned post-install scripts, executable extraction,
@@ -100,7 +94,6 @@ not evidence that an installed older ELF stopped writing the old path.
 | `screenshot` 1.3.0, `files` 2.3.0, `desktop` 3.4.0 | Personal capture path, HOME navigation, XDG appearance; device/filesystem discovery and launcher resources remain independent of host tools. |
 | `monitor` 2.1.1, `system` 3.3.1, `terminal` 1.5.2, `nano` 1.4.0 | Shared account-aware GUI preferences; editor scratch is per-boot and does not leave paging files in the card root. An explicitly named document is not a migration target. |
 | `pkg` 1.4.1 | The resident and standalone versions report the same name/version through the registry; the signed override remains independently replaceable. Configuration has the canonical path and persistent manifests retain ownership and integrity. |
-| `rin` 0.15.0, `rin-service` 0.3.0 | New generic pair; private state and the independently verified existing identity require the separate protected migration. Never publish a device-specific ELF as a substitute. |
 | `tinystories` 1.1.0 | Exact optional model/tokenizer pair can be shared in /usr/share or live under XDG data. No forced download, host inference, bundled model or requirement that all users install it. |
 | `breakout`, `hud`, `morse`, `overlay-demo`, `sky`, `slalom`, `torus` | Device/GUI clients. Bundled game assets are internal to their package. No automatic persistent card-root store requiring a new package. |
 | `bench`, `coreutils`, `dash`, `hello`, `keytap`, `linkdata`, `pifetch`, `speedtest` | Diagnostics, shell, explicit operands, streams, /proc and/or self-contained link-test payload. Explicit operator-selected input/output is not silently redirected. |
@@ -117,8 +110,8 @@ installations, confirm the successful A/B trial on hardware, then enable
 compatible application packages. The companion publisher's
 `publish --expect-serial N --only kernel` aborts if any other staged record
 changed. Keep the previous pool objects for clients holding the old signed
-index. As long as an old fallback can boot, do not migrate the shared Rin
-identity or switch the irreversible system layout. A private QA catalog or an
+index unless a package has been withdrawn for privacy reasons. Keep
+shared data compatible with the installed rollback kernel. A private QA catalog or an
 emulator passing does not constitute a production publication.
 
 ## Stock System directory
