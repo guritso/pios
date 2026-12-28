@@ -45,7 +45,9 @@ mounted SD /tmp still never silently switches its backing.
 
 On SD, each active session, including its directory, is charged in
 actually allocated clusters. The limit is **32 MiB or one eighth of the
-volume's usable data clusters, whichever is smaller**. Directory growth
+volume's usable data clusters, whichever is smaller**. `mount` shows
+`quota=used/limit` for the active session. `df` reports the backing card
+once, not a second copy of the same physical capacity. Directory growth
 counts as well as file data, regardless of how many files or writers a
 process uses. A truncate/unlink refunds those clusters; renaming an
 ordinary staged file out to the persistent package store refunds its

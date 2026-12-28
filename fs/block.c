@@ -987,6 +987,8 @@ int tmp_umount(void)
     return 0;
 }
 
+static void size_text(char *out, unsigned sectors);
+
 void mount_status(char *out)
 {
     static const char *const kinds[] = {"unmounted", "FAT12", "FAT16", "FAT32"};
@@ -997,16 +999,21 @@ void mount_status(char *out)
     for (unsigned i = 0; i < FF_VOLUMES; i++) {
         unsigned type = volumes[i].fs_type;
         if (i == RAM && tmp_native[0]) {
-            unsigned sd_type=volumes[SD].fs_type;
-            sprintf(out+strlen(out),"/tmp %s (/sd%s)",
-                    sd_failed ? "I/O fault" : sd_type < 4 ? kinds[sd_type] : "unsupported",
-                    tmp_native+2);
+            FATFS *sd=&volumes[SD];
+            unsigned sd_type=sd->fs_type;
+            char used[16],cap[16];
+            size_text(used,(sd->scratch_limit-sd->scratch_left)*sd->csize);
+            size_text(cap,sd->scratch_limit*sd->csize);
+            snprintf(out,MSG,"/tmp %s (/sd%s) quota=%s/%s",
+                     sd_failed ? "I/O fault" : sd_type < 4 ? kinds[sd_type] : "unsupported",
+                     tmp_native+2,used,cap);
             continue;
         }
         const char *state = i == SD && sd_failed ? "I/O fault"
                             : type < 4           ? kinds[type]
                                                  : "unsupported";
-        sprintf(out + strlen(out), "%s%s %s (%s)", i ? "\n" : "", paths[i], state, source[i]);
+        size_t n=strlen(out);
+        snprintf(out+n,MSG-n,"%s%s %s (%s)",i ? "\n" : "",paths[i],state,source[i]);
     }
 }
 

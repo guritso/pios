@@ -33,7 +33,10 @@ class Quota(CardFixture):
             with PyFatFS(str(self.path)) as fs:
                 fs.writebytes("FILL",b"K"*((free-56)*csec*512))
         self.boot()
+        before=self.cmd("mount").splitlines()[0]
+        self.assertRegex(before,r"quota=512B/[^ ]+")
         self.assertEqual(self.cmd("/sd/PROBE.ELF"),"QUOTA PASS")
+        self.assertEqual(self.cmd("mount").splitlines()[0],before)
         self.stop()
         with PyFatFS(str(self.path),read_only=True) as fs:
             a,b,c=struct.unpack("<III",fs.readbytes("PROOF.BIN"))
