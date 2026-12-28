@@ -207,7 +207,8 @@ check-fhs-dirs: legacy-arm
 	PIOS_ARM_BUILD=build-legacy uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/lazy_ro/run_existing.py tests/fhs_dirs.py
 
 .PHONY: check-storage
-check-storage: legacy-arm verify build/hello.elf
+check-storage: legacy-arm verify build/hello.elf build/syscfg-fat.so
+	$(LEGACY_PY) tests/pkg_bootstrap.py
 	PIOS_ARM_BUILD=build-legacy sh tests/mmc/run.sh
 	sh tests/mtd/check.sh
 	sh tests/swap_store.sh

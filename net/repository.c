@@ -168,8 +168,99 @@ static int mounted, layout;
 int repo_layout(void) { return layout; }
 const char *repo_store(void) { return layout ? PKG_STORE : PKG_LEGACY; }
 
-/* Existing installations switch only after the migration tool publishes
- * the final marker. Fresh cards never adopt a pre-existing package DB. */
+/* Only touched synchronously, under the same FatFs serialization as store_file. */
+static DIR scan_dir;
+static FILINFO scan_info;
+static const char layout_magic[]="PIOSPKG2";
+#define BEGIN_NAME "PIOSPKG2.BGN"
+#define STAGE_NAME "PIOSPKG2.NEW"
+enum { DB_PRESENT=1, DB_BEGIN=2, DB_STAGE=4 };
+
+/* Never accept a prefix as a published record. Prefixes are meaningful
+ * only for the single staging file of a positively identified transaction. */
+static FRESULT check_marker(const char *path, int partial, UINT *len)
+{
+    uint8_t data[sizeof layout_magic-1];
+    FRESULT fr=f_open(&store_file,path,FA_READ);
+    if (fr) return fr;
+    UINT n=0;
+    FSIZE_t size=f_size(&store_file);
+    if (size>sizeof data || (!partial && size!=sizeof data)) fr=FR_INVALID_OBJECT;
+    else {
+        fr=f_read(&store_file,data,(UINT)size,&n);
+        if (!fr && (n!=size || memcmp(data,layout_magic,n))) fr=FR_INVALID_OBJECT;
+    }
+    FRESULT close=f_close(&store_file);
+    if (len) *len=n;
+    return fr ? fr : close;
+}
+
+/* Only a genuinely empty/uncreated store or our exact in-progress protocol
+ * may be initialized. Unknown names, attributes, aliases, nonempty intent,
+ * unexpected stage bytes and orphaned stages belong to the operator. */
+static FRESULT inspect_new_store(unsigned *state, UINT *done)
+{
+    const char *db="1:/var/lib/pkg";
+    *state=0;
+    *done=0;
+    FRESULT fr=f_stat(db,&scan_info);
+    if (fr==FR_NO_FILE || fr==FR_NO_PATH) return FR_OK;
+    if (fr) return fr;
+    if (!(scan_info.fattrib&AM_DIR) || (scan_info.fattrib&(AM_RDO|AM_HID|AM_SYS)))
+        return FR_DENIED;
+    *state=DB_PRESENT;
+    fr=f_opendir(&scan_dir,db);
+    if (fr) return fr;
+    while (!(fr=f_readdir(&scan_dir,&scan_info)) && *scan_info.fname) {
+        if (scan_info.altname[0] || (scan_info.fattrib&(AM_RDO|AM_HID|AM_SYS|AM_DIR))) {
+            fr=FR_EXIST; break;
+        }
+        unsigned bit=0;
+        if (!strcmp(scan_info.fname,BEGIN_NAME) && !scan_info.fsize) bit=DB_BEGIN;
+        if (!strcmp(scan_info.fname,STAGE_NAME) && scan_info.fsize<=sizeof layout_magic-1) bit=DB_STAGE;
+        if (!bit || (*state&bit)) { fr=FR_EXIST; break; }
+        *state|=bit;
+    }
+    FRESULT close=f_closedir(&scan_dir);
+    if (fr || close) return fr ? fr : close;
+    if (!(*state&DB_STAGE)) return FR_OK;
+    if (!(*state&DB_BEGIN)) return FR_INVALID_OBJECT;
+    return check_marker(PKG_STORE STAGE_NAME,1,done);
+}
+
+static FRESULT commit_layout(unsigned state, UINT done)
+{
+    /* The versioned zero-length intent never owns a cluster. A reset can
+     * leave it present or absent, but cannot strand a partly written claim.
+     * Retain it as provenance. Older readers only enumerate signed *.IDX. */
+    FRESULT fr;
+    if (!(state&DB_BEGIN)) {
+        fr=f_open(&store_file,PKG_STORE BEGIN_NAME,FA_WRITE|FA_CREATE_NEW);
+        if (fr) return fr;
+        if ((fr=f_close(&store_file))) return fr;
+    }
+    UINT n=0;
+    if (done<sizeof layout_magic-1) {
+        fr=f_open(&store_file,PKG_STORE STAGE_NAME,FA_WRITE|
+                  ((state&DB_STAGE) ? FA_OPEN_EXISTING : FA_CREATE_NEW));
+        if (fr) return fr;
+        if (f_size(&store_file)!=done) fr=FR_INVALID_OBJECT;
+        if (!fr && done) fr=f_lseek(&store_file,done);
+        UINT left=sizeof layout_magic-1-done;
+        if (!fr) fr=f_write(&store_file,layout_magic+done,left,&n);
+        if (!fr && n!=left) fr=FR_DENIED;
+        FRESULT close=f_close(&store_file);
+        if (fr || close) return fr ? fr : close;
+    }
+    fr=check_marker(PKG_STORE STAGE_NAME,0,NULL);
+    if (fr) return fr;
+    /* Same-directory, no-replace publication, never a rename out of /tmp.
+     * FatFs is not journaled. If power loss duplicates a name, nothing
+     * automatically unlinks the possibly shared cluster from this DB. */
+    fr=f_rename(PKG_STORE STAGE_NAME,PKG_STORE "V2.READY");
+    return fr ? fr : check_marker(PKG_STORE "V2.READY",0,NULL);
+}
+
 static FRESULT prepare_layout(void)
 {
     static const char *const dirs[] = {
@@ -177,34 +268,43 @@ static FRESULT prepare_layout(void)
         "1:/var", "1:/var/lib", "1:/var/cache", "1:/var/cache/pkg",
         "1:/var/log", "1:/boot", "1:/home", "1:/mnt"
     };
-    FILINFO info;
     layout=0;
-    FRESULT fr=f_stat(PKG_STORE "V2.READY",&info);
-    if (fr==FR_OK) {
-        if (info.fsize!=8 || (info.fattrib&AM_DIR)) return FR_INVALID_OBJECT;
-        uint8_t *data=NULL;
-        unsigned size=0;
-        int rc=store_load(PKG_STORE "V2.READY",&data,&size);
-        int valid=!rc && size==8 && !memcmp(data,"PIOSPKG2",8);
-        free(data);
-        if (!valid) return FR_INVALID_OBJECT;
+    FRESULT fr=f_stat(PKG_STORE "V2.READY",&scan_info);
+    if (!fr) {
+        if (scan_info.fattrib&AM_DIR) return FR_INVALID_OBJECT;
+        fr=check_marker(PKG_STORE "V2.READY",0,NULL);
+        if (fr) return fr;
+        /* On FAT a torn rename can leave two names pointing at one data
+         * cluster. Never let pkg write that database or unlink either name.
+         * The versioned BGN scopes this rule to our bootstrap protocol. */
+        fr=f_stat(PKG_STORE STAGE_NAME,&scan_info);
+        if (!fr) {
+            fr=f_stat(PKG_STORE BEGIN_NAME,&scan_info);
+            if (!fr) return FR_INVALID_OBJECT;
+        }
+        if (fr!=FR_NO_FILE && fr!=FR_NO_PATH) return fr;
         layout=1;
         return FR_OK;
     }
     if (fr!=FR_NO_FILE && fr!=FR_NO_PATH) return fr;
-    fr=f_stat("1:/PIOS-TMP/PKG",&info);
-    if (!fr) return (info.fattrib&AM_DIR)?FR_OK:FR_INVALID_OBJECT;
+    fr=f_stat("1:/PIOS-TMP/PKG",&scan_info);
+    if (!fr) return (scan_info.fattrib&AM_DIR) ? FR_OK : FR_INVALID_OBJECT;
     if (fr!=FR_NO_PATH && fr!=FR_NO_FILE) return fr;
+    unsigned state;
+    UINT done;
+    fr=inspect_new_store(&state,&done);
+    if (fr) return fr;
+    if (!tmp_sd_path()) return FR_NOT_READY;
+    if (sd_health("pkg")) return FR_DISK_ERR;
     for (unsigned i=0;i<sizeof dirs/sizeof *dirs;i++) {
         fr=f_mkdir(dirs[i]);
-        if (fr==FR_EXIST && !f_stat(dirs[i],&info) && (info.fattrib&AM_DIR)) continue;
+        if (fr==FR_EXIST && !f_stat(dirs[i],&scan_info) && (scan_info.fattrib&AM_DIR)) continue;
         if (fr) return fr;
     }
-    fr=f_mkdir("1:/var/lib/pkg");
-    if (fr) return fr;
-    if (store_write(PKG_STORE "V2.READY","PIOSPKG2",8)) return FR_DISK_ERR;
-    layout=1;
-    return FR_OK;
+    if (!(state&DB_PRESENT) && (fr=f_mkdir("1:/var/lib/pkg"))) return fr;
+    fr=commit_layout(state,done);
+    if (!fr) layout=1;
+    return fr;
 }
 
 int store_load(const char *path, uint8_t **data, unsigned *size)
@@ -297,18 +397,16 @@ static uint8_t *restore_index;
 
 void repo_restore(void)
 {
-    static DIR dir;
-    static FILINFO info;
     repo_detach();
     FRESULT fr = prepare_layout();
-    if (!fr) fr=f_opendir(&dir,layout?"1:/var/lib/pkg":"1:/PIOS-TMP/PKG");
+    if (!fr) fr=f_opendir(&scan_dir,layout?"1:/var/lib/pkg":"1:/PIOS-TMP/PKG");
     if (fr) { klog("pkg", "store", fs_error(fr)); return; }
     unsigned best = 0;
-    while (!(fr = f_readdir(&dir, &info)) && info.fname[0]) {
-        if (strlen(info.fname) != 12 || strcmp(info.fname + 8, ".IDX")) continue;
+    while (!(fr = f_readdir(&scan_dir, &scan_info)) && scan_info.fname[0]) {
+        if (strlen(scan_info.fname) != 12 || strcmp(scan_info.fname + 8, ".IDX")) continue;
         unsigned seq = 0;
         for (unsigned i = 0; i < 8; ++i) {
-            char c = info.fname[i];
+            char c = scan_info.fname[i];
             if (c >= '0' && c <= '9') c -= '0';
             else if (c >= 'A' && c <= 'F') c -= 'A' - 10;
             else { seq = 0; break; }
@@ -316,7 +414,7 @@ void repo_restore(void)
         }
         if (seq > best) best = seq;
     }
-    FRESULT close = f_closedir(&dir);
+    FRESULT close = f_closedir(&scan_dir);
     if (fr || close) { klog("pkg", "scan", "EIO"); return; }
     mounted = 1;
     if (!best) { bin_restore(); return; }

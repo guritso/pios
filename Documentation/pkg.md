@@ -90,8 +90,38 @@ var/lib/pkg. A numbered ELF may back a pending publication or an older
 process until it closes its executable. FAT power loss can still damage
 metadata. Keep a backup.
 
-Fresh cards with a configured repository initialize the new store.
-Legacy cards use PIOS-TMP/PKG until var/lib/pkg/V2.READY is published.
+On a healthy card with a configured repository, startup can initialize a
+missing **or empty** `var/lib/pkg`. It never imports a loose ELF or unknown
+database file. A valid `V2.READY` selects v2; without it an existing
+`PIOS-TMP/PKG` still selects legacy. Bootstrap does not move, clean or seed
+that legacy directory. Index signatures and rollback checks are unchanged.
+
+Fresh initialization creates the zero-byte `PIOSPKG2.BGN` intent
+exclusively in the database, then writes `PIOSPKG2.NEW`, closes and
+reads it back, and publishes it with a same-directory, no-replace rename
+to `V2.READY`. The expected contents are exactly the eight ASCII bytes
+`PIOSPKG2` (no newline). The intent stays as provenance; it has no data
+cluster and is not needed to open existing v2 stores. With no final marker
+and no legacy store, a boot only resumes a recorded intent if it is the
+exact empty file and the only other entry is an optional regular staging
+file containing an exact prefix of the marker. It appends the missing
+suffix, never truncates an unexpected record, and rechecks the published file.
+FAT is not journaled: finding the intent, stage **and** final marker
+together may mean two names share a cluster after a torn rename. PiOS
+then refuses to open the package store. Diagnose the backup offline;
+never unlink one of those names on a live card.
+
+A partial `V2.READY` from older kernels is ambiguous and deliberately blocks
+the package store. Do **not** fabricate a valid marker or delete the
+database. Stop card writers, keep a complete verified partition backup,
+and diagnose only a disposable copy (`fsck.fat -n`, inventory both stores
+and `usr/bin`). Only if the suspect marker was the sole database entry,
+there is no legacy package store or package payload to recover, and the
+filesystem is clean: quarantine that marker outside the database **on the
+copy** and verify a fresh bootstrap there first. Otherwise restore a known
+good partition or use a signed legacy migration after resolving the
+conflict offline. Keep the untouched original until recovery is verified.
+
 Use a verified partition backup, not a whole-disk image. The following
 example checks a backup, migrates a disposable copy and finally applies
 the same plan to the mounted offline card. Use an exclusive mount.
