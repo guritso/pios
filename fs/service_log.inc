@@ -28,9 +28,11 @@ static int log_path_valid(const char *rooted)
     if(strncmp(rooted,prefix,sizeof prefix-1))return 0;
     const char *leaf=rooted+sizeof prefix-1;
     unsigned n=strlen(leaf);
-    if(n<=4 || n-4>=PROC_NAME || strcmp(leaf+n-4,".log"))return 0;
+    if(n<=4 || strcmp(leaf+n-4,".log"))return 0;
+    n -= n>10 && !strcmp(leaf+n-10,".stdio.log") ? 10 : 4;
+    if(n>=PROC_NAME)return 0;
     char service[PROC_NAME];
-    memcpy(service,leaf,n-4);service[n-4]=0;
+    memcpy(service,leaf,n);service[n]=0;
     return service_name_valid(service);
 }
 #endif

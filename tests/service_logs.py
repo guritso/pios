@@ -10,6 +10,7 @@ from pyfatfs.PyFatFS import PyFatFS
 from local_session import Boot,card_create
 
 CAP=32768
+DUAL_NAMES=("timesync","abc-01234567890")
 OWNER=b"PiOS service log archive v1\n"
 LOG="/var/log/"
 def get(fs,path):
@@ -94,6 +95,9 @@ def fixture(folder):
         fs.writebytes(LOG+"partial.log",b"J"*(CAP-100))
         unit(fs,"custom","unmanaged","/sd/custom.log")
         unit(fs,"quiet","unmanaged","none")
+        for name in DUAL_NAMES:
+            unit(fs,name,"dual",LOG+name+".stdio.log")
+            fs.writebytes(LOG+name+".log",b"original application log\n")
     return card
 with tempfile.TemporaryDirectory(dir="build") as td:
     card=fixture(Path(td))
@@ -101,7 +105,8 @@ with tempfile.TemporaryDirectory(dir="build") as td:
     try:
         for service,expect in (("rot","inactive"),("collision","failed status="),
                                ("resume","inactive"),("park","inactive"),
-                               ("partial","inactive"),("custom","inactive"),("quiet","inactive")):
+                               ("partial","inactive"),("custom","inactive"),("quiet","inactive"),
+                               *[(name,"inactive") for name in DUAL_NAMES]):
             run_unit(boot,ptr,service,expect)
             print(service,expect,flush=True)
     finally:boot.v.call("free",ptr);boot.close()
@@ -125,6 +130,11 @@ with tempfile.TemporaryDirectory(dir="build") as td:
         assert get(fs,LOG+"partial.log.archive/previous.log")==b"J"*(CAP-100)+b"L"*100
         assert get(fs,"/custom.log")==b"U"*71680
         assert "quiet.log" not in names(fs,LOG)
+        for name in DUAL_NAMES:
+            assert get(fs,LOG+name+".log")==b"original application log\n"+b"I"*1024+b"J"*1024
+            assert get(fs,LOG+name+".stdio.log")==b"T"*2048
+            assert get(fs,LOG+name+".stdio.log.archive/previous.log")==b"S"*CAP
+            assert names(fs,LOG+name+".stdio.log.archive")=={"owner","previous.log"}
     result=subprocess.run(["fsck.fat","-n",str(card)],text=True,capture_output=True)
     assert result.returncode==0,(result.stdout,result.stderr)
 # A full disposable card, with enough room to boot but not enough to
@@ -154,4 +164,4 @@ with tempfile.TemporaryDirectory(dir="build") as td:
         assert len(get(fs,"/FILLER.BIN"))==fill
     result=subprocess.run(["fsck.fat","-n",str(card)],text=True,capture_output=True)
     assert result.returncode==0,(result.stdout,result.stderr)
-print("ARM managed logs: shared dup/child stdout+stderr, multiple live rotations, bounded exact contents, collision, two interrupted rename states, custom/none, FAT-full preserves both generations, FAT fsck")
+print("ARM managed logs: shared dup/child stdout+stderr, multiple live rotations, bounded exact contents, collision, two interrupted rename states, parallel own-app and managed stdio writers (including 15-char name), custom/none, FAT-full preserves both generations, FAT fsck")

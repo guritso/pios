@@ -10,7 +10,6 @@ import ctypes as C
 import fcntl
 import hashlib
 import os
-import re
 from pathlib import Path
 import stat
 import struct
@@ -153,25 +152,28 @@ class Mounted(Files):
 # The user-mode supervisor parses at most 1119 bytes. Ignore overlong or
 # unsupported units rather than changing an operator-owned malformed file.
 UNIT_MAX = 512 + 3*160 + 128 - 1
-RETIRED_LOGS = {b"log=/sd/rin-service.log": b"log=/var/log/rin.log",
-                b"log=/sd/timesync.log": b"log=/var/log/timesync.log"}
+RETIRED_LOGS = {
+    "rin.conf": (b"rin-service", b"log=/sd/rin-service.log", b"log=/var/log/rin.log"),
+    "timesync.conf": (b"timesync", b"log=/sd/timesync.log", b"log=/var/log/timesync.stdio.log"),
+}
 
 def unit_edits(fs):
     if fs.kind("etc/services") is None: return []
     require(fs.kind("etc/services")=="dir","not a directory: etc/services")
     edits=[]
-    for file in sorted(fs.ls("etc/services")):
-        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,14}\.conf",file): continue
+    for file,(exe,retired,updated) in sorted(RETIRED_LOGS.items()):
         path="etc/services/"+file
         if fs.kind(path)!="file" or fs.size(path)>UNIT_MAX: continue
         old=fs.read(path,UNIT_MAX)
         lines=old.split(b"\n")
+        execs=[line.removesuffix(b"\r") for line in lines if line.startswith(b"exec=")]
+        if len(execs)!=1 or execs[0] not in (b"exec=/bin/"+exe,b"exec=/usr/bin/"+exe): continue
         fields=[i for i,line in enumerate(lines) if line.startswith(b"log=")]
         if len(fields)!=1: continue
         i=fields[0]
         value=lines[i].removesuffix(b"\r")
-        if value not in RETIRED_LOGS: continue
-        lines[i]=RETIRED_LOGS[value]+lines[i][len(value):]
+        if value!=retired: continue
+        lines[i]=updated+lines[i][len(value):]
         new=b"\n".join(lines)
         require(len(new)<=UNIT_MAX,"edited unit would exceed supervisor limit: "+path)
         edits.append((path,old,new))

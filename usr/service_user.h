@@ -141,12 +141,18 @@ static void unit_start(struct run_unit *u)
     if(rc&&!str_eq(c.cwd,"/root"))goto failed;
     if(rc){rc=sys_chdir("/tmp");if(rc)goto failed;}
     if(c.log&&!str_eq(c.log,"none")){
-        char managed[sizeof "/var/log/" + PROC_NAME + sizeof ".log"];
+        char managed[sizeof "/var/log/" + PROC_NAME + sizeof ".stdio.log"];
         copy_str(managed,"/var/log/");
         copy_str(managed+text_len(managed),u->info.name);
-        copy_str(managed+text_len(managed),".log");
+        char *suffix=managed+text_len(managed);
+        copy_str(suffix,".log");
+        int bounded=str_eq(c.log,managed);
+        if(!bounded){
+            copy_str(suffix,".stdio.log");
+            bounded=str_eq(c.log,managed);
+        }
         int flags=O_WRONLY|O_CREAT|O_APPEND;
-        if(str_eq(c.log,managed)){
+        if(bounded){
             rc=pios_mkdirs("/var/log");
             if(rc<0)goto failed;
             flags|=O_PIOS_SERVICE_LOG;

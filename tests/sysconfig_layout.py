@@ -35,12 +35,14 @@ def init(path):
             "etc/bluetooth/010203040506.key":b"b"*23,"etc/services/rin.enable":b"",
             "etc/services/private.conf":b"exec=/bin/rin\nlog=/sd/my-choice.log\n",
             "etc/services/double.conf":b"exec=/bin/bogus\nlog=/sd/rin-service.log\nlog=none\n",
+            "etc/services/foreign.conf":b"exec=/bin/rin-service\nlog=/sd/rin-service.log\n",
+            "etc/services/other.conf":b"exec=/bin/timesync\nlog=/sd/timesync.log\n",
             "PIOS-TMP/PKG/keep.idx":b"legacy catalog","System/keep.txt":b"stock",
             "root/.config/desktop/prefs":b"accent=blue","media/unknown":b"personal"}
     units={"etc/services/rin.conf":(b"# keep\r\nexec=/bin/rin-service\r\nlog=/sd/rin-service.log\r\narg=/sd/rin-service.log\r\n",
                                   b"# keep\r\nexec=/bin/rin-service\r\nlog=/var/log/rin.log\r\narg=/sd/rin-service.log\r\n"),
            "etc/services/timesync.conf":(b"exec=/bin/timesync\nlog=/sd/timesync.log",
-                                        b"exec=/bin/timesync\nlog=/var/log/timesync.log")}
+                                        b"exec=/bin/timesync\nlog=/var/log/timesync.stdio.log")}
     with image(path,True) as fs:
         for k,data in a.items(): put(fs,RECORDS[k][0],data)
         # Equal, already-copied final name is safe; a differing one is not.
@@ -131,6 +133,19 @@ def tests(d):
     with image(dest,True) as fs:migrate(fs,rows,True)
     assert_done(dest,rows,data,stable,units)
     print("FatFs: differing destination, changed unit, foreign/short journal and real ENOSPC handled")
+    # A legitimate unit filename is not authority to modify a foreign
+    # executable or explicit custom log override.
+    reset()
+    with image(dest,True) as fs:
+        replacements={
+            "etc/services/rin.conf":b"exec=/bin/custom\nlog=/sd/rin-service.log\n",
+            "etc/services/timesync.conf":b"exec=/bin/timesync\nlog=/sd/private.log\n"}
+        for path,value in replacements.items():
+            fs.remove(path);fs.new(path,value)
+        shrunk=snapshot(fs)
+        assert shrunk[1]==[]
+        migrate(fs,shrunk,True)
+        for path,value in replacements.items(): assert fs.read(path,len(value))==value
     # One damaged mirror (synthetic image): preflight cannot open it for writes.
     reset()
     with dest.open("r+b") as f:

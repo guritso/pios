@@ -28,15 +28,19 @@ log=/var/log/my-worker.log
 Each `arg=` line is a literal argument; no command expansion, globbing, or
 shell syntax is evaluated. The executable must be an absolute path. A service
 may be any compatible installed package or executable on the SD card. By
-default the working directory is /root (or /tmp with no home), PATH=/bin,
+default the working directory is /root (or /tmp with no home), PATH=/usr/bin:/bin,
 stdin/stdout/stderr are /dev/null, and restart=no. An explicit log path
 appends the application's stdout and stderr to a file. The supervisor logs
 lifecycle changes to dmesg regardless of that setting.
 
-Use exactly `log=/var/log/NAME.log` for managed logs (where NAME is the unit
-name). Their shared append-only file description follows the service's dup'ed
-stdout/stderr and children. The active file is capped at 32 KiB and one
-previous generation is retained in `/var/log/NAME.log.archive/previous.log`.
+Use exactly `log=/var/log/NAME.log` or `log=/var/log/NAME.stdio.log` for
+managed logs (where NAME is the unit name). Choose the latter for a service
+that writes its own application log at NAME.log. Each file must have a unique
+writer; avoid names colliding with another service's log. Their shared
+append-only file description follows the service's dup'ed stdout/stderr and
+children. The active file is capped at 32 KiB and one previous generation is
+retained in the corresponding `NAME.log.archive/previous.log` or
+`NAME.stdio.log.archive/previous.log` directory under /var/log.
 An older oversized active file is preserved whole on its first rotation;
 subsequent generations are capped. There is no polling or per-service log
 daemon. Other explicit paths continue to append without this policy, and

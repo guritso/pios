@@ -35,6 +35,21 @@ __attribute__((noreturn)) void _start(int argc,char **argv,char **envp)
         if(fill(2,'D',38)<0)sys_exit(25);
         sys_close(5);sys_exit(0);
     }
+    if(argc>1&&str_eq(argv[1],"dual")){
+        /* The application keeps its own active FAT writer throughout the
+         * supervisor stdout rotation and appends again afterwards. */
+        const char *name=getenv("PIOS_SERVICE");
+        if(!name || text_len(name)>=PROC_NAME)sys_exit(31);
+        char path[sizeof "/var/log/" + PROC_NAME + sizeof ".log"];
+        copy_str(path,"/var/log/");
+        copy_str(path+text_len(path),name);
+        copy_str(path+text_len(path),".log");
+        int app=sys_open(path,O_WRONLY|O_CREAT|O_APPEND);
+        if(app<0 || fill(app,'I',1)<0)sys_exit(32);
+        if(fill(1,'S',32)<0 || fill(2,'T',2)<0)sys_exit(33);
+        if(fill(app,'J',1)<0 || sys_close(app)<0)sys_exit(34);
+        sys_exit(0);
+    }
     if(argc>1&&str_eq(argv[1],"partial")){
         for(unsigned i=0;i<sizeof large;i++)large[i]='L';
         if(sys_write(1,large,sizeof large)!=100)sys_exit(29);
