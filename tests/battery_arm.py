@@ -35,6 +35,7 @@ try:
     regs={0x550:0x940,0x554:14,0x558:2,0x564:1<<9,0x55c:0,0x5a4:35,0x534:0x232,0x408:0x82,0x40c:1,
           0x35c:1,0x34c:1} # stale DONE/data inherited from previous boot
     samples=[4095,3173,3173,0,3173,3173,3173]
+    sense=[]
     failures=set()
     cold=[False]; ticks=[0]; reset_edges=[]
     def write(cpu, access, addr, size, value, user):
@@ -53,9 +54,9 @@ try:
                     regs[0x300]=regs[0x304]=regs[0x348]=0
                 elif regs.get(offset,0)&0x20: cold[0]=False
             if offset==0x300 and value&2:
-                assert regs[0x304]&0x7f==0x62 and regs[0x534]&0x100
+                assert regs[0x304]&0x7f in (0x62,0x64) and regs[0x534]&0x100
                 if not cold[0]:
-                    regs[0x34c]=samples.pop(0); regs[0x35c]=1; value&=~2
+                    regs[0x34c]=(sense if regs[0x304]&31==4 else samples).pop(0); regs[0x35c]=1; value&=~2
             if offset==0x354: regs[0x35c]=0
             else: regs[offset]=value
     v.cpu.hook_add(UC_HOOK_MEM_WRITE,write,None,0x82000000,0x82001fff)
@@ -82,11 +83,17 @@ try:
         regs[0x55c]=0x1c
         samples.extend([3182]*7)
         assert snapshot()["estimated_pct"]=="unknown"
+        regs[0x554]=14 | (3<<10)
+        history=[]
         for tick in range(1, 12):
             ticks[0]=tick*1000
+            raw=1000+10*tick
+            sense.extend([raw,4095,raw+1,0,raw,raw-1,raw])
+            expected=(4200+int((raw-3288)*1271/1000))*450*241//576000
+            history=(history+[expected])[-8:] if history else [expected]*8
             samples.extend([3182]*7)
             v.call("battery_tick")
-            assert not samples
+            assert not samples and not sense and regs[0x304]==0
             v.call("battery_tick")
             for _ in range(2):
                 n=v.call("charger_snapshot",v.buffer,384)
@@ -94,9 +101,32 @@ try:
                 report=bytes(v.cpu.mem_read(v.buffer,n)).decode()
                 assert "trim=37\n" in report and "state=cv-low\n" in report,report
                 assert f"cv_count={min(tick,10)}\n" in report,report
+                assert f"adc4={raw}\n" in report,report
+                assert f"stock_est_mA={expected}\n" in report,report
+                assert f"stock_avg_mA={sum(history)//8}\n" in report,report
                 assert "reason=unplug" not in report,report
                 assert ("request=stop" in report)==(tick>=10),report
-        print("ARM: board profile matches stock ADC replay, charger registers read-only")
+        # Live A8 state (CC disabled), a supported 600 mA configuration,
+        # clipped input, changed gain and disconnect must not reuse old values.
+        for ctrl,code,raw,factor in [(0,0,1100,0), (2,6,1000,600), (2,6,4095,0),
+                                    (2,6,1300,600), (2,3,1100,450), (2,4,1200,0),
+                                    (2,3,None,0)]:
+            ticks[0]+=1000
+            regs[0x558]=ctrl
+            regs[0x554]=14 | (code<<10)
+            if raw is None:
+                regs[0x55c]=0
+            else:
+                sense.extend([raw]*7)
+            samples.extend([3182]*7)
+            v.call("battery_tick")
+            assert not sense and not samples and regs[0x304]==0
+            n=v.call("charger_snapshot",v.buffer,448)
+            fields=dict(r.split("=") for r in bytes(v.cpu.mem_read(v.buffer,n)).decode().splitlines())
+            assert int(fields["adc4"])==(-1 if raw in (None,4095) else raw),fields
+            expected=(4200+int((raw-3288)*1271/1000))*factor*241//576000 if factor else -1
+            assert int(fields["stock_est_mA"])==int(fields["stock_avg_mA"])==expected,fields
+        print("ARM: board profile, ADC4 conversion, invalidation and read-only PMU passed")
         sys.exit(0)
     assert s["adc_cal"]=="nv"
     failures.add(0x554)

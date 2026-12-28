@@ -18,4 +18,5 @@ struct charger_regs { int ctrl[3]; };
 void charger_step(struct charge_cycle *, const struct battery_sample *,
                   const struct charger_regs *, unsigned now);
 void charger_read(const struct battery_io *, struct charger_regs *);
-void charger_observe(const struct battery_io *, const struct battery_sample *, unsigned now);
+void charger_observe(const struct battery_io *, const struct battery_sample *, unsigned now,
+                     int raw4, int converted);

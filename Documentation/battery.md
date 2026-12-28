@@ -332,5 +332,47 @@ No NOR, fuse or charge policy programming is part of the diagnostic.
 
 Use make check-trim-probe to build and test build-trim/pios.bin only.
 Pass the private BATTERY_PROFILE absolute path to retain the board's
-ADC calibration. The probe is excluded from regular builds and rejects
-NOR builds. A negative USB result indicates failure, never a valid trim.
+ADC calibration. The original diagnostic was RAM-only. Current PAN images use
+the same read-only routine at boot, including NOR builds. The test target
+does not install an image. A negative result indicates a failed read.
+
+### Boot calibration and ADC4 telemetry
+
+On a physical SC6531EFM_AB PAN boot the driver reads the six calibration
+bits twice after board PMU initialization, before processes start. It
+caches a match or an error for the boot. In /proc/charger, factory_trim
+is the eFuse code, trim is the live CTRL0 setting, and efuse_error is
+negative on failure. No fallback value is substituted and no charger
+setting is written. The USB diagnostic on the physical handset established
+37 versus 16. The integrated boot path has only been tested under Unicorn.
+
+With external power ready and a valid battery acquisition, the monitor
+borrows the same idle ADC for a separate seven-conversion median on
+channel 4. It restores the mux and checks external status again. Explicit
+reads do not advance either sampling loop. The adc4 field is the raw
+median. The observer samples at its own one-second cadence and never
+performs stock's forced charger-off sampling window.
+
+The board-only estimate follows 0x2b226 and 0x2ba62. The numerator is
+the stock ADC conversion times the selected factor times 241, divided by
+576000 with integer truncation. The adapter type is unavailable to PiOS.
+For stock configurations 450 or 600 with CC enabled, the driver infers
+the factor from the corresponding CTRL1 field, as encoded by 0x3faf0.
+stock_est_mA is an estimate under that assumption. stock_avg_mA uses
+the eight-entry stock smoothing rule, seeded by the first valid reading.
+Neither represents measured net cell current. Unsupported settings,
+missing calibration, invalid conversions and loss of power invalidate
+the estimate and history. A factor change reseeds the filter. Numeric
+-1 means unavailable. The previously observed CTRL2=0 disables the
+estimate even if the raw channel is readable.
+
+Run the following with the local stock dumps. The replay executes actual
+stock Thumb routines against synthetic register values. It does not
+simulate battery chemistry, verify physical current or access hardware.
+
+    uv run --with unicorn python -B tests/stock_charger.py ~/Documentos/vita
+    uv run --with unicorn --with pynacl python -B tests/trim_probe.py build-vita
+
+Use the board-profile ARM test above for the ADC4 path and make
+check-battery for default NV calibration. Keep generic and private profile
+builds in different output directories.

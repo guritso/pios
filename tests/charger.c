@@ -76,13 +76,14 @@ int main(void)
     assert(c.phase==CH_UNKNOWN && c.reason==CR_IO);
     struct battery_io io={.read=read_ctrl};
     char buf[CHARGER_TEXT_CAP];
-    charger_observe(&io,&b,0);
-    charger_observe(&io,&b,1000);
+    charger_observe(&io,&b,0,1000,1292);
+    charger_observe(&io,&b,1000,1000,1292);
     unsigned before=logs;
-    charger_observe(&io,&b,2000);
+    charger_observe(&io,&b,2000,1000,1292);
     assert(logs==before && before);
     assert(charger_snapshot(buf,sizeof buf)<sizeof buf-1);
     assert(strstr(buf,"state=powered\n") && strstr(buf,"trim=16\n"));
+    assert(strstr(buf,"adc4=1000\nstock_est_mA=-1\nstock_avg_mA=-1\n"));
     assert(charger_snapshot(buf,4)==3 && !buf[3]);
     puts("Charger observer: phase, interleaved CV, stop, restart, OV, wrap, faults and snapshot OK");
 }

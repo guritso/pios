@@ -105,11 +105,44 @@ static struct charger_regs regs;
 static unsigned sampled, valid;
 static int voltage, external, ready, cv, bat_ov, input_ov;
 
-void charger_observe(const struct battery_io *io, const struct battery_sample *b, unsigned now)
+static int adc4, estimate=-1, mean=-1;
+static unsigned history[8], sum, cursor, factor;
+
+/* Stock 0x2b226 uses the factor selected at 0x2b270. Only the stock
+   adapter profiles with an unambiguous matching CTRL1 code qualify.
+   Never infer current from a programmed limit alone. */
+static void current_sample(int raw, int converted)
+{
+    adc4=raw;
+    int code=regs.ctrl[1]<0 ? -1 : (regs.ctrl[1]>>10)&31;
+    unsigned f=code==3 ? 450 : code==6 ? 600 : 0;
+    if (raw<=0 || converted<=0 || !f || regs.ctrl[2]<0 || !(regs.ctrl[2]&2) ||
+        (cycle.phase!=CH_CC && cycle.phase!=CH_CV_LOW)) {
+        factor=0;
+        estimate=mean=-1;
+        return;
+    }
+    estimate=(unsigned)converted*f*241u/576000u;
+    if (factor!=f) {
+        factor=f;
+        cursor=0;
+        sum=8u*estimate;
+        for (unsigned i=0;i<8;i++) history[i]=estimate;
+    } else {
+        sum=sum-history[cursor]+estimate;
+        history[cursor]=estimate;
+        cursor=(cursor+1)&7;
+    }
+    mean=sum>>3;
+}
+
+void charger_observe(const struct battery_io *io, const struct battery_sample *b, unsigned now,
+                     int raw4, int converted)
 {
     struct charge_cycle old=cycle;
     charger_read(io,&regs);
     charger_step(&cycle,b,&regs,now);
+    current_sample(raw4,converted);
     voltage=b->mv;
     external=b->external;
     ready=b->ready;
@@ -138,11 +171,13 @@ __attribute__((noinline)) unsigned charger_snapshot(char *out, unsigned cap)
         "mode=observe\nstate=%s\nrequest=%s\nreason=%s\nsampled_ms=%u\n"
         "cycle_ms=%u\ncv_count=%u\nmV=%d\nexternal=%d\nready=%d\ncv_low=%d\n"
         "vbat_ov=%d\nvchg_ov=%d\nctrl0=%d\nctrl1=%d\nctrl2=%d\n"
-        "trim=%d\nfactory_trim=%d\nefuse_error=%d\npower_down=%d\ncc_enabled=%d\n",
+        "trim=%d\nfactory_trim=%d\nefuse_error=%d\npower_down=%d\ncc_enabled=%d\n"
+        "adc4=%d\nstock_est_mA=%d\nstock_avg_mA=%d\n",
         phases[cycle.phase],requests[cycle.request],reasons[cycle.reason],sampled,
         cycle.elapsed,cycle.cv_count,voltage,external,ready,cv,bat_ov,input_ov,
         regs.ctrl[0],regs.ctrl[1],regs.ctrl[2],
         regs.ctrl[0]<0?-1:(regs.ctrl[0]>>6)&63, factory>0?factory:-1, factory<0?factory:0,
-        regs.ctrl[0]<0?-1:regs.ctrl[0]&1,regs.ctrl[2]<0?-1:(regs.ctrl[2]>>1)&1);
+        regs.ctrl[0]<0?-1:regs.ctrl[0]&1,regs.ctrl[2]<0?-1:(regs.ctrl[2]>>1)&1,
+        adc4,estimate,mean);
     return n<0 ? 0 : (unsigned)n<cap ? (unsigned)n : cap-1;
 }

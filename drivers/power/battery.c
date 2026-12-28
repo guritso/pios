@@ -107,7 +107,7 @@ static int reset_idle_adc(const struct battery_io *io, struct battery_sample *s,
     return 1;
 }
 
-static int sample_adc_once(const struct battery_io *io, struct battery_sample *s, int recover)
+static int sample_adc_once(const struct battery_io *io, struct battery_sample *s, int recover, unsigned channel)
 {
     struct saved { unsigned reg, mask, value; } saved[6];
     unsigned nsave = 0, val, ctl = 0, data, start = io->ms();
@@ -117,7 +117,7 @@ static int sample_adc_once(const struct battery_io *io, struct battery_sample *s
            oscillator output. Do not alter wait, sleep, or force-on policy. */
         { BAT_REFCLK, 0x100, 0x100 },
         { BAT_MODULE, 0x20, 0x20 }, { BAT_CLOCK, 0x60, 0x60 },
-        { BAT_ADC, 0x5, 0x5 }, { BAT_DELAY, 0xff, 0xe0 }, { BAT_CH, 0x7f, 0x62 }
+        { BAT_ADC, 0x5, 0x5 }, { BAT_DELAY, 0xff, 0xe0 }, { BAT_CH, 0x7f, 0x60 | channel }
     };
     if (!adc_read(io, s, BAT_RESET, &val)) return -1;
     if (val & 0x20) { s->adc_state=BAD_HELD_RESET; s->adc_reg=BAT_RESET; return -1; }
@@ -210,6 +210,14 @@ restore:
     return result ? (int)result : -1;
 }
 
+#ifdef PIOS_BATTERY_PROFILE
+static int stock_conversion(int raw)
+{
+    int result=STOCK_ADC_MV+(raw-STOCK_ADC_ZERO)*STOCK_ADC_NUM/STOCK_ADC_DEN;
+    return result>0 ? result : 0;
+}
+#endif
+
 void battery_sample(const struct battery_io *io, const struct battery_cal *cal,
                     struct battery_sample *s)
 {
@@ -227,14 +235,14 @@ void battery_sample(const struct battery_io *io, const struct battery_cal *cal,
         s->adc_state=s->present==0 ? BAD_NOT_PRESENT : BAD_PRESENCE_UNKNOWN;
         return;
     }
-    int raw = sample_adc_once(io,s,0);
+    int raw = sample_adc_once(io,s,0,2);
     if (raw<0 && s->adc_state==BAD_CONVERT_TIMEOUT && !s->count &&
         s->adc_reg==BAT_RAW && (s->initial_ctrl==0 || s->initial_ctrl==4) &&
         s->initial_irq==0 && s->initial_raw==0) {
         /* Stock 0x1107c reinitializes on elapsed>1 ms. Unlike stock, allow
            only one retry and only for a block unowned on entry. */
         s->adc_reg=-1; s->last_ctrl=s->last_raw=-1;
-        raw=sample_adc_once(io,s,1);
+        raw=sample_adc_once(io,s,1,2);
     }
     /* A pack removed during the conversion invalidates the voltage. */
     if (!io->read(BAT_DETECT, &x) || x == 0xffff) {
@@ -247,7 +255,7 @@ void battery_sample(const struct battery_io *io, const struct battery_cal *cal,
     /* Board-specific stock 0x2b204 uses signed division toward zero.
        Require the original mirrored reference codes as a consistency check. */
     if (cal->raw_lo != 3008 || cal->raw_hi != 3504) return;
-    int mv = STOCK_ADC_MV + (raw - STOCK_ADC_ZERO) * STOCK_ADC_NUM / STOCK_ADC_DEN;
+    int mv = stock_conversion(raw);
 #else
     int d = (int)(cal->raw_hi - cal->raw_lo);
     int num = (raw - (int)cal->raw_lo) * (int)(cal->mv_hi-cal->mv_lo);
@@ -371,7 +379,23 @@ __attribute__((noinline)) void battery_tick(void)
     if (poll) {
         monitoring=1;
         last_monitor=now;
-        charger_observe(&physical,&s,now);
+        /* Independent acquisition, after channel 2 has restored the mux.
+           Do not reset a busy ADC or reuse a partial/previous median. */
+        int raw4=-1, converted=-1;
+        if (s.external==1 && s.ready==1 && s.present==1 && s.adc_state==BAD_OK &&
+            !s.bat_ov && !s.ext_ov && sys_timer_ms()-now<4) {
+            struct battery_sample ch4={0};
+            int raw=sample_adc_once(&physical,&ch4,0,4);
+            unsigned status;
+            if (raw>0 && ch4.adc_state==BAD_OK &&
+                physical.read(BAT_STATUS,&status) && (status&15)==12) {
+                raw4=raw;
+#ifdef PIOS_BATTERY_PROFILE
+                if (s.mv>=0) converted=stock_conversion(raw);
+#endif
+            }
+        }
+        charger_observe(&physical,&s,now,raw4,converted);
     }
     if (!gauge_due) return;
     next_sample=now+5000;
