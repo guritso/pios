@@ -38,7 +38,7 @@ void sd_update_boot(void)
     if((REG32(0x143b0000)&~1u)!=BOOT_MAGIC || sd_health("update")) return;
     /* Claim once. A reset or failed trial cannot trigger a reinstall loop.
      * Keep the claimed file for diagnosis until explicitly removed. */
-    const char *claimed=NULL;
+    const char *claimed=0;
     FRESULT result=sd_claim_once(&claimed);
     if(result==FR_NO_FILE) return;
     if(result!=FR_OK || f_open(&file,claimed,FA_READ)!=FR_OK){
