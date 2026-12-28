@@ -167,9 +167,9 @@ def run(folder):
         assert "This is a directory" in listing,listing
         assert "ssh.pwd" not in listing and "PIOS-TMP" not in listing,listing
         # The output echoes the commands; match names in the actual listing.
-        fields = {Path(field).name.casefold() for field in listing.split() if field.startswith("/sd/")}
-        assert all(n.casefold() not in fields for n in ("home","swap",*rin_legacy)),listing
-        assert "rin-notes.txt" in fields and "home.txt" in fields,listing
+        fields = {field.casefold() for field in listing.split() if field.startswith("/sd/")}
+        assert all("/sd/"+n.casefold() not in fields for n in ("home","swap",*rin_legacy)),listing
+        assert {"/sd/rin-notes.txt","/sd/pictures/home.txt"} <= fields,listing
         assert (folder/"frame.png").read_bytes()==screen
         print(f"sftp get: exact {len(screen)}-byte PNG, sha256={hashlib.sha256(screen).hexdigest()}; directory paging OK",flush=True)
         print(f"ARM RAM sampled during second SSH/SFTP session vs. first PTY alone: +{peak-baseline} B (includes SSH/TCP and FAT I/O)",flush=True)
