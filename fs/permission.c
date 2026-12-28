@@ -28,8 +28,16 @@ static unsigned area(const char *path, unsigned *id, int *inside)
     return mask;
 }
 
+static int public_resources(const char *path)
+{
+    return !strcmp(path,"/usr") || !strcmp(path,"/usr/share") ||
+           !strncmp(path,"/usr/share/",11) || !strcmp(path,"/usr/lib") ||
+           !strncmp(path,"/usr/lib/",9);
+}
+
 unsigned fat_permissions(const char *path)
 {
+    if (public_resources(path)) return 0555;
     unsigned id;
     int inside;
     unsigned mask = area(path, &id, &inside);
@@ -49,7 +57,7 @@ int path_allowed(const struct proc *p, const char *path, int write)
         return id == (mask == 0700 ? p->cred.uid : p->cred.gid);
     }
     if (write) return 0;
-    return !strcmp(path,"/home") || !strcmp(path,"/run") || !strcmp(path,"/run/user") ||
+    return public_resources(path) || !strcmp(path,"/home") || !strcmp(path,"/run") || !strcmp(path,"/run/user") ||
            !strcmp(path, "/") || !strcmp(path, "/bin") ||
            !strncmp(path, "/bin/", 5) || !strcmp(path, "/proc") ||
            !strcmp(path, "/proc/version") || !strcmp(path, "/proc/uptime") ||

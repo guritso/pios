@@ -75,19 +75,40 @@ class Runtime(CardFixture):
     def test_persistent_siblings_homes_and_aliases(self):
         self.format()
         with PyFatFS(str(self.path)) as f:
-            for d in ("etc","usr","usr/lib","var","var/lib","var/lib/pkg"): f.makedir(d)
+            for d in ("etc","usr","usr/lib","usr/share","usr/share/tinystories","var","var/lib","var/lib/pkg"): f.makedir(d)
             f.writebytes("etc/fstab",b"/swap none swap sw,size=8M 0 0\n")
             f.writebytes("usr/lib/probe",b"lib")
+            f.writebytes("usr/share/tinystories/probe",b"resource")
             f.writebytes("var/lib/pkg/admin",b"untouched")
+            for d in ("etc/rin","var/lib/rin"): f.makedir(d)
+            f.writebytes("etc/rin/dummy identity.txt",b"dummy only")
+            f.writebytes("var/lib/rin/dummy counter.txt",b"synthetic")
+            keyalias=f._get_dir_entry("etc/rin/dummy identity.txt").get_short_name()
+            ctalias=f._get_dir_entry("var/lib/rin/dummy counter.txt").get_short_name()
         self.boot()
         self.assertEqual(self.cmd("swapon --show"),"/sd/swap 0/8192 KiB")
         self.assertEqual(self.cmd("cat /lib/probe"),"lib")
         a="setpriv --reuid 1000 --regid 20 "
         b="setpriv --reuid 1001 --regid 20 "
         self.ok(a+"mkdir /home/1000",a+"mkdir /home/1000/.config",
-                a+"write /home/1000/.config/r private","mkdir /var/lib/rin",
+                a+"write /home/1000/.config/r private",
                 "write /var/lib/rin/id stable","write /var/tmp/reboot durable",
                 "mkdir /run/rin","write /run/rin/token volatile")
+        self.assertEqual(self.cmd(a+"cat /usr/share/tinystories/probe"),"resource")
+        self.assertEqual(self.cmd(a+"cat /lib/probe"),"lib")
+        self.assertEqual(self.cmd(a+"write /usr/share/tinystories/probe no"),"EACCES")
+        self.assertEqual(self.cmd(a+"cat /sd/usr/share/tinystories/probe"),"EACCES")
+        self.assertEqual(self.cmd("cat /etc/rin/"+keyalias),"dummy only")
+        self.assertEqual(self.cmd("cat /var/lib/rin/"+ctalias),"synthetic")
+        for path in ("/etc/rin/"+keyalias,"/sd/ETC/RIN/"+keyalias.upper(),
+                     "/var/lib/rin/"+ctalias,"/sd/VAR/LIB/RIN/"+ctalias.upper(),
+                     "/run/rin/token","/RUN/RIN/TOKEN"):
+            # Denial occurs *before* FAT name or existence lookup.
+            self.assertEqual(self.cmd(b+"cat "+path),"EACCES",path)
+            self.assertEqual(self.cmd(b+"write "+path+" changed"),"EACCES",path)
+        for path in ("/etc/rin","/sd/etc/rin","/var/lib/rin","/sd/var/lib/rin","/run/rin"):
+            self.assertEqual(self.cmd(b+"ls "+path),"EACCES",path)
+            self.assertEqual(self.cmd(b+"touch "+path+"/alien"),"EACCES",path)
         self.assertEqual(self.cmd(b+"cat /home/1000/.config/r"),"EACCES")
         self.assertEqual(self.cmd(a+"cat /sd/home/1000/.config/r"),"EACCES")
         self.assertEqual(self.cmd(a+"mv /home/1000 /home/1001"),"EACCES")
