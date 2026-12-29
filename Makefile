@@ -474,3 +474,12 @@ check-sysconfig: build/syscfg-fat.so pan-test-build emu-arm-clock build/pkg.elf
 	$(MAKE) -C "$(PIOS_APPS)/speedtest" $(APP_FIXTURE) all
 	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_bonds.py --syscfg3
 	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_ssh.py --syscfg3
+
+.PHONY: check-crash
+check-crash: | build
+	$(CC) -std=c11 -Wall -Wextra -Werror -I. -Iinclude tests/crash.c -o build/test-crash
+	build/test-crash
+
+.PHONY: check-crash-arm
+check-crash-arm: vita-kernel
+	VITA_OUT=$(VITA_OUT) $(PY) tests/crash_arm.py

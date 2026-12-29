@@ -65,6 +65,12 @@ def execute(build):
                           ("echo copied >/tmp/probe",""),("cat /tmp/probe","copied")]:
             actual=command(cmd)
             assert actual==value,(cmd,actual,value)
+        # Inject the in-memory result of a validated previous-boot snapshot.
+        rows=subprocess.check_output(["llvm-nm",build/"arm/pios.elf"],text=True)
+        address=next(int(row.split()[0],16) for row in rows.splitlines() if row.endswith(" b prior"))
+        v.cpu.mem_write(address,struct.pack("<6I",0x31474c4b,2,17,456,3,1)+b"last event\0")
+        actual=command("dmesg --previous")
+        assert "reboot requested" in actual and "last event" in actual,actual
     finally:v.close()
 
 def main():
