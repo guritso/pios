@@ -2,6 +2,11 @@
 
 An installed VITA IV can boot PiOS on battery without a USB host or microSD. The reset loader, kernel slots and board configuration **are not** interchangeable binaries. The public source includes no ready-to-flash factory image, production keys or handset dumps. A/B protects a kernel update, not a bad initial installation, damaged loader or lost factory data. Use [USB RAM development](vita-iv.md) for work that does not require an installed system.
 
+The following instructions apply to the installed layout 1. The separate
+[experimental layout 2](nor-v2.md) assigns 1,792 KiB to each kernel slot.
+Its offline images require a different loader and cannot be installed by
+updating an existing slot.
+
 ## Reset path and storage map
 
 1. The [reset stub](../boot/vita/reset.s) enters internal RAM. [Cold setup](../boot/vita/cold.c) configures the board's remap, clocks and static-memory controller, checks that the two halves of pSRAM are distinct, then moves the boot stage to `0x14280000`.

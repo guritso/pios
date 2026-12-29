@@ -1,0 +1,64 @@
+# VITA IV NOR layout 2 (offline experiment)
+
+Run `make check-nor-v2 VITA_BACKUP=/path/to/private/backup` with the
+two original matching leitura{1,2}.bin dumps, SHA256SUMS and the local PAN
+prerequisites. The default directory is backup/. If needed, set BATTERY_PROFILE
+to the absolute path of your own calibration header. Use `make check-live-v2`
+for the host updater tests without private inputs.
+The separate build-reclaim tree contains private board data and a loader
+built with a public test seed. Never deploy that loader. Set PIOS_V2_READS
+to a directory containing nor-read1.bin and nor-read2.bin to use a pair of
+matching installed reads in the emulator. Otherwise the fixture synthesizes
+the installed reset vector from the original image.
+
+| NOR start | End exclusive | KiB | Purpose |
+|---|---|---:|---|
+| 000000 | 001000 | 4 | Installed reset sector |
+| 001000 | 1c1000 | 1792 | A |
+| 1c1000 | 381000 | 1792 | B |
+| 381000 | 3a8000 | 156 | Loader and growth reserve |
+| 3a8000 | 400000 | 352 | Fixed and running NV |
+
+Each bank reserves 112 bytes for its signed header and three 512-byte
+marker pages. Payload capacity is 1,833,360 bytes. The ARM extractor runs
+after the loader returns control, reusing its RAM. Output starts at
+0x14000000, scratch spans [0x141c0000,0x14380000), stack top is 0x143b0000.
+The RAM budget for the running kernel still applies independently.
+
+tools/vita_profile.py extracts pins, keys and audio constants at build time.
+The signed kernel checks the layout and a digest over the installed reset
+sector and fixed NV before using the profile. Running NV remains mutable.
+The build still needs factory inputs, including the Bluetooth firmware.
+The first sector and final 352 KiB come from the installed reads. The
+composer discards the old slot area and old firmware directories.
+
+The VITA4AB2 signed format separates this geometry from VITA4AB1.
+The initial conversion overlaps both existing slots and requires a full
+offline migration with independent USB recovery and fresh verified backups.
+Never deliver it through a layout 1 package update. The production catalog
+and physical installation tools remain on layout 1.
+
+## Physical validation outstanding
+
+The modeled SR1 values are 0x64 for A and 0x34 for B, returning to 0x38
+on the simulated VITA. The emulator checks the commands against this
+assumption. It cannot establish whether SEC/TB/BP on this NOR revision
+protect exactly sector zero for 0x64. Verify protection independently
+before enabling deployment. Also validate cold boot, recovery, power loss
+and rollback on hardware. No change to the ROM USB protocol is required
+by the model. No physical recovery test was performed for this layout.
+
+
+## Offline tools
+
+Run `make boot-ab` before using the host tools. The commands
+`python3 tools/nor_v2.py sign --help` and
+`python3 tools/nor_v2.py compose --help` describe the input order.
+Only use disposable keys for tests. The composer checks two matching
+installed reads, the original profile, loader descriptor and embedded
+public key, signed banks and release ordering. Supply a trusted loader
+from the matching build. The descriptor check cannot authenticate loader code.
+The output contains private factory and running NV. Keep it outside Git.
+The tool creates a new file and refuses to overwrite an existing one.
+The host test exercises 454 failure points on a short update and a separate
+full-size signed update, with readback and rollback.
