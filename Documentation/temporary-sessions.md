@@ -14,6 +14,12 @@ Each new `Txxxxxxx` session has a separate create-new `Mxxxxxxx` record bound to
 - Scratch leaves **eight free clusters** for persistent writers; it does not reserve them in a file. Idle probes and writers share a cursor. A queued copy can yield before reading the next block. A synchronous writer can finish the remaining circular search, at most one pass since mount or the last free. A long occupied run can therefore add latency. The FAT32 FSInfo counter is a hint. A nonempty write may be partial when the quota or the usable space runs out. Persistent writers can fill the card themselves.
 - If a fresh SD session cannot be allocated, RAM `/tmp` remains usable. PiOS will not hide live RAM files if collection later frees space; an explicit mount can retry when RAM scratch is empty and idle. A failing *mounted* SD session is not silently replaced.
 
+## Free space on the card
+
+On ARM, the first `df` or `df -h` after a FAT32 mount counts the FAT in the background. Terminal and pipeline callers sleep until the count is ready. The original nonblocking `SYS_DISKS` modes still return scan progress to applications. The physical board reads one FAT sector per scheduler pass, so a large card can take time. Other processes can keep working.
+
+The counter follows allocations and releases in the part already visited. For sectors yet to be scanned it uses the latest FAT window, including dirty entries. Data writes leave progress intact. A remount starts a fresh count. The separate cleanup audit below still invalidates its ownership proof on a write.
+
 ## Why cleanup may be deferred
 
 Before deleting an eligible marked session, PiOS audits FAT allocation ownership without reading file contents. Matching mirrors alone are insufficient: two names can own the same chain after a torn rename. A windowed bitmap (up to 16 KiB) checks for orphaned or multiply-owned allocations; card writes restart an incomplete proof. Unsupported metadata, insufficient memory or audit depth beyond 12 levels disables deletion rather than attempting repair.

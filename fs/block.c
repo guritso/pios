@@ -32,7 +32,7 @@ static unsigned sparse_count(unsigned drive)
  * Do not reserve a second copy of that volume before any writes. */
 static BYTE *nv_overlay[(NV_SECTORS+PAGE_SECTORS-1)/PAGE_SECTORS];
 static BYTE nv_dirty[(NV_SECTORS+7)/8];
-static int sd_failed, counted_sd;
+static int sd_failed;
 static unsigned sd_write_serial; /* metadata proof is invalidated by SD mutations */
 static int tmp_sd_guard;
 static const char *policy_guard;
@@ -44,7 +44,6 @@ static int gc_running(void);
 static int boot_sd_state, boot_tmp_pending;
 #endif
 static char tmp_native[24];
-static unsigned scan_entry, scan_free;
 static BYTE scan_buf[512];
 static BYTE swap_fat[2][512];
 
@@ -692,7 +691,6 @@ DRESULT disk_write(BYTE d, const BYTE *buf, LBA_t sector, UINT count)
         return RES_PARERR;
 #ifdef __arm__
     if (d==SD && count>1 && sd_data_range(sector,count)) {
-        scan_entry=0;
         while (count>1) {
             unsigned n=count>SD_BATCH ? SD_BATCH : count;
             if (data_io(sector,n,buf,NULL)!=RES_OK) return RES_ERROR;
@@ -705,8 +703,6 @@ DRESULT disk_write(BYTE d, const BYTE *buf, LBA_t sector, UINT count)
             DRESULT rc=ram_write(d,sector,buf);
             if (rc != RES_OK) return rc;
         } else if (d == SD) {
-            // A mutation during the initial count invalidates partial results.
-            scan_entry = 0;
             FATFS *fs = &volumes[SD];
             if (guards_sd() && fs->n_fats == 2) {
                 DRESULT rc=RES_OK;
@@ -752,10 +748,12 @@ int eject_sd(void)
 #ifdef PIOS_NOR_BOOT
     crash_detach();
 #endif
+#ifdef __arm__
+    if (volumes[SD].scan_entry) proc_storage_wake();
+#endif
     f_mount(NULL, "1:", 0);
     int rc = media_close();
     capacity[SD] = 0;
-    counted_sd = scan_entry = 0;
     sd_failed = rc != 0;
     f_mount(&volumes[SD], "1:", 0);
     return rc;
@@ -1057,26 +1055,37 @@ void disk_scan_tick(void)
     FATFS *fs = &volumes[SD];
     if (!sd_failed && !fs->wflag && fs->scratch_root && fs->scratch_remaining && fs->scratch_nreserve<9 && !copy_busy())
         (void)f_scratch_reserve(fs,32);
-    if (!scan_entry || copy_busy())
+    if (!fs->scan_entry)
         return;
     unsigned budget = platform == VITA_BOARD ? 1 : 16;
     while (budget--) {
+        LBA_t sector = fs->fatbase + fs->scan_entry / 128;
         if (sd_failed || fs->fs_type != FS_FAT32 ||
-            disk_read(SD, scan_buf, fs->fatbase + scan_entry / 128, 1) != RES_OK) {
-            scan_entry = 0;
+            disk_read(SD, scan_buf, sector, 1) != RES_OK) {
+            fs->scan_entry = 0;
+            klog("sd","scan","read failed");
+#ifdef __arm__
+            proc_storage_wake();
+#endif
             return;
         }
+        /* Still check the mirrors, but count any unflushed entries using
+         * the same view as put_fat. No window eviction or write for df. */
+        const BYTE *data = fs->wflag && fs->winsect == sector ? fs->win : scan_buf;
         do {
-            BYTE *p = scan_buf + 4 * (scan_entry % 128);
+            const BYTE *p = data + 4 * (fs->scan_entry % 128);
             if (!(p[0] | p[1] | p[2] | (p[3] & 15)))
-                ++scan_free;
-            ++scan_entry;
-        } while (scan_entry % 128 && scan_entry < fs->n_fatent);
-        if (scan_entry == fs->n_fatent) {
-            fs->free_clst = scan_free;
-            counted_sd = 1;
-            scan_entry = 0;
+                ++fs->scan_free;
+            ++fs->scan_entry;
+        } while (fs->scan_entry % 128 && fs->scan_entry < fs->n_fatent);
+        if (fs->scan_entry == fs->n_fatent) {
+            fs->free_clst = fs->scan_free;
+            fs->free_verified = 1;
+            fs->scan_entry = 0;
             klog("sd","scan","ready");
+#ifdef __arm__
+            proc_storage_wake();
+#endif
             return;
         }
     }
@@ -1108,8 +1117,15 @@ static void size_text(char *out, unsigned sectors)
         sprintf(out, "%u%c", whole, *unit);
 }
 
-void disk_report(char *out, unsigned mode)
+int disk_report(char *out, unsigned mode)
 {
+    /* A blocked syscall may restart on other wakeups. Leave the window
+     * alone until the count is done, even with several waiters. */
+    FATFS *card = &volumes[SD];
+    if (mode != 2 && card->scan_entry && !sd_failed) {
+        sprintf(out, "SD scan %u/%u", (unsigned)card->scan_entry-2, (unsigned)card->n_fatent-2);
+        return 1;
+    }
     static const char *const paths[] = {"/tmp", "/", "/internal", "/stock", "/run"};
     static const char *const names[] = {"ram0", "mmcblk0", "nv-cow", "nv-ro", "run0"};
     fs_init();
@@ -1139,20 +1155,17 @@ void disk_report(char *out, unsigned mode)
         // Recount once on the first df after mount, even with stale FAT32
         // FSInfo. Normal writes can still maintain the on-disk summary.
         FRESULT rc = FR_OK;
-        if (d == SD && !counted_sd) {
+        if (d == SD && !volumes[d].free_verified) {
             DIR root;
             rc = f_opendir(&root, id);
             if (!rc) {
                 f_closedir(&root);
-                FATFS *card = &volumes[d];
                 if (card->fs_type == FS_FAT32 && platform != NATIVE_SIM) {
-                    if (!scan_entry) {
-                        scan_entry = 2;
-                        scan_free = 0;
-                        klog("sd","scan","start");
-                    }
-                    sprintf(out, "SD scan %u/%u", scan_entry-2, (unsigned)card->n_fatent-2);
-                    return;
+                    card->scan_entry = 2;
+                    card->scan_free = 0;
+                    klog("sd","scan","start");
+                    sprintf(out, "SD scan 0/%u", (unsigned)card->n_fatent-2);
+                    return 1;
                 }
                 card->free_clst = 0xffffffffu;
             }
@@ -1160,7 +1173,7 @@ void disk_report(char *out, unsigned mode)
         if (!rc)
             rc = f_getfree(id, &available, &fs);
         if (!rc && d == SD)
-            counted_sd = 1;
+            fs->free_verified = 1;
         if (rc || available > fs->n_fatent - 2 ||
             fs->n_fatent - 2 > capacity[d] / fs->csize) {
             sprintf(row, "\n%s %s", paths[d], rc && !(d == SD && sd_failed) ? fs_error(rc) : "EIO");
@@ -1176,4 +1189,5 @@ void disk_report(char *out, unsigned mode)
         } else
             sprintf(row, "\n%s %u %u %u", paths[d], total, total - spare, spare);
     }
+    return 0;
 }

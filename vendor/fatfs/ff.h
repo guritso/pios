@@ -169,6 +169,7 @@ typedef struct {
 	DWORD scratch_root, scratch_left, scratch_limit;
 	DWORD scratch_reserve[9], scratch_cursor, scratch_remaining;
 	BYTE scratch_nreserve;
+	BYTE free_verified; /* Full FAT count completed on this mount */
 	DWORD	last_clst;	/* Last allocated cluster (invalid if >=n_fatent) */
 	DWORD	free_clst;	/* Number of free clusters (invalid if >=fs->n_fatent-2) */
 #endif
@@ -191,6 +192,9 @@ typedef struct {
 #endif
 #endif
 	BYTE	win[FF_MAX_SS];	/* Disk access window for directory, FAT (and file data in tiny cfg) */
+#if !FF_FS_READONLY
+	DWORD scan_entry, scan_free; /* FAT32 prefix [2,scan_entry), zero when idle */
+#endif
 } FATFS;
 
 

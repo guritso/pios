@@ -36,7 +36,7 @@ int fstab_apply(int swaps);
 int tmp_umount(void);
 void mount_status(char *);
 void disk_scan_tick(void);
-void disk_report(char *, unsigned);
+int disk_report(char *, unsigned); /* 1 while the FAT32 count is pending */
 int eject_sd(void);
 int sd_swap_health(void);
 int sd_health(const char *origin); /* Preflight FAT state before managed writes. */

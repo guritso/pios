@@ -1294,7 +1294,16 @@ static FRESULT put_fat (	/* FR_OK(0):succeeded, !=0:error */
 			res = move_window(fs, fs->fatbase + (clst / (SS(fs) / 4)));
 			if (res != FR_OK) break;
 			if (!FF_FS_EXFAT || fs->fs_type != FS_EXFAT) {
-				val = (val & 0x0FFFFFFF) | (ld_32(fs->win + clst * 4 % SS(fs)) & 0xF0000000);
+				DWORD old = ld_32(fs->win + clst * 4 % SS(fs));
+				val &= 0x0FFFFFFF;
+				/* The background count sees later entries when it gets to
+				 * them. Keep its scanned prefix current at the same point
+				 * the cached FAT changes, even before the sector is flushed. */
+				if (clst < fs->scan_entry) {
+					if (!(old & 0x0FFFFFFF) && val) --fs->scan_free;
+					if ((old & 0x0FFFFFFF) && !val) ++fs->scan_free;
+				}
+				val |= old & 0xF0000000;
 			}
 			st_32(fs->win + clst * 4 % SS(fs), val);
 			fs->wflag = 1;
@@ -1604,7 +1613,7 @@ static DWORD create_chain (	/* 0:No free cluster, 1:Internal error, 0xFFFFFFFF:D
 	if (fs->scratch_root && obj->scratch && !fs->scratch_left) return 0;
 	/* A FAT32 FSInfo count can be stale, even when its signatures match.
 	 * Only the FAT itself can establish that there is no free cluster. */
-	if (fs->fs_type != FS_FAT32 && fs->free_clst == 0) return 0;
+	if ((fs->fs_type != FS_FAT32 || fs->free_verified) && fs->free_clst == 0) return 0;
 
 #if FF_FS_EXFAT
 	if (fs->fs_type == FS_EXFAT) {	/* On the exFAT volume */
@@ -3845,6 +3854,8 @@ FRESULT f_mount (
 
 	if (fs) {					/* Register new filesystem object */
 		fs->scratch_root=fs->scratch_left=fs->scratch_limit=0;
+		fs->free_verified = 0;
+		fs->scan_entry = fs->scan_free = 0;
 		fs->pdrv = LD2PD(vol);	/* Volume hosting physical drive */
 #if FF_FS_REENTRANT				/* Create a volume mutex */
 		fs->ldrv = (BYTE)vol;	/* Owner volume ID */

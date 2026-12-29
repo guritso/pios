@@ -984,8 +984,10 @@ void proc_wake_blocked(void)
 void proc_storage_wake(void)
 {
     for (struct proc *p = procs; p; p = p->next)
-        if (p->state == PROC_BLOCKED && p->blocked && p->tf->r[7] == SYS_IOCTL &&
-            p->tf->r[1] == TIOCWAITSTORAGE) p->state = PROC_READY;
+        if (p->state == PROC_BLOCKED && p->blocked &&
+            (p->tf->r[7] == SYS_DISKS ||
+             (p->tf->r[7] == SYS_IOCTL && p->tf->r[1] == TIOCWAITSTORAGE)))
+            p->state = PROC_READY;
 }
 
 static int waiting_input(struct proc *p)
@@ -3573,10 +3575,15 @@ __attribute__((noinline)) static void handle_other_syscall(struct trapframe *tf)
     }
     case SYS_DISKS: {
         char out[MSG];
-        if (tf->r[2] > 2)
+        unsigned mode = tf->r[2] & ~DISKS_WAIT;
+        int wait = tf->r[2] & DISKS_WAIT;
+        if (mode > 2 || (wait && mode == 2))
             tf->r[0] = (uint32_t)-EINVAL_;
         else {
-            disk_report(out, tf->r[2]);
+            if (disk_report(out, mode) && wait) {
+                block_current();
+                return;
+            }
             tf->r[0] = (uint32_t)copy_reply(current, out, tf->r[0], tf->r[1]);
         }
         break;

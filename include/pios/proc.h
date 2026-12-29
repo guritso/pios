@@ -26,6 +26,9 @@ enum {
     SIGCHLD = 17, SIGCONT = 18, SIGSTOP = 19, SIGTSTP = 20, SIGTTIN = 21,
 };
 
+/* SYS_DISKS modes 0 and 1 can sleep until the shared FAT count is ready. */
+enum { DISKS_WAIT = 0x100 };
+
 enum {
     TRAP_SWI = 0,
     TRAP_IRQ = 1,

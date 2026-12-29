@@ -1226,8 +1226,11 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
     case APP_df: case APP_lsblk:
         if (argc > 2 || (argc == 2 && (app == APP_lsblk || !str_eq(arg, "-h"))))
             fail(-EINVAL_);
-        else display((int)svc3(SYS_DISKS, (uint32_t)(uintptr_t)cbuf, sizeof cbuf,
-                              app == APP_lsblk ? 2 : argc == 2));
+        else {
+            unsigned mode = app == APP_lsblk ? 2 : argc == 2;
+            if (app == APP_df && stream_output()) mode |= DISKS_WAIT;
+            display((int)svc3(SYS_DISKS, (uint32_t)(uintptr_t)cbuf, sizeof cbuf, mode));
+        }
         break;
     case APP_dmesg: case APP_logs:
 #ifdef PIOS_NOR_BOOT
