@@ -51,6 +51,7 @@ void pty_leave_alt(struct pty *p, int pid)
     if (!pid || p->alt_owner != pid) return;
     for (unsigned i = 0; i < sizeof alt_leave - 1; i++) emit(p, alt_leave[i]);
     p->alt_owner = 0;
+    p->alt_timed = 0;
     p->attr.c_lflag = p->alt_saved_lflag;
     /* Keys typed into the app do not become commands on the main screen. */
     p->head = p->ready = p->edit = 0;

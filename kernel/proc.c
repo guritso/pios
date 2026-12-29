@@ -2577,24 +2577,26 @@ static int terminal_ioctl(unsigned fd, unsigned op, uint32_t va)
         pty_leave_alt(p, current->pid);
         return 0;
     case TIOCALTWAIT: {
-        /* Byte plus one, zero at timeout. Keep the same deadline across
-         * keys so input cannot indefinitely defer a visual update. */
-        if (!t->pty || p->alt_owner != current->pid || p->foreground != current->pgid) {
-            current->sleeping = 0;
+        /* The frame deadline belongs to the alternate screen. Only an
+         * outstanding wait may arm a scheduler wakeup. A key completes the
+         * syscall even if the app writes before the frame deadline. */
+        current->sleeping = 0;
+        if (!t->pty || p->alt_owner != current->pid || p->foreground != current->pgid)
             return -EINTR_;
+        if (va > 0x7fffffffu) return -EINVAL_;
+        if (!p->alt_timed) {
+            p->alt_deadline = uptime_ms + va;
+            p->alt_timed = 1;
         }
-        if (!current->sleeping) {
-            if (va > 0x7fffffffu) return -EINVAL_;
-            current->wake_ms = uptime_ms + va;
-            current->sleeping = 1;
-        }
-        if ((int32_t)(uptime_ms - current->wake_ms) >= 0) {
-            current->sleeping = 0;
+        if ((int32_t)(uptime_ms - p->alt_deadline) >= 0) {
+            p->alt_timed = 0;
             return 0;
         }
         unsigned char key;
-        int n = pty_slave_read(p, &key, 1);
-        return n == 1 ? (int)key + 1 : -EAGAIN_;
+        if (pty_slave_read(p, &key, 1) == 1) return (int)key + 1;
+        current->wake_ms = p->alt_deadline;
+        current->sleeping = 1;
+        return -EAGAIN_;
     }
     case TIOCGPGRP: return copy_to_user(current, va, &p->foreground, sizeof(int));
     case TIOCSPGRP: {
