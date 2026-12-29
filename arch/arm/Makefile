@@ -127,6 +127,9 @@ arm/app/sector_trial.o: ../boot/vita/sfc_command.h ../boot/vita/sfc_poll.h ../bo
 endif
 ifeq ($(SR_TRIAL),1)
 vpath sr_trial.c ../boot/vita
+ifeq ($(SR_SECTOR_TEST),1)
+arm/app/sr_trial.o: APP_CFLAGS += -DPIOS_SR_SECTOR_TEST
+endif
 arm/app/probe.o: APP_CFLAGS += -DPIOS_SR_TRIAL
 APP_OBJS1 += arm/app/sr_trial.o
 arm/app/sr_trial.o: ../boot/vita/sfc_poll.h ../boot/vita/sr_volatile.h ../boot/vita/board.h

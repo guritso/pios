@@ -423,6 +423,14 @@ check-sr-trial: pan-deps build/pack_reloc
 	python3 tools/check_ram.py build-sr-trial/pios.bin build-sr-trial/arm/pios.elf
 	$(PY) tests/sr_trial.py
 
+# RAM status-register test only. No erase or program routines.
+.PHONY: check-sr-v2
+check-sr-v2: pan-deps build/pack_reloc
+	install -D build/pack_reloc build-sr-v2/pack_reloc
+	$(MAKE) -C build-sr-v2 $(ARM_FLAGS) PAN=1 VITA_PROBE=1 SR_TRIAL=1 SR_SECTOR_TEST=1 all
+	python3 tools/check_ram.py build-sr-v2/pios.bin build-sr-v2/arm/pios.elf
+	VITA_BACKUP="$(VITA_BACKUP)" PIOS_SR_SECTOR_TEST=1 $(PY) tests/sr_trial.py
+
 .PHONY: check-sector-trial
 check-sector-trial: pan-deps build/pack_reloc
 	install -D build/pack_reloc build-sector-trial/pack_reloc

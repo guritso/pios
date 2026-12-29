@@ -5,7 +5,7 @@
 static int send_status(unsigned op, unsigned value)
 {
     if(op!=0x50 && op!=4 && !(op==1 && (value==0x34 || value==0x38
-#ifdef PIOS_NOR_V2
+#if defined(PIOS_NOR_V2) || defined(PIOS_SR_SECTOR_TEST)
         || value==0x64
 #endif
         ))) return -1;
