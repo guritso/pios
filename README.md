@@ -335,3 +335,8 @@ With a configured package repository, run `pkg -S sky` followed by `sky`
 locally or `DISPLAY=:0 sky` from SSH. Use the phone's Up and Down keys to move
 the sun and OK to exit. See the [display API](Documentation/display.md)
 for framebuffer writes, keyboard events and animation ticks.
+
+## License
+
+MIT, see [LICENSE](LICENSE). Third-party code in `vendor/` and the material in
+`Documentation/experiments/tinystories/` keep their own licenses.
