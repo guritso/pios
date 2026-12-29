@@ -7,9 +7,10 @@ enum mem_owner {
     MEM_SWAP, MEM_DISPLAY, MEM_TTY, MEM_NET, MEM_SSH, MEM_TLS, MEM_PKG, MEM_COUNT
 };
 
+uintptr_t page_alloc_for(enum mem_owner);
+
 #ifdef __arm__
 void *heap_tag(void *, unsigned);
-uintptr_t page_alloc_for(enum mem_owner);
 void page_usage(unsigned *);
 int memory_report(char *, unsigned);
 #else
