@@ -40,9 +40,10 @@ def card_create(folder, config, packages=False, pending=0, package_files=None):
             fs.writebytes('/etc/pios/session.conf', config)
         if packages or package_files is not None:
             fs.makedirs('/PIOS-TMP/PKG')
-            fs.writebytes('/PIOS-TMP/OWNER.PIO', b'PiOS temporary volume v1\r\n')
+            fs.makedir("/TMP")
+            fs.writebytes('/TMP/OWNER.PIO', b'PiOS temporary volume v1\r\n')
             for number in range(pending):
-                fs.makedir(f'/PIOS-TMP/T{number:07X}')
+                fs.makedir(f'/TMP/T{number:07X}')
             rows, records = [], []
             sources = package_files if package_files is not None else (
                 ('desktop', os.getenv('PIOS_DESKTOP_ELF', 'build/desktop.elf')),
@@ -113,9 +114,9 @@ class Boot:
         self.v.close()
 
 
-def text_boot(config, expected=None, not_expected=None):
+def text_boot(config, expected=None, not_expected=None, *, missing_card=False):
     with tempfile.TemporaryDirectory(dir='build') as td:
-        card, _ = card_create(Path(td), config)
+        card = Path(td)/"absent.img" if missing_card else card_create(Path(td), config)[0]
         boot = Boot(card)
         try:
             boot.step(60)
@@ -124,6 +125,13 @@ def text_boot(config, expected=None, not_expected=None):
                 assert expected in boot.text(), boot.text()
             if not_expected:
                 assert not_expected not in boot.text(), boot.text()
+            if missing_card:
+                boot.command('ls /')
+                boot.wait(lambda: 'bin/' in boot.text())
+                boot.command('echo recovery > /tmp/check')
+                boot.wait(boot.has_prompt)
+                boot.command('cat /tmp/check')
+                boot.wait(lambda: any(row[2]=='recovery' for row in boot.v.lines))
             boot.command('echo usable')
             boot.wait(lambda: any(row[2] == 'usable' for row in boot.v.lines))
             assert not boot.u32('wm_owner')
@@ -279,6 +287,7 @@ if __name__ == '__main__':
     if sys.argv[1:] == ['--remote-only']:
         assert remote_boot(), 'Remote PTY fixture needs the legacy ARM transport'
         sys.exit(0)
+    text_boot(None, missing_card=True)
     text_boot(None, not_expected='session.conf:')
     text_boot(b'# disabled\n\r\n', not_expected='session.conf:')
     text_boot(b'\r\n# comment\r\n/bin/echo session-ready # comment\r\n', 'session-ready')

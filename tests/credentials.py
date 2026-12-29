@@ -35,7 +35,7 @@ def exercise(v, sd=False):
                  "/sd/etc/vita.key","/root/.ssh/authorized_keys","/stock/test"):
         expect(b+"cat "+path, "EACCES")
     if sd:
-        raw = "/sd/PIOS-TMP/T0000000/u/1000/test"
+        raw = "/sd/tmp/T0000000/u/1000/test"
         expect("cat "+raw, "private")
         expect(a+"cat "+raw, "EACCES")
         expect(b+"cat "+raw, "EACCES")
@@ -62,7 +62,7 @@ with tempfile.TemporaryDirectory() as folder:
     subprocess.run(["mkfs.fat", "-C", "-F", "16", card, "16384"], check=True)
     v = Vita(card, auto_tmp=True)
     try:
-        assert "/tmp FAT16 (/sd/PIOS-TMP/T0000000)" in v.command("mount")
+        assert "/tmp FAT16 (/sd/tmp/T0000000)" in v.command("mount")
         exercise(v, sd=True)
     finally:
         v.close()

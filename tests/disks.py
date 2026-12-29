@@ -110,8 +110,8 @@ class Disks(unittest.TestCase):
             self.v.call("schedule", (tick + 1) * 10)
         state = self.cmd("mount")
         self.assertNotIn("SD scan pending", state)
-        self.assertIn("/sd/PIOS-TMP/T0000008", state)
-        self.assertEqual(self.cmd("cat /sd/PIOS-TMP/T0000007/KEEP"), "preserved")
+        self.assertIn("/sd/tmp/T0000008", state)
+        self.assertEqual(self.cmd("cat /sd/tmp/T0000007/KEEP"), "preserved")
 
     def test_long_fat_name_is_streamed_without_alias(self):
         self.format_image(16)
@@ -191,17 +191,17 @@ class Disks(unittest.TestCase):
     def test_tmp_sd_boot_reboot_and_active_descriptors(self):
         self.format_image(16)
         self.boot(auto_tmp=True)
-        self.assertIn("/tmp FAT16 (/sd/PIOS-TMP/T0000000)", self.cmd("mount"))
-        self.assertIn("/sd,/tmp", self.cmd("lsblk"))
+        self.assertIn("/tmp FAT16 (/sd/tmp/T0000000)", self.cmd("mount"))
+        self.assertIn("/,/tmp", self.cmd("lsblk"))
         self.assertEqual(self.v.call("ramdisk_bytes"), 0)
         self.ok("mkdir /tmp/work", "write /tmp/work/log old", "write /sd/keep saved")
-        self.assertEqual(self.cmd("cat /sd/PIOS-TMP/T0000000/work/log"), "old")
+        self.assertEqual(self.cmd("cat /sd/tmp/T0000000/work/log"), "old")
         self.assertEqual(self.cmd("mv /sd/keep /tmp"), "EXDEV: use cp")
         self.assertEqual(self.cmd("cat /sd/keep"), "saved")
         for command in ("mkdir /tmp", "rmdir /tmp", "rm /tmp", "mv /tmp /sd/renamed",
                         "touch /tmp", "write /tmp x", "umount /sd"):
             self.assertEqual(self.cmd(command), "EBUSY", command)
-        self.assertIn(self.cmd("mv /sd/pios-tmp /sd/active"), ("EAGAIN", "EBUSY"))
+        self.assertIn(self.cmd("mv /sd/TMP /sd/active"), ("EAGAIN", "EBUSY"))
         pid = self.hold_tmp("/tmp/work/log")
         self.assertEqual(self.cmd("umount /tmp"), "EBUSY")
         self.release_tmp(pid)
@@ -216,12 +216,12 @@ class Disks(unittest.TestCase):
         self.assertEqual(self.cmd("cat /tmp/ram"), "retained")
         self.ok("rm /tmp/ram", "mount /tmp sd")
         self.assertEqual(self.v.call("ramdisk_bytes"), 0)
-        self.assertIn("/sd/PIOS-TMP/T0000001", self.cmd("mount"))
-        self.assertEqual(self.cmd("cat /sd/PIOS-TMP/T0000000/work/log"), "old")
+        self.assertIn("/sd/tmp/T0000001", self.cmd("mount"))
+        self.assertEqual(self.cmd("cat /sd/tmp/T0000000/work/log"), "old")
         self.boot(auto_tmp=True)
-        self.assertIn("/sd/PIOS-TMP/T0000002", self.cmd("mount"))
+        self.assertIn("/sd/tmp/T0000002", self.cmd("mount"))
         self.assertEqual(self.cmd("ls /tmp"), "..")
-        self.assertEqual(self.cmd("cat /sd/PIOS-TMP/T0000000/work/log"), "old")
+        self.assertEqual(self.cmd("cat /sd/tmp/T0000000/work/log"), "old")
         self.ok("umount /tmp", "umount /sd")
 
     def test_pkg_sd_remove_with_reader(self):
@@ -297,13 +297,13 @@ class Disks(unittest.TestCase):
     def test_tmp_foreign_directory_is_never_adopted(self):
         self.format_image(16)
         self.boot()
-        self.ok("mkdir /sd/PIOS-TMP", "write /sd/PIOS-TMP/user original", "umount /sd")
+        self.ok("mkdir /sd/tmp", "write /sd/tmp/user original", "umount /sd")
         before = self.path.read_bytes()
         self.boot(auto_tmp=True)
         self.ok("mount /tmp")
         self.assertIn("/tmp FAT12 (sparse RAM)", self.cmd("mount"))
         self.assertEqual(self.cmd("mount /tmp sd"), "EEXIST")
-        self.assertEqual(self.cmd("cat /sd/PIOS-TMP/user"), "original")
+        self.assertEqual(self.cmd("cat /sd/tmp/user"), "original")
         self.assertEqual(self.path.read_bytes(), before)
 
     def test_tmp_rejects_conflicting_fat_at_boot(self):
@@ -479,14 +479,14 @@ class Disks(unittest.TestCase):
         human = self.cmd("df -h")
         self.assertIn("/internal 60K 30K 30K", human)
         self.assertIn("/stock 60K 30K 30K", human)
-        self.assertIn("mmcblk0 64M /sd", self.cmd("lsblk"))
+        self.assertIn("mmcblk0 64M /", self.cmd("lsblk"))
         self.assertEqual(self.cmd("df -x"), "EINVAL")
         self.assertEqual(self.cmd("lsblk -x"), "EINVAL")
         self.assertEqual(before, self.path.read_bytes())
 
         def counts():
             rows = self.cmd("df").splitlines()
-            row = next(r for r in rows if r.startswith("/sd "))
+            row = next(r for r in rows if r.startswith("/ "))
             total, used, free = map(int, row.split()[1:])
             self.assertEqual(total, used + free)
             return used, free

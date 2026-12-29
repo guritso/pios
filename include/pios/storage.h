@@ -17,6 +17,8 @@ const char *tmp_sd_path(void);
 int tmp_mount_sd(void); /* 1 while a large directory is being scanned. */
 int tmp_mount_pending(void);
 int tmp_cleanup_pending(void);
+const char *vfs_virtual_root(unsigned index);
+int vfs_card_root_entry(const char *name);
 int tmp_sd_reserved(const char *rooted);
 int sd_read_fstab(char *buf, unsigned capacity);
 int sd_read_audio_policy(char *buf, unsigned capacity);

@@ -34,9 +34,10 @@ class Fstab(unittest.TestCase):
 
     def test_persistent_swap(self):
         self.boot()
-        self.assertIn("/etc", self.cmd("ls /"))
+        self.assertNotIn("/etc", self.cmd("ls /"))
         self.assertEqual(self.cmd("swapon -a"), "ENOENT")
         self.assertEqual(self.cmd("mkdir /etc"), "OK")
+        self.assertIn("/etc", self.cmd("ls /"))
         line = "/sd/swapfile none swap sw,size=8M 0 0"
         self.assertEqual(self.cmd("write /etc/fstab " + line), "OK")
         self.assertEqual(self.cmd("cat /sd/etc/fstab"), line)
@@ -49,7 +50,7 @@ class Fstab(unittest.TestCase):
         self.boot()
         self.assertEqual(self.cmd("cat /etc/fstab"), line)
         self.assertEqual(self.cmd("swapon --show"), "/sd/swapfile 0/8192 KiB")
-        self.assertIn("/sd/PIOS-TMP/", self.cmd("mount"))
+        self.assertIn("/sd/tmp/", self.cmd("mount"))
 
     def test_mount_swap_and_noauto(self):
         with PyFatFS(str(self.path)) as fs:
@@ -60,16 +61,16 @@ class Fstab(unittest.TestCase):
         self.boot(auto=False)
         self.assertEqual(self.cmd("swapon -a"), "OK")
         self.assertEqual(self.cmd("swapon --show"), "RAM 0/64 KiB")
-        self.assertNotIn("/sd/PIOS-TMP/", self.cmd("mount"))
+        self.assertNotIn("/sd/tmp/", self.cmd("mount"))
         self.assertEqual(self.cmd("mount -a"), "OK")
-        self.assertIn("/sd/PIOS-TMP/", self.cmd("mount"))
+        self.assertIn("/sd/tmp/", self.cmd("mount"))
         self.boot()
         self.assertEqual(self.cmd("swapon --show"), "RAM 0/64 KiB")
         self.assertNotIn("swapfile", self.cmd("ls /sd").lower())
         self.assertEqual(self.cmd("write /etc/fstab /sd /tmp vfat noauto 0 0"), "OK")
         self.boot()
         self.assertEqual(self.cmd("mount -a"), "OK")
-        self.assertNotIn("/sd/PIOS-TMP/", self.cmd("mount"))
+        self.assertNotIn("/sd/tmp/", self.cmd("mount"))
 
     def test_refuse_oversize_and_protect_existing_file(self):
         with PyFatFS(str(self.path)) as fs:
@@ -94,9 +95,9 @@ class Fstab(unittest.TestCase):
         self.boot()
         self.assertEqual(self.cmd("swapon -a"), "EINVAL")
         self.assertEqual(self.cmd("swapon --show"), "No active swap")
-        self.assertNotIn("/sd/PIOS-TMP/", self.cmd("mount"))
+        self.assertNotIn("/sd/tmp/", self.cmd("mount"))
         for bad in ("ram none swap size=0", "/sd/../tmp/file none swap sw",
-                    "/sd/pios-tmp/x none swap sw", "ram none swap unknown"):
+                    "/sd/pios-tmp/x none swap sw", "/sd/TMP/x none swap sw", "ram none swap unknown"):
             self.assertEqual(self.cmd("write /etc/fstab " + bad), "OK")
             self.assertEqual(self.cmd("swapon -a"), "EINVAL")
 

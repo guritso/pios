@@ -12,18 +12,19 @@ class Reaper(CardFixture):
     def fresh(self):
         self.format()
         with PyFatFS(str(self.path)) as fs:
+            fs.makedir("TMP")
             fs.makedir("PIOS-TMP")
-            fs.writebytes("PIOS-TMP/OWNER.PIO",b"PiOS temporary volume v1\r\n")
+            fs.writebytes("TMP/OWNER.PIO",b"PiOS temporary volume v1\r\n")
             fs.makedir("PIOS-TMP/PKG")
             fs.writebytes("PIOS-TMP/PKG/KEEP",b"legacy catalog")
             for n in (1,2):
-                root=f"PIOS-TMP/T{n:07X}"
+                root=f"TMP/T{n:07X}"
                 fs.makedir(root)
                 fs.writebytes(root+"/KEEP",b"unrelated data")
-            fs.writebytes("PIOS-TMP/M0000002",b"not an ownership proof")
+            fs.writebytes("TMP/M0000002",b"not an ownership proof")
             fs.writebytes("SAFE.TXT",b"persistent")
         self.boot()
-        self.assertIn("/sd/PIOS-TMP/T0000003",self.cmd("mount"))
+        self.assertIn("/sd/tmp/T0000003",self.cmd("mount"))
         self.ok("mkdir /tmp/a","mkdir /tmp/a/b","write /tmp/a/b/here old")
         self.stop()
 
@@ -34,14 +35,14 @@ class Reaper(CardFixture):
 
     def preserve(self,fs):
         for n in (1,2):
-            self.assertEqual(fs.readbytes(f"PIOS-TMP/T{n:07X}/KEEP"),b"unrelated data")
+            self.assertEqual(fs.readbytes(f"TMP/T{n:07X}/KEEP"),b"unrelated data")
         self.assertEqual(fs.readbytes("PIOS-TMP/PKG/KEEP"),b"legacy catalog")
         self.assertEqual(fs.readbytes("SAFE.TXT"),b"persistent")
-        self.assertEqual(fs.readbytes("PIOS-TMP/M0000002"),b"not an ownership proof")
+        self.assertEqual(fs.readbytes("TMP/M0000002"),b"not an ownership proof")
 
     def test_stale_large_file_incremental_restart(self):
         self.fresh()
-        big="PIOS-TMP/T0000003/BIG"
+        big="TMP/T0000003/BIG"
         with PyFatFS(str(self.path)) as fs: fs.writebytes(big,b"F"*(1<<20))
         self.boot_to_expiry()
         self.assertIn("T0000006",self.cmd("mount"))
@@ -62,9 +63,9 @@ class Reaper(CardFixture):
         self.ticks(1500)
         self.stop()
         with PyFatFS(str(self.path),read_only=True) as fs:
-            self.assertFalse(fs.exists("PIOS-TMP/T0000003"))
-            self.assertFalse(fs.exists("PIOS-TMP/M0000003"))
-            self.assertTrue(fs.exists("PIOS-TMP/T0000007"))
+            self.assertFalse(fs.exists("TMP/T0000003"))
+            self.assertFalse(fs.exists("TMP/M0000003"))
+            self.assertTrue(fs.exists("TMP/T0000007"))
             self.preserve(fs)
 
     def test_interrupted_cleanup_stops_without_touching_foreign_data(self):
@@ -81,14 +82,14 @@ class Reaper(CardFixture):
         self.ticks(700)
         self.stop()
         with PyFatFS(str(self.path),read_only=True) as fs:
-            self.assertFalse(fs.exists("PIOS-TMP/T0000003"))
+            self.assertFalse(fs.exists("TMP/T0000003"))
             self.preserve(fs)
 
     def test_torn_rename_crosslink_refuses_cleanup_with_equal_mirrors(self):
         self.fresh()
         # Simulate a torn cross-namespace rename: both dirents reference the
         # very same chain, although both FAT mirrors match and are clean.
-        with PyFatFS(str(self.path)) as fs: fs.writebytes("PIOS-TMP/T0000003/CROSS.TXT",b"")
+        with PyFatFS(str(self.path)) as fs: fs.writebytes("TMP/T0000003/CROSS.TXT",b"")
         data=bytearray(self.path.read_bytes())
         a=data.index(b"SAFE    TXT"); b=data.index(b"CROSS   TXT")
         self.assertEqual(data.count(b"CROSS   TXT"),1)
@@ -99,8 +100,8 @@ class Reaper(CardFixture):
         self.ticks(1500)
         self.stop()
         with PyFatFS(str(self.path),read_only=True) as fs:
-            self.assertEqual(fs.readbytes("PIOS-TMP/T0000003/CROSS.TXT"),b"persistent")
-            self.assertTrue(fs.exists("PIOS-TMP/T0000003"))
+            self.assertEqual(fs.readbytes("TMP/T0000003/CROSS.TXT"),b"persistent")
+            self.assertTrue(fs.exists("TMP/T0000003"))
             self.preserve(fs)
         # Remove only the intentionally injected alias in the synthetic image
         # so the common fsck -n teardown can check all other filesystem state.
@@ -128,7 +129,7 @@ class Reaper(CardFixture):
         self.ticks(3500)
         self.stop()
         with PyFatFS(str(self.path),read_only=True) as fs:
-            self.assertTrue(fs.exists("PIOS-TMP/T0000000"))
+            self.assertTrue(fs.exists("TMP/T0000000"))
         with self.path.open("r+b") as f:
             for pos in loc: f.seek(pos);f.write(b"\0"*4)
         start=time.monotonic()
@@ -136,7 +137,7 @@ class Reaper(CardFixture):
         self.ticks(3500)
         self.stop()
         with PyFatFS(str(self.path),read_only=True) as fs:
-            self.assertFalse(fs.exists("PIOS-TMP/T0000000"))
+            self.assertFalse(fs.exists("TMP/T0000000"))
         print(f"FAT32 two-window clean scan + 3500 emulated scheduler turns: {time.monotonic()-start:.2f}s",flush=True)
 
     def test_full_card_background_gc_does_not_hide_ram_tmp(self):

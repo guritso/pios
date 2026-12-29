@@ -60,7 +60,7 @@ class Repository(unittest.TestCase):
                 v.cpu.mem_write(v.addr["repo_source"], struct.pack("<81s32s3xI", url.encode(), pub.raw, 1))
                 v.call("fstab_boot")
                 cmd = v.command
-                self.assertIn("/sd/PIOS-TMP/", cmd("mount"))
+                self.assertIn("/sd/tmp/", cmd("mount"))
             boot()
             self.addCleanup(lambda: v.close())
             def transfer(op, path):

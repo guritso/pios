@@ -45,6 +45,7 @@ struct kdir {
     uint8_t used;
     unsigned refs;
     uint8_t kind;
+    uint8_t card_root;
     uint16_t pos;
     struct pios_stat stat;
     DIR dir;
@@ -1236,8 +1237,16 @@ static int fd_getdents_meta(struct proc *p, int fd, char *name, uint32_t cap, in
     if (!name || cap < 2)
         return -EINVAL_;
     struct kdir *d = &kdirs[e->index];
+    if (d->kind==KDIR_ROOT && !vfs_virtual_root(d->pos)) {
+        if (p->cred.uid) return 0;
+        fs_init();
+        FRESULT fr=f_opendir(&d->dir,"1:/");
+        if (fr==FR_NOT_READY || fr==FR_NO_FILESYSTEM) return 0;
+        if (fr) return map_fr(fr);
+        d->kind=KDIR_FAT;
+        d->card_root=1;
+    }
     if (d->kind != KDIR_FAT) {
-        static const char *const root_names[] = {"tmp", "sd", "internal", "stock", "proc", "bin", "etc", "dev", "root", "usr", "var", "boot", "home", "mnt", "run", "lib", "swap"};
         static const char *const proc_names[] = {"version", "uptime", "meminfo", "memstat", "sdio",
                                                  "tasks",   "net",    "kmsg", "console-actions", "battery", "charger"
 #ifdef PIOS_PAN
@@ -1247,13 +1256,7 @@ static int fd_getdents_meta(struct proc *p, int fd, char *name, uint32_t cap, in
         const char *s;
         char number[12];
         if (d->kind == KDIR_ROOT) {
-            if (d->pos >= sizeof root_names / sizeof *root_names)
-                return 0;
-            s = root_names[d->pos++];
-            if (!strcmp(s,"swap")) {
-                struct pios_stat st;
-                if (fd_stat(p,"/swap",&st) || (st.mode&PIOS_S_IFMT)!=PIOS_S_IFREG) return 0;
-            }
+            s = vfs_virtual_root(d->pos++);
         } else if (d->kind == KDIR_DEV) {
             static const char *const names[] = {"fb0", "input0", "null", "overlay0", "ptmx", "wm0", "tty", "uinput"
 #ifdef PIOS_PAN
@@ -1294,10 +1297,12 @@ static int fd_getdents_meta(struct proc *p, int fd, char *name, uint32_t cap, in
             struct pios_stat st;
             if(!fd_stat(p,path,&st)){entry->ino=st.ino;entry->dev=st.dev;}
         }
-        return (d->kind == KDIR_ROOT && strcmp(s,"swap")) || s == number ? 2 : 1;
+        return d->kind == KDIR_ROOT || s == number ? 2 : 1;
     }
     FILINFO info;
-    FRESULT rc = f_readdir(&d->dir, &info);
+    FRESULT rc;
+    do { rc=f_readdir(&d->dir,&info); }
+    while (!rc && d->card_root && info.fname[0] && !vfs_card_root_entry(info.fname));
     if (rc)
         return map_fr(rc);
     if (!info.fname[0])

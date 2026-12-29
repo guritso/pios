@@ -753,8 +753,8 @@ int eject_sd(void)
     return rc;
 }
 
-static const char tmp_container_path[]="1:/PIOS-TMP";
-static const char tmp_owner_path[]="1:/PIOS-TMP/OWNER.PIO";
+static const char tmp_container_path[]="1:/tmp";
+static const char tmp_owner_path[]="1:/tmp/OWNER.PIO";
 static const char tmp_owner[]="PiOS temporary volume v1\r\n";
 
 const char *tmp_sd_path(void) { return tmp_native[0] ? tmp_native : NULL; }
@@ -784,17 +784,17 @@ static int ram_has_files(void)
     return entry.fname[0] != 0;
 }
 
-static int tmp_check_owner(int creating)
+static int tmp_check_owner(const char *owner, int creating)
 {
     static FIL file;
     if (!creating) {
         FILINFO info;
-        FRESULT st=f_stat(tmp_owner_path,&info);
+        FRESULT st=f_stat(owner,&info);
         if (st) return st==FR_NO_FILE ? -EEXIST_ : fs_errno(st);
         if ((info.fattrib&(AM_DIR|AM_HID|AM_SYS|AM_RDO)) || info.altname[0] ||
             strcmp(info.fname,"OWNER.PIO")) return -EEXIST_;
     }
-    FRESULT fr=f_open(&file,tmp_owner_path,creating ? FA_WRITE|FA_CREATE_NEW : FA_READ);
+    FRESULT fr=f_open(&file,owner,creating ? FA_WRITE|FA_CREATE_NEW : FA_READ);
     if (fr) return !creating && fr == FR_NO_FILE ? -EEXIST_ : fs_errno(fr);
     UINT n=0;
     int err=0;
@@ -935,18 +935,38 @@ __attribute__((noinline,used)) int tmp_mount_sd(void)
     FILINFO info;
     FRESULT fr=f_stat(tmp_container_path,&info);
     int creating=fr == FR_NO_FILE;
+    /* Keep legacy package paths usable across rollback. Only move a
+     * recognized session container when there is no package store. */
+    if (creating) {
+        fr=f_stat("1:/PIOS-TMP",&info);
+        if (!fr && (info.fattrib & AM_DIR) && !info.altname[0] &&
+            !strcmp(info.fname,"PIOS-TMP")) {
+            err=tmp_check_owner("1:/PIOS-TMP/OWNER.PIO",0);
+            if (err && err!=-EEXIST_) goto fail;
+            if (!err) {
+                fr=f_stat("1:/PIOS-TMP/PKG",&info);
+                if (fr==FR_NO_FILE) {
+                    fr=f_rename("1:/PIOS-TMP",tmp_container_path);
+                    if (fr) { err=fs_errno(fr); goto fail; }
+                    creating=0;
+                    fr=f_stat(tmp_container_path,&info);
+                    if (fr) { err=fs_errno(fr); goto fail; }
+                } else if (fr) { err=fs_errno(fr); goto fail; }
+            }
+        } else if (fr && fr!=FR_NO_FILE) { err=fs_errno(fr); goto fail; }
+    }
     if (creating) {
         fr=f_mkdir(tmp_container_path);
         if (fr == FR_DENIED) { err=-ENOSPC_; goto fail; }
-    } else if (!fr && (!(info.fattrib & AM_DIR) || strcmp(info.fname,"PIOS-TMP") ||
-                       info.altname[0])) {
+    } else if (!fr && (!(info.fattrib & AM_DIR) || (strcmp(info.fname,"tmp") && strcmp(info.fname,"TMP")) ||
+                       (info.altname[0] && strcmp(info.altname,"TMP")))) {
         /* Accept our short name only, never a different long name that
          * happens to have this short-name alias. */
         err=-EEXIST_;
         goto fail;
     }
     if (fr) { err=fs_errno(fr); goto fail; }
-    err=tmp_check_owner(creating);
+    err=tmp_check_owner(tmp_owner_path,creating);
     if (err) goto fail;
     fr=f_opendir(&tmp_container,tmp_container_path);
     if (fr) { err=fs_errno(fr); goto fail; }
@@ -962,7 +982,7 @@ __attribute__((noinline,used)) int tmp_mount_sd(void)
 
 fail:
     tmp_sd_guard = 0;
-    klog("/tmp", "SD mount", err == -EEXIST_ ? "PIOS-TMP is not ours" : errno_text(err));
+    klog("/tmp", "SD mount", err == -EEXIST_ ? "foreign tmp directory" : errno_text(err));
     return err;
 }
 
@@ -992,7 +1012,7 @@ static void size_text(char *out, unsigned sectors);
 void mount_status(char *out)
 {
     static const char *const kinds[] = {"unmounted", "FAT12", "FAT16", "FAT32"};
-    static const char *const paths[] = {"/tmp", "/sd", "/internal", "/stock", "/run"};
+    static const char *const paths[] = {"/tmp", "/", "/internal", "/stock", "/run"};
     const char *source[] = {tmp_scanning ? "SD scan pending" : "sparse RAM", platform == VITA_BOARD ? "card" : "image", "RAM overlay",
                             platform == VITA_BOARD ? "NV ro" : "backup ro", "sparse RAM"};
     *out = 0;
@@ -1082,7 +1102,7 @@ static void size_text(char *out, unsigned sectors)
 
 void disk_report(char *out, unsigned mode)
 {
-    static const char *const paths[] = {"/tmp", "/sd", "/internal", "/stock", "/run"};
+    static const char *const paths[] = {"/tmp", "/", "/internal", "/stock", "/run"};
     static const char *const names[] = {"ram0", "mmcblk0", "nv-cow", "nv-ro", "run0"};
     fs_init();
     strcpy(out, mode == 2 ? "NAME SIZE MOUNT" :
@@ -1101,7 +1121,7 @@ void disk_report(char *out, unsigned mode)
             else
                 strcpy(size, "-");
             const char *state = d == SD && sd_failed ? "EIO" :
-                !capacity[d] ? "ENODEV" : d == SD && tmp_native[0] ? "/sd,/tmp"
+                !capacity[d] ? "ENODEV" : d == SD && tmp_native[0] ? "/,/tmp"
                 : volumes[d].fs_type ? paths[d] : "-";
             sprintf(row, "\n%s %s %s", names[d], size, state);
             continue;

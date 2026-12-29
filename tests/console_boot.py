@@ -190,7 +190,7 @@ class ConsoleBoot(unittest.TestCase):
             step()
         v.call("refresh")
         self.clean_terminal(v)
-        self.assertIn(b"/tmp SD /PIOS-TMP/", self.raw_log(v))
+        self.assertIn(b"/tmp SD /tmp/", self.raw_log(v))
 
 
 if __name__ == "__main__":

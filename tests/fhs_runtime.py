@@ -48,6 +48,42 @@ class CardFixture(unittest.TestCase):
             self.assertEqual(p.returncode,0,p.stdout+p.stderr)
 
 class Runtime(CardFixture):
+    def test_card_root_overlay(self):
+        self.format()
+        with PyFatFS(str(self.path)) as fs:
+            fs.makedir("PROC")
+            fs.writebytes("PROC/HIDDEN",b"card")
+            fs.writebytes("NOTE.TXT",b"hello")
+        self.boot()
+        self.assertEqual(self.cmd("cat /NOTE.TXT"),"hello")
+        self.ok("mkdir /photos","write /photos/one saved")
+        self.assertEqual(self.cmd("cat /sd/photos/one"),"saved")
+        self.assertEqual(self.cmd("cat /sd/PROC/HIDDEN"),"card")
+        self.assertNotEqual(self.cmd("cat /PROC/HIDDEN"),"card")
+        self.assertNotEqual(self.cmd("write /TMP/OWNER.PIO bad"),"OK")
+        self.assertEqual(self.cmd("write /sd/TMP/OWNER.PIO bad"),"EBUSY")
+        listing=self.cmd("ls --all /").lower()
+        self.assertIn("photos",listing)
+        self.assertIn("note.txt",listing)
+        for name in ("tmp","proc"):
+            self.assertEqual(listing.count(name),1,listing)
+        self.boot()
+        self.assertEqual(self.cmd("cat /photos/one"),"saved")
+        self.assertIn("/sd/tmp/T0000001",self.cmd("mount"))
+
+
+    def test_owned_legacy_package_store_stays_in_place(self):
+        self.format()
+        with PyFatFS(str(self.path)) as fs:
+            fs.makedirs("PIOS-TMP/PKG")
+            fs.writebytes("PIOS-TMP/OWNER.PIO",b"PiOS temporary volume v1\r\n")
+            fs.writebytes("PIOS-TMP/PKG/KEEP",b"legacy")
+        self.boot()
+        self.assertIn("/sd/tmp/T0000000",self.cmd("mount"))
+        self.assertEqual(self.cmd("cat /sd/PIOS-TMP/PKG/KEEP"),"legacy")
+        self.assertNotIn("pios-tmp",self.cmd("ls --all /").lower())
+        self.assertEqual(self.cmd("cat /sd/tmp/PKG/KEEP"),"ENOENT")
+
     def test_without_card_private_runtime_and_shared_writer_lock(self):
         self.boot()
         self.ok("mkdir /run/demo","write /run/demo/service.lock A",

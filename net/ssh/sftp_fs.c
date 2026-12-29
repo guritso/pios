@@ -91,7 +91,7 @@ static int private_name(const char *s, int top)
            (top && (!strcasecmp(s,"etc") || !strcasecmp(s,"root") || !strcasecmp(s,"home") ||
                     !strcasecmp(s,"swap") ||
                     !strcasecmp(s,"usr") || !strcasecmp(s,"var") || !strcasecmp(s,"boot") ||
-                    !strcasecmp(s,"PIOS-TMP") || !strcasecmp(s,"PKG.CONF") ||
+                    !strcasecmp(s,"tmp") || !strcasecmp(s,"PIOS-TMP") || !strcasecmp(s,"PKG.CONF") ||
                     !strcasecmp(s,"REPO.URL") || !strcasecmp(s,"System Volume Information") ||
                     !strcasecmp(s,"rin-ctr.txt") || !strcasecmp(s,"rin-ctr2.txt") ||
                     !strcasecmp(s,"rinout0.bin") || !strcasecmp(s,"rinout1.bin") ||
