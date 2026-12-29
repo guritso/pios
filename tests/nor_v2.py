@@ -22,9 +22,9 @@ class Model(Board):
     stop=layout.STAGE
     write_sr=(0x64,0x34)
 
-    def __init__(self,image):
+    def __init__(self,image,baseline=0x38):
         super().__init__(image)
-        self.sr1=0x38
+        self.sr1=baseline
         self.parameters[0]=b'\xff'*4
 
 class Layout(unittest.TestCase):
@@ -150,19 +150,24 @@ class Layout(unittest.TestCase):
         self.assertTrue(layout.compose(self.stock,changed,changed,self.loader,self.public,self.stable)[layout.NV:]==changed[layout.NV:])
 
     def test_trial_each_bank(self):
+        for baseline in (0,0x38):
+            with self.subTest(baseline=baseline):
+                self.check_banks(baseline)
+
+    def check_banks(self,baseline):
         for target in (1,0):
             img=self.fixture(self.trial)
             lo,mid,end=Model.first,Model.second,Model.stop
             if not target: img=img[:lo]+img[mid:end]+img[lo:mid]+img[end:]
-            b=Model(img)
+            b=Model(img,baseline)
             self.assertEqual(b.boot(),(0x56414232|target,2))
-            self.assertEqual(b.sr1,0x38)
-            self.assertEqual(b.transitions,[b.write_sr[target],0x38])
-            self.assertEqual(Model(b.flash).boot(),(0x56414230|(1-target),1))
+            self.assertEqual(b.sr1,baseline)
+            self.assertEqual(b.transitions,[b.write_sr[target],baseline] if baseline else [])
+            self.assertEqual(Model(b.flash,baseline).boot(),(0x56414230|(1-target),1))
             self.enter(b)
             self.assertEqual(self.call('confirm_masked',target,arm=True),0)
-            self.assertEqual(b.sr1,0x38)
-            self.assertEqual(Model(b.flash).boot(),(0x56414230|target,2))
+            self.assertEqual(b.sr1,baseline)
+            self.assertEqual(Model(b.flash,baseline).boot(),(0x56414230|target,2))
             self.assertEqual(self.call('flash_masked',target,0,0,0,arm=True),0)
             self.assertNotEqual(self.call('flash_masked',target,layout.BANK,0,4096,arm=True),0)
             off=ab.SIZE
@@ -171,8 +176,9 @@ class Layout(unittest.TestCase):
             self.assertEqual(self.call('flash_masked',target,off,RAM+0x320000,512,arm=True),0)
             pos=lo+target*layout.BANK+off
             self.assertEqual(b.flash[pos:pos+512],b'Z'*512)
-            self.assertEqual(b.sr1,0x38)
+            self.assertEqual(b.sr1,baseline)
             self.assertTrue(b.flash[:lo]==img[:lo] and b.flash[end:]==img[end:])
+            if not baseline: self.assertEqual(b.transitions,[])
             other=lo+(1-target)*layout.BANK
             self.assertTrue(b.flash[other:other+layout.BANK]==img[other:other+layout.BANK])
 

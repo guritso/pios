@@ -38,7 +38,21 @@ offline migration with independent USB recovery and fresh verified backups.
 Never deliver it through a layout 1 package update. The production catalog
 and physical installation tools remain on layout 1.
 
-## Physical validation outstanding
+## USB observations and remaining validation
+
+Two RAM boots on an installed layout 1 handset reported JEDEC EF4016 twice,
+SR1 00, SR2 02, reset target 00381000 and all ones for both SFDP probes.
+Mapped and serial reads agreed at offsets 0 and 36. These are samples,
+not a full flash comparison. The RAM diagnostic built by `make check-sr-v2`
+requires SR1 38 and SR2 02 before attempting a volatile change. Both runs
+stopped at this guard (rc -1). The temporary and final fields remained
+FFFFFFFF (unset). No status write, erase or program command was issued
+by the trial. This does not establish the power-on default or why the
+status differs from the earlier factory observations.
+
+With initial SR1 00 the v2 driver skips status writes. The emulator
+exercises both banks under this condition as well as the protected model.
+Hardware write access and protection boundaries remain unverified.
 
 The modeled SR1 values are 0x64 for A and 0x34 for B, returning to 0x38
 on the simulated VITA. The emulator checks the commands against this
