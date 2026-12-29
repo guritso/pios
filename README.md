@@ -45,7 +45,7 @@ Local `bt off` and `bt on` control the Bluetooth stack. Changes to service
 state apply until reboot. For file transfers on SFTP-enabled images, use
 [OpenSSH SFTP or modern scp](Documentation/pan.md#file-transfer-over-ssh).
 
-See the [December 19 development and validation notes](Documentation/2026-12-19.md)
+See the [December 19 development and validation notes](Documentation/experiments/2026-12-19.md)
 for display, emulator, package, and transfer changes.
 
 ## Connect to the emulator

@@ -2,7 +2,7 @@
 
 This is a record of individual trials, not a claim about the current
 build or a fix for HCI `0x08`. See the [PAN guide](pan.md) for commands
-and the [CM4 integration notes](../lab/cm4-atlas/net-live/README.md)
+and the [CM4 integration notes](experiments/cm4-atlas/net-live/README.md)
 for the later physical build and the separate DHCP takeover regression.
 The historical Breakout diagnostic variant is no longer a build target.
 

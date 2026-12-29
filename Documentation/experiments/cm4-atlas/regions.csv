@@ -1,0 +1,43 @@
+start,end_exclusive,name,source
+00000000,000037d4,IRAM image,driver
+000037d4,000047d8,IRAM to initial SP,reset
+000047d8,00004800,IRAM stack boundary,reset
+00004800,00005800,BT calibration,manual
+00005800,00005c00,D-cache tags,manual
+00005c00,00006c00,D-cache data,manual
+00006c00,00007000,I-cache tags,manual
+00007000,00008000,I-cache data,manual
+00008000,00009000,Switch bank A,manual
+00009000,0000a000,Switch bank B,manual
+10000000,100326c8,pSRAM image,driver
+100326c8,10036fac,pSRAM tail A,literal
+10036fac,10037000,pSRAM tail B,literal
+10037000,1003c000,pSRAM tail C,boot
+1f000000,1f008000,ROM,manual
+30100000,301003f8,Host shared window,driver
+301003f8,30100400,H4 sizes,driver
+30100400,301005f4,H4 commands,driver
+301005f4,301007e8,H4 events,driver
+50000000,50000400,Shared SRAM,manual
+50100000,50400000,Reserved AHB,manual
+50400000,50401000,Bus monitor,manual
+50401000,50500000,Reserved monitor,manual
+50500000,50600000,AHB control,manual
+50600000,50700000,Cache control,manual
+52000000,52010000,Interrupt controller,manual
+52100000,52101000,Timers,manual
+52101000,52102000,Backup timers,manual
+52103000,52104000,System timers,manual
+52200000,52210000,ADI master,manual
+52300000,52310000,UART0,manual
+52400000,52410000,UART1 ambiguous,manual
+52500000,52600000,BT_TOP,manual
+52600000,52610000,EIC,manual
+52700000,52710000,Global control,manual
+52800000,52900000,Reserved APB A,manual
+52900000,52a00000,Watchdog,manual
+52a00000,53000000,Reserved APB B,manual
+53000000,54000000,ARM9 only,manual
+8200146c,82001470,LDO_BTPA_REG0,manual
+820014e0,820014e4,SLP_LDO_PD_CTRL0,manual
+e0000000,e0100000,Private peripheral bus,ARM

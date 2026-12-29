@@ -1,0 +1,8 @@
+__exidx_end
+__exidx_start
+_close
+_fstat
+_isatty
+_lseek
+_read
+_write

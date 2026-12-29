@@ -10,7 +10,7 @@ owns BTstack's HCI and L2CAP path, its own TCP/IP stack, and SSH/SFTP.
 | PAN DHCP, DNS and selected TCP/UDP sockets | Cortex-M4, with ARM9 fallback for DHCP and DNS |
 | BTstack host, SSH/SFTP and ordinary ARM TCP traffic | ARM9 |
 
-See [CM4 integration and physical tests](../lab/cm4-atlas/net-live/README.md).
+See [CM4 integration and physical tests](experiments/cm4-atlas/net-live/README.md).
 Use `bt cm4` to inspect the link generation, lease, fallback and errors.
 `bt resolve HOST` uses a process-owned CM4 resolver. `bt tcp 8080`
 requests the test HTTP header from the gateway; `bt udp 53` sends a
@@ -226,7 +226,7 @@ migrate. DNS and DHCP then use ARM9 until a fresh CM4 setup is possible.
 
 An HCI `0x08` takes down the Bluetooth link itself. The DHCP takeover
 fix does not prevent that failure and cannot preserve SSH across a lost
-link. See the [physical regression](../lab/cm4-atlas/net-live/README.md#delayed-mailbox-polling-during-sftp).
+link. See the [physical regression](experiments/cm4-atlas/net-live/README.md#delayed-mailbox-polling-during-sftp).
 
 ### Remote commands
 
@@ -295,7 +295,7 @@ Substitute the saved name printed by the app. The web controller uses this same
 terminal protocol; the SFTP allowlist is unchanged. Public legacy screenshots
 under /sd/pictures/screenshot can still be copied directly with SCP.
 For physical and emulated results and measured resource costs, see the
-[December 19 development notes](2026-12-19.md#ssh-and-file-transfer).
+[December 19 development notes](experiments/2026-12-19.md#ssh-and-file-transfer).
 
 ### HTTP throughput
 
