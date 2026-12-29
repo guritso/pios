@@ -13,6 +13,7 @@ from unicorn.arm_const import (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
                                UC_ARM_REG_PC)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import boot_ab as ab
+import nor_v2
 import boot
 
 
@@ -40,6 +41,16 @@ def arm_choose(a, b, key):
 
 
 class BootTest(unittest.TestCase):
+    def test_public_epoch(self):
+        encode = nor_v2.public_release_id
+        self.assertEqual(encode("1.0.0"), 0xc0010000)
+        ids = [ab.release_id("12.5.0")] + [encode(v) for v in
+               ("1.0.0", "1.0.1", "1.0.255", "1.1.0", "2.0.0", "16383.0.0")]
+        self.assertEqual(ids, sorted(set(ids)))
+        for bad in ("0.0.0", "1", "01.0.0", "1.256.0", "1.0.256", "16384.0.0"):
+            with self.assertRaises(ValueError):
+                encode(bad)
+
     def test_component_order(self):
         versions = ["11", "12.0.0", "12.0.1", "12.0.10", "12.1.0", "13.0.0"]
         ids = [ab.release_id(x) for x in versions]

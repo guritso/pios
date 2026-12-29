@@ -12,6 +12,17 @@ CAP=END-ab.START
 MAGIC=b'VITA4AB2'
 TOTAL=4*ab.SIZE
 
+def public_release_id(text):
+    parts = text.split(".")
+    if len(parts) != 3 or len(text) > 9 or any(
+            not x.isascii() or not x.isdigit() or str(int(x)) != x for x in parts):
+        raise ValueError("expected MAJOR.MINOR.PATCH")
+    major, minor, patch = map(int, parts)
+    if not (1 <= major <= 16383 and minor <= 255 and patch <= 255):
+        raise ValueError("unsupported public release")
+    return 0xc0000000 | major << 16 | minor << 8 | patch
+
+
 def sign(payload,release,seed):
     if payload[4:12]!=MAGIC or not 12<len(payload)<=CAP or not 0<release<2**32:
         raise ValueError('layout 2 requires a tagged, bounded ARM extractor')
@@ -59,7 +70,7 @@ def main():
     sub = cli.add_subparsers(dest="action", required=True)
     signer = sub.add_parser("sign", help="sign a layout 2 extractor offline")
     signer.add_argument("seed", type=Path)
-    signer.add_argument("release", type=ab.release_id)
+    signer.add_argument("release", type=public_release_id)
     signer.add_argument("kernel", type=Path)
     signer.add_argument("output", type=Path)
     builder = sub.add_parser("compose", help="compose a private 4 MiB test image")

@@ -86,7 +86,11 @@ int live_start(struct bin_image *img,const unsigned char *hash,const char *versi
         } while(*version>='0' && *version<='9');
         if(*version++!=(i<2?'.':0)) return -EINVAL_;
     }
+#ifdef PIOS_NOR_V2
+    release=public_release_id(parts[0],parts[1],parts[2]);
+#else
     release=release_id(parts[0],parts[1],parts[2]);
+#endif
     if(!release || release<=status.version[0] ||
        release<=status.version[1]) return -EINVAL_;
     if(bin_seal_stage(img) || sd_health("kernel") ||

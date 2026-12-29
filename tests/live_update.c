@@ -136,12 +136,20 @@ int main(void)
     void *token=mmap((void *)0x143b0000,4096,3,MAP_PRIVATE|MAP_ANONYMOUS|MAP_FIXED_NOREPLACE,-1,0);
     assert(token==(void *)0x143b0000);
     memcpy((uint8_t *)token+8,pk,32);
+#ifdef PIOS_NOR_V2
+    sign_image(0xc0010000u);
+#else
     sign_image(1);
+#endif
     memcpy(bank[0],blob,sizeof blob);
     memset(bank[1],255,SLOT_SIZE);
     live_init(0);
     assert(live_start(&img,digest,"1.0.0")<0);
+#ifdef PIOS_NOR_V2
+    sign_image(0xc0020000u);
+#else
     sign_image(2);
+#endif
     blob[48]^=1;
     assert(!live_start(&img,digest,"2.0.0"));
     assert(finish()==UPDATE_FAILED && !operations);
@@ -175,7 +183,11 @@ int main(void)
     assert(!live_control(BOOT_ROLLBACK,NULL));
     assert(finish()==UPDATE_IDLE && chosen()==0);
     live_init(0);
+#ifdef PIOS_NOR_V2
+    sign_image(0xc00c0001u);
+#else
     sign_image(0x800c0001u);
+#endif
     assert(live_start(&img,digest,"12.0.256")<0);
     assert(live_start(&img,digest,"12.01.0")<0);
     assert(!live_start(&img,digest,"12.1.0"));

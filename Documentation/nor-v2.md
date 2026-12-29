@@ -1,4 +1,4 @@
-# VITA IV NOR layout 2 (offline experiment)
+# VITA IV NOR layout 2
 
 Run `make check-nor-v2 VITA_BACKUP=/path/to/private/backup` with the
 two original matching leitura{1,2}.bin dumps, SHA256SUMS and the local PAN
@@ -35,8 +35,22 @@ composer discards the old slot area and old firmware directories.
 The VITA4AB2 signed format separates this geometry from VITA4AB1.
 The initial conversion overlaps both existing slots and requires a full
 offline migration with independent USB recovery and fresh verified backups.
-Never deliver it through a layout 1 package update. The production catalog
-and physical installation tools remain on layout 1.
+Never deliver it through a layout 1 package update. The layout 1 installer cannot compose a layout 2 image.
+
+## Public kernel releases
+
+The migration image boots A as 12.5.0 (signed ID 0x800c0500). The public
+series starts with 1.0.0 (0xc0010000). For layout 2, the signer encodes
+0xc0000000 | major << 16 | minor << 8 | patch. The catalog uses canonical
+decimal versions of at most nine characters. The loader still compares
+unsigned IDs. Major is 1 through 16383, minor and patch are 0 through 255.
+Applications retain their own versions.
+
+The migration kernel interprets catalog version 1.0.0 as legacy ID 1.
+Use the signed SD inbox once for this transition. Verify the complete
+staged file before renaming it to /boot/update.ab. The first boot writes
+B and the second tries it. Keep A for rollback. After confirmation use
+pkg 1.4.2 or later with pkg -Syu. Never sign a layout 1 payload as layout 2.
 
 ## USB observations and remaining validation
 

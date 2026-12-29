@@ -100,6 +100,7 @@ ifeq ($(VITA_NOR),1)
 vpath %.c ../boot/vita
 vpath ab.c ../boot
 APP_OBJS1 += arm/app/ab.o arm/app/sd_update.o arm/app/live.o
+arm/app/live.o arm/app/proc.o: ../include/pios/release.h
 arm/app/live.o arm/app/ab.o arm/app/sd_update.o: ../include/pios/bootctl.h  ../boot/ab.h ../boot/vita/board.h
 vpath %.s ../boot/vita
 CFLAGS_NOR = -DPIOS_NOR_BOOT
