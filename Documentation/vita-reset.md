@@ -37,15 +37,58 @@ the erased loader gap, the signing key and the confirmed slot. It creates
 a new regular file exclusively. It never opens a block device for flashing.
 Always use a fresh output name. No fixture is submitted to the USB queue.
 
+## Packed NOR releases
+
+Run `make vita-kernel` with liblz4 installed on the build host. Sign
+`build-vita/zImage` for SD, pkg or first-install NOR images. Keep the raw
+`pios.bin` for address-based debugging and emulation. USB RAM builds retain
+their own format. The linker and packer retain the existing VITA4AB1 envelope,
+two independent slots, three state pages and 1,046,928-byte payload limit.
+
+Each build prints raw and stored sizes, including per-block headers, with
+a machine-readable copy in `nor-size.json`. The report separates exact
+linked ranges for controller data, CM4 worker, wolfCrypt text, shell and
+utilities. The remainder includes other code, shared constants, padding and
+relocation data. BSS and runtime heap use are outside the slot budget.
+
+The loader authenticates the entire self-extracting payload before jumping
+to 0x14000000. The ARM926 stub copies itself and its independent LZ4 blocks
+to [0x14180000,0x14280000), uses a temporary stack below 0x14360000 and
+expands at most 1.5 MiB back to the kernel base. The previous loader stage,
+CM4 area and boot handoff remain intact. The code drains writes and
+invalidates the instruction cache before each jump. Malformed lengths or
+offsets stop the trial before kernel entry. The existing watchdog and
+unconfirmed trial marker govern recovery. Controller bytes reappear at
+their original address and still pass through the CM4 integrity checks.
+No persistent shared firmware dependency or extra runtime allocation is
+introduced. The expanded image still has to fit RAM.
+
+Run `make check-vita-reset check-nor-builtins check-nor-coreutils check-boot-ab`.
+The coreutils test needs the sibling application source. The reset fixture
+uses a test key and emulated peripherals. It checks the full expanded kernel
+against pios.bin, confirmation and rollback. It cannot measure physical
+boot latency, radio operation or real watchdog timing.
+
 ## Private image map
 
 | NOR offset, end exclusive | Purpose |
 | --- | --- |
-| 0x000024–0x000028 | Replacement destination for the existing LDR reset vector |
+| 0x000000–0x100000 | Stock prefix including ps and part of DRPS 1. Only the reset destination at 0x24–0x28 changes. |
 | 0x100000–0x200000 | Signed A, confirmed in the initial fixture |
 | 0x200000–0x300000 | Signed B, erased initially |
+| 0x300000–0x381000 | Remaining stock DRPS 1, IMAG, directory records and padding |
 | 0x381000–0x3a8000 | Loader budget in an erased gap, before fixed NV |
 | 0x3a8000–0x400000 | Fixed and running NV, unchanged |
+
+For an offline sector inventory run
+`python3 tools/nor_map.py READ1 READ2 --stock ORIGINAL`.
+Two matching physical readbacks of release 6 showed a 46,484-byte loader
+with 108 KiB of whole erased sectors left inside its reservation. Another
+36 KiB were erased inside NV. Neither is available to the slot allocator.
+The 516 KiB above B matched the original bytes. The original IMAG stream
+ends at 0x380c90. The purpose of 20 bytes at 0x380ca4 remains unknown.
+The prefix contains boot structures and is unsafe to reclaim wholesale.
+Those readbacks predate later kernel updates.
 
 All other original bytes remain unchanged. The two slots replace stock
 compressed resources. Booting the old firmware would require restoring the
@@ -291,8 +334,8 @@ reboot has been validated on hardware yet.
 
 ## Updating an installed system via SD bootstrap
 
-Sign build-vita/pios.bin with the NOR seed and an increasing release via
-tools/boot_ab.py sign SEED RELEASE build-vita/pios.bin update.ab.
+Sign build-vita/zImage with the NOR seed and an increasing release via
+tools/boot_ab.py sign SEED RELEASE build-vita/zImage update.ab.
 On 12.1+, stage the signed file under a temporary name and rename it to
 /boot/update.ab only after verifying a complete transfer. Over PAN the SFTP
 export intentionally excludes /boot; if needed upload a new, uniquely named
