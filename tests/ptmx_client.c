@@ -44,6 +44,16 @@ __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
         }
         sys_exit(7);
     }
+    if (argc == 2 && str_eq(argv[1],"altwriter")) {
+        CHECK(sys_ioctl(1,TIOCENTERALT,0)==1);
+        CHECK(svc3(SYS_IOCTL,1,TIOCALTWAIT,1000)==('+'+1));
+        char block[240];
+        for (unsigned i=0;i<sizeof block;i++) block[i]='X';
+        for (unsigned i=0;i<10;i++) CHECK(sys_write(1,block,sizeof block)==sizeof block);
+        /* The original frame deadline elapsed while waiting for PTY space. */
+        CHECK(svc3(SYS_IOCTL,1,TIOCALTWAIT,5000)==0);
+        sys_exit(0);
+    }
     if (argc == 2 && str_eq(argv[1],"sleep")) {
         for (;;) svc3(SYS_SLEEP_MS, 10000,0,0);
     }
@@ -94,6 +104,27 @@ __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
     }
     CHECK(pos==4096 && sys_wait(pid,&status)==pid && status==7);
     CHECK(sys_close(master)==0);
+    /* A key completes the timed wait. Its expired deadline must never
+     * reschedule a writer before the master actually drains the queue. */
+    char *const altv[]={"ptyprobe","altwriter",0};
+    req.argv=altv;
+    master=sys_open("/dev/ptmx",O_RDWR); CHECK(master>=3);
+    pid=sys_ioctl(master,PTM_START,&req); CHECK(pid>0);
+    do {
+        n=sys_read(master,chunk,sizeof chunk);
+        if (n==-EAGAIN_) svc3(SYS_SLEEP_MS,5,0,0);
+    } while (n==-EAGAIN_);
+    CHECK(n==8);
+    send_bytes(master,"+",1);
+    svc3(SYS_SLEEP_MS,1200,0,0);
+    pos=0;
+    while ((n=sys_read(master,chunk,sizeof chunk))!=0) {
+        if (n==-EAGAIN_) { (void)sys_ioctl(master,PTM_WAIT,(void *)300); continue; }
+        CHECK(n>0);
+        for (int j=0;j<n;j++) if (chunk[j]=='X') pos++;
+    }
+    CHECK(pos==2400 && sys_wait(pid,&status)==pid && status==0);
+    CHECK(sys_close(master)==0);
     /* Observe a newer child exit while the first child's session is alive. */
     CHECK(sys_waitpid(-1,&status,WAIT_NOHANG)==-ECHILD_);
     /* Leaving the owner without close must release the second worker too. */
@@ -102,7 +133,7 @@ __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
     int sleeping=sys_ioctl(master,PTM_START,&req);
     CHECK(sleeping>0 && sys_waitpid(-1,&status,WAIT_NOHANG)==0);
     char *const groupv[]={"ptyprobe","group",0};
-    CHECK(spawnve_flags(req.path,2,groupv,0,2)==-EINVAL_);
+    CHECK(spawnve_flags(req.path,2,groupv,0,0x80000000u)==-EINVAL_);
     int group=spawnve_flags(req.path,2,groupv,0,SPAWN_NEW_PGROUP); CHECK(group>0);
     int done;
     while (!(done=sys_waitpid(-1,&status,WAIT_NOHANG))) svc3(SYS_SLEEP_MS,1,0,0);
