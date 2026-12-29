@@ -1,6 +1,14 @@
 # Reclaiming expired PiOS temporary storage
 
-The existing exact short-name `PIOS-TMP/OWNER.PIO` must identify the
+On a checked microSD, PiOS uses the physical `tmp` directory. If absent,
+an existing short-name `PIOS-TMP` directory can be renamed in place only
+when its exact owner marker validates and no `PKG` entry exists. A legacy
+package store must remain reachable by its old path. An unrecognized old
+directory stays untouched. An existing foreign `tmp` forces the RAM fallback.
+Rolling back to an older kernel can recreate `PIOS-TMP`. PiOS never merges
+two existing containers.
+
+The exact short-name `tmp/OWNER.PIO` must identify the
 container. Each newly created `Txxxxxxx` also gets a create-new
 `Mxxxxxxx` ownership record outside its writable contents; it binds the
 generation to its first directory cluster. The current generation and
@@ -8,7 +16,7 @@ previous two numbers are retained. Missing, torn, mismatched or foreign
 markers never authorize deletion. In particular, nonempty **and empty**
 pre-upgrade unmarked sessions, `PKG`, other siblings and their contents
 are not garbage. Archive/inspect legacy sessions separately on a backup.
-Neither mounting nor collecting formats, repairs or moves the card.
+Mounting and collection never format or repair the card.
 
 An eligible marked session triggers a background **read-only allocation
 audit**, not a prerequisite for boot or for serving /tmp. Starting from

@@ -103,7 +103,7 @@ The development catalog accepts four apps and a manager override up to
 128 KiB each. Its files live for one session. For a signed source, the
 kernel uses available resources and the authenticated repository records.
 With a healthy SD-backed temporary mount, verified packages and signed
-catalogs live under `/sd/PIOS-TMP/PKG`, separate from the boot directory.
+catalogs live under `/var/lib/pkg`, separate from the boot directory.
 Two alternating checksummed installation records track updates and removals.
 On boot, the kernel authenticates the catalog for each installed version.
 It verifies the entire executable on first read and checks individual blocks

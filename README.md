@@ -234,25 +234,35 @@ untouched.
   only some of it. Free space in the FAT does not guarantee that all sectors
   are readable.
 
-The initial working directory is `/tmp`. Each console keeps a separate
-working directory. Use `ls /` to see mount points and `mount` to check their
-current status. Accessing a path mounts its volume on demand.
+The microSD supplies the persistent part of `/`. The kernel overlays virtual
+devices, process information, executable lookup and temporary files. An
+administrator can use ordinary card paths such as `/photos`. The compatibility
+path `/sd/photos` reaches the same data. `/sd` remains available to older apps
+and the restricted SFTP profile, but is omitted from `ls /`. Virtual mounts
+take precedence over physical names, including FAT case variants.
+
+With no usable card the embedded shell and resident commands remain available
+on tty1. The normal desktop, installed applications and account files need
+the card. No boot or recovery step formats it.
 
 | Path | Backing storage and persistence |
 | --- | --- |
-| `/sd` | FAT12/16/32 card on the device; persistent 64 MiB FAT32 image at `~/.local/state/pios/microsd.img` in the emulator |
-| `/tmp` | Fresh session directory on a checked microSD; sparse 128 KiB FAT12 in RAM if unavailable |
+| `/` | FAT12/16/32 card plus virtual mounts. The emulator uses an image. |
+| `/tmp` | Fresh session directory on a checked microSD or a sparse 128 KiB FAT12 in RAM |
+| `/var/tmp` | Persistent temporary files on the card |
+| `/run` | Sparse 64 KiB runtime volume in RAM |
 | `/internal` | Original FAT12 with in-RAM sector changes, discarded on reboot |
-| `/stock` | Unmodified, read-only original FAT12; missing sectors return `EIO` |
-| `/bin` | User-mode shell, system applets, and verified Arch packages backed by the current /tmp volume |
-| `/proc` | Kernel-generated data, including tasks, meminfo, and kmsg |
+| `/stock` | Unmodified, read-only original FAT12. Missing sectors return `EIO`. |
+| `/bin`, `/usr/bin` | Shared executable lookup for resident programs and verified packages |
+| `/lib` | Alias for `/usr/lib` |
+| `/proc`, `/dev` | Kernel information and device interfaces |
 
 Example for a test image that does not already contain a `trial` directory:
 
 ```sh
 mount /sd
-mkdir /sd/trial
-cd /sd/trial
+mkdir /trial
+cd /trial
 touch note.txt
 write note.txt VITA test
 cp note.txt copy.txt
@@ -261,18 +271,15 @@ cat new.txt
 rm new.txt
 rm note.txt
 cd /
-rmdir /sd/trial
+rmdir /trial
 umount /tmp
 umount /sd
 ```
 
-At boot PiOS tries to place `/tmp` in a new
-`/sd/PIOS-TMP/Txxxxxxx` directory. It refuses a conflicting directory or
-card FAT checks that fail. It never formats the card, adopts an unmarked
-directory, or deletes previous sessions. Old session files remain on the
-card; remove them manually from `/sd/PIOS-TMP` when no longer needed.
-While mounted, writes to the reserved card path go through `/tmp`, and
-the physical session directories under `/sd/PIOS-TMP` are read-only.
+At boot PiOS tries to place `/tmp` in a fresh `Txxxxxxx` session inside
+the card's `tmp` directory. The raw path `/sd/tmp` is protected while in use.
+See [temporary sessions](Documentation/temporary-sessions.md) for ownership,
+legacy migration and cleanup checks.
 `mount` shows the current backing directory. `mount /tmp sd` retries
 explicitly, provided the RAM fallback is empty and has no open files.
 `umount /tmp` returns to sparse RAM after open card handles and transfers

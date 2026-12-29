@@ -234,10 +234,10 @@ the file does not already exist. The native test uses an existing image
 specified by `PIOS_SD_IMAGE`. Do not open it from two instances.
 
 The default temporary volume is a new session under the PiOS-owned
-`/sd/PIOS-TMP` container when the card passes the mount and FAT checks.
+`/sd/tmp` container when the card passes the mount and FAT checks.
 PiOS compares mirrored FAT sectors on access while the temporary volume is
 pinned. This is not a replacement for an offline filesystem check.
-No earlier session is erased. Without an eligible card, `/tmp` is FAT12
+Only [verified expired sessions](temporary-sessions.md) can be reclaimed. Without an eligible card, `/tmp` is FAT12
 with a 128 KiB logical size backed by on-demand 4 KiB page-pool allocations.
 Data-only pages are reclaimed when all their FAT entries become free.
 The virtual root stays protected whichever backend is active.

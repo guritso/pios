@@ -127,7 +127,7 @@ pkg -R hello
 Listing uses three v1 records or two v2 records per page with a next-page
 hint. It works offline with a verified index. The phone requests the object
 by digest and checks length, digest, version and executable format before
-publishing it. The SD-backed store under `/sd/PIOS-TMP/PKG` persists installs,
+publishing it. The SD-backed store under `/var/lib/pkg` persists installs,
 updates and removals; restored executables are checked before their first
 read. The signed catalog no longer has a 128-entry or four-app cap. Available
 RAM, SD space and the device-reported transfer budget still apply. The

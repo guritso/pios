@@ -1,4 +1,4 @@
-# PiOS filesystem and account contract (12.1.0)
+# PiOS filesystem and account contract
 
 The VFS is not an image of a Linux distribution. It exposes the stores that
 actually exist on this board; FAT does not implement Unix symlinks, inode
@@ -8,6 +8,8 @@ write persistent user data into a RAM substitute.
 
 | Interface | Actual consumer / backing |
 |---|---|
+| / | Persistent card entries plus virtual mounts. Root directory enumeration includes arbitrary FAT entries for the administrator. The embedded recovery shell runs without the card. |
+| /internal, /stock | Two views of the same 154-sector factory volume. Changes to /internal use volatile RAM. /stock is read-only. |
 | /bin, /usr/bin | Same executable namespace: built-ins + registered signed packages. Dropping a random ELF in /sd/usr/bin does not register it. |
 | /usr/share | Read-only-to-users package/static data, e.g. Desktop launcher declarations and optional TinyStories model/tokenizer; files are not automatically trusted executable code. |
 | /usr/lib, /lib | Same existing SD directory; there is no ELF dynamic linker in this release. |
@@ -15,11 +17,11 @@ write persistent user data into a RAM substitute.
 | /etc | Global settings: fstab, pkg.conf, pios device policies, SSH, Bluetooth, TLS and service definitions; see [safe layout promotion](system-layout.md). |
 | /root, /home/<uid> | The root account and numeric non-root accounts. FAT ownership is enforced at the VFS boundary, including raw-card aliases; no passwd/NSS database is invented. |
 | /run, /run/user/<uid> | Sparse RAM filesystem independent of SD; small locks and rendezvous only. Recreated from scratch at boot. |
-| /tmp | Guarded per-session SD scratch; sparse RAM on absent or unfit card. No automatic handoff that would hide live data. |
+| /tmp | Guarded [per-session SD scratch](temporary-sessions.md) inside physical `tmp`; sparse RAM on absent or unfit card. No automatic handoff that would hide live data. |
 | /var/tmp | Persistent scratch, created when a real caller requests it. Never a RAM alias. |
 | /var/lib, /var/cache, /var/log | Service state, cache and bounded logs. /var/lib/pkg remains owned by the package manager, not a generic writable application store. |
 | /swap | Same physical file as /sd/swap. The existing fstab is valid; no resize/new allocation merely to introduce the new name. |
-| /mnt, /sd | Administrative mounts; /sd remains direct access for authorized operations and existing compatibility interfaces. |
+| /mnt, /sd | The card provides /mnt. The raw /sd compatibility alias stays out of root listings and remains the restricted SFTP entry point. |
 | /dev, /proc | Existing kernel namespaces. Read diagnostics with dmesg and /proc. No empty /sys directory or pretend sysfs ABI was added. |
 
 ## SDK: resolve, then create on first use

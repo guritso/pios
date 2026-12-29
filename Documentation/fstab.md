@@ -40,7 +40,7 @@ ram             none    swap  sw,size=128K   0    0
 
 - `mount -a` processes the `/tmp` entry. It requests a fresh PiOS session
   directory on a checked card, reusing an already active session.
-  Large `PIOS-TMP` directories are scanned across scheduler turns.
+  Large physical `tmp` directories are scanned across scheduler turns.
   While `mount` reports `SD scan pending`, `/tmp` stays in RAM; PiOS
   keeps a populated RAM fallback rather than hiding its files.
   `swapon -a` processes only swap entries. Reapplying the same settings
@@ -54,7 +54,7 @@ ram             none    swap  sw,size=128K   0    0
   without returning it. Check `dmesg` after boot or a failed command.
 - The PiOS option `size=` limits swap in KiB (bare number or K) or MiB (M).
   Use multiples of 4 KiB. Default and maximum sizes are 256 KiB for RAM
-  and 8 MiB for SD. Use a canonical absolute SD path outside `/sd/PIOS-TMP`.
+  and 8 MiB for SD. Use a canonical absolute SD path outside `/sd/tmp` and `/sd/PIOS-TMP`.
   The SD file grows as pages are stored.
 - The table fits in 512 bytes. Separate fields with spaces or tabs.
   Blank lines and comments beginning with `#` are allowed. The optional
