@@ -295,9 +295,7 @@ production timeout was changed. Full signed desktop fixture also passed:
 actual /etc/pios/session.conf startup showed boot rows then desktop pixels
 without a text flash, the default resident sh in graphical PTMX ran the
 signed Dash child, and SOS+OK, kill/fg recovery and separate tty2 stayed
-functional. Use signed_cli_arm.py and signed_desktop_arm.py from repo root. TinyStories actual
-ARM/PAN token sequences, including prompted model, match host exactly;
-pages restored 514/514. The 1.1 MiB mapped ELF regression also passed.
+functional. Use signed_cli_arm.py and signed_desktop_arm.py from repo root. The 1.1 MiB mapped ELF regression also passed.
 
 ### Before replacing default resident sh
 

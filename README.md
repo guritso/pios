@@ -338,5 +338,4 @@ for framebuffer writes, keyboard events and animation ticks.
 
 ## License
 
-MIT, see [LICENSE](LICENSE). Third-party code in `vendor/` and the material in
-`Documentation/experiments/tinystories/` keep their own licenses.
+MIT, see [LICENSE](LICENSE). Third-party code in `vendor/` keeps its own licenses.

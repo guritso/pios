@@ -126,12 +126,12 @@ class Runtime(CardFixture):
     def test_persistent_siblings_homes_and_aliases(self):
         self.format()
         with PyFatFS(str(self.path)) as f:
-            for d in ("etc","usr","usr/lib","usr/share","usr/share/tinystories","usr/share/tinystories/v1","var","var/lib","var/lib/pkg"): f.makedir(d)
+            for d in ("etc","usr","usr/lib","usr/share","usr/share/example","usr/share/example/v1","var","var/lib","var/lib/pkg"): f.makedir(d)
             f.writebytes("etc/fstab",b"/swap none swap sw,size=8M 0 0\n")
             f.writebytes("usr/lib/probe",b"lib")
-            f.writebytes("usr/share/tinystories/probe",b"resource")
-            f.writebytes("usr/share/tinystories/v1/stories.q12",b"Q12")
-            f.writebytes("usr/share/tinystories/v1/tokenizer.bin",b"TOK")
+            f.writebytes("usr/share/example/probe",b"resource")
+            f.writebytes("usr/share/example/v1/stories.q12",b"Q12")
+            f.writebytes("usr/share/example/v1/tokenizer.bin",b"TOK")
             f.writebytes("var/lib/pkg/admin",b"untouched")
             for d in ("etc/demo","var/lib/demo"): f.makedir(d)
             f.writebytes("etc/demo/dummy identity.txt",b"dummy only")
@@ -147,14 +147,14 @@ class Runtime(CardFixture):
                 a+"write /home/1000/.config/r private",
                 "write /var/lib/demo/id stable","write /var/tmp/reboot durable",
                 "mkdir /run/demo","write /run/demo/token volatile")
-        self.assertEqual(self.cmd(a+"cat /usr/share/tinystories/probe"),"resource")
-        listing=self.cmd(a+"ls /usr/share/tinystories/v1").lower()
+        self.assertEqual(self.cmd(a+"cat /usr/share/example/probe"),"resource")
+        listing=self.cmd(a+"ls /usr/share/example/v1").lower()
         self.assertIn("stories.q12",listing)
         self.assertIn("tokenizer.bin",listing)
-        self.assertEqual(self.cmd(a+"cat /usr/share/tinystories/v1/tokenizer.bin"),"TOK")
+        self.assertEqual(self.cmd(a+"cat /usr/share/example/v1/tokenizer.bin"),"TOK")
         self.assertEqual(self.cmd(a+"cat /lib/probe"),"lib")
-        self.assertEqual(self.cmd(a+"write /usr/share/tinystories/probe no"),"EACCES")
-        self.assertEqual(self.cmd(a+"cat /sd/usr/share/tinystories/probe"),"EACCES")
+        self.assertEqual(self.cmd(a+"write /usr/share/example/probe no"),"EACCES")
+        self.assertEqual(self.cmd(a+"cat /sd/usr/share/example/probe"),"EACCES")
         self.assertEqual(self.cmd("cat /etc/demo/"+keyalias),"dummy only")
         self.assertEqual(self.cmd("cat /var/lib/demo/"+ctalias),"synthetic")
         for path in ("/etc/demo/"+keyalias,"/sd/ETC/DEMO/"+keyalias.upper(),

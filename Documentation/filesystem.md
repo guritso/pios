@@ -11,7 +11,7 @@ write persistent user data into a RAM substitute.
 | / | Persistent card entries plus virtual mounts. Root directory enumeration includes arbitrary FAT entries for the administrator. The embedded recovery shell runs without the card. |
 | /internal, /stock | Two views of the same 154-sector factory volume. Changes to /internal use volatile RAM. /stock is read-only. |
 | /bin, /usr/bin | Same executable namespace: built-ins + registered signed packages. Dropping a random ELF in /sd/usr/bin does not register it. |
-| /usr/share | Read-only-to-users package/static data, e.g. Desktop launcher declarations and optional TinyStories model/tokenizer; files are not automatically trusted executable code. |
+| /usr/share | Read-only-to-users package/static data, e.g. Desktop launcher declarations; files are not automatically trusted executable code. |
 | /usr/lib, /lib | Same existing SD directory; there is no ELF dynamic linker in this release. |
 | /boot | Manual signed SD recovery inbox **/boot/update.ab**; online pkg upgrades use their own authenticated transaction. |
 | /etc | Global settings: fstab, pkg.conf, pios device policies, SSH, Bluetooth, TLS and service definitions; see [safe layout promotion](system-layout.md). |
@@ -96,7 +96,6 @@ not evidence that an installed older ELF stopped writing the old path.
 | `screenshot` 1.3.0, `files` 2.3.0, `desktop` 3.4.0 | Personal capture path, HOME navigation, XDG appearance; device/filesystem discovery and launcher resources remain independent of host tools. |
 | `monitor` 2.1.1, `system` 3.3.1, `terminal` 1.5.2, `nano` 1.4.0 | Shared account-aware GUI preferences; editor scratch is per-boot and does not leave paging files in the card root. An explicitly named document is not a migration target. |
 | `pkg` 1.4.1 | The resident and standalone versions report the same name/version through the registry; the signed override remains independently replaceable. Configuration has the canonical path and persistent manifests retain ownership and integrity. |
-| `tinystories` 1.1.0 | Exact optional model/tokenizer pair can be shared in /usr/share or live under XDG data. No forced download, host inference, bundled model or requirement that all users install it. |
 | `breakout`, `hud`, `morse`, `overlay-demo`, `sky`, `slalom`, `torus` | Device/GUI clients. Bundled game assets are internal to their package. No automatic persistent card-root store requiring a new package. |
 | `bench`, `coreutils`, `dash`, `hello`, `keytap`, `linkdata`, `pifetch`, `speedtest` | Diagnostics, shell, explicit operands, streams, /proc and/or self-contained link-test payload. Explicit operator-selected input/output is not silently redirected. |
 | `kernel` 12.1.0 | Signed NOR update. The card root is **not** the package installation location for the kernel. |
