@@ -38,10 +38,14 @@ try:
     state = {"reject": False, "echo": 0x540, "stale_once": False, "late": False,
              "busy": False}
 
+    # A scheduler turn can also poll the charger and battery. Model those
+    # reads with an absent pack. Writes remain restricted to the keypad.
+    power_reads = (0x550, 0x554, 0x558, 0x55c, 0x564, 0x5a4)
+
     def access(cpu, kind, addr, size, value, _):
         if addr == 0x82000008:
             state["request"] = value
-            if value in (0x550, 0x554, 0x558):  # independent charger observer
+            if value in power_reads:
                 return
             assert value == 0x540, hex(value)
             requests.append(value)
@@ -54,7 +58,7 @@ try:
                 reg[0] = value
 
     def reply(cpu, access_type, addr, size, value, _):
-        if state.get("request") in (0x550, 0x554, 0x558):
+        if state.get("request") in power_reads:
             v.put(addr, state["request"] << 16)
             return
         e = state["echo"] ^ (4 if state["late"] else 0)
