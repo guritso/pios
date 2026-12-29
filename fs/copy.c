@@ -55,6 +55,19 @@ void copy_tick(void)
 {
     if (!job.active)
         return;
+    /* The destination is a new file. At a cluster boundary we can wait
+     * for free space discovery without consuming or replaying input. */
+    FATFS *fs = job.dst.obj.fs;
+    if (job.dst.obj.scratch && fs->scratch_root && fs->scratch_left &&
+        job.done < job.total && job.done % (512u * fs->csize) == 0) {
+        int ready = f_scratch_reserve(fs, 128);
+        if (ready < 0) {
+            finish(-EIO_);
+            return;
+        }
+        if (!ready && fs->scratch_remaining)
+            return;
+    }
     BYTE buf[512];
     UINT n, w;
     FRESULT rc = f_read(&job.src, buf, sizeof buf, &n);

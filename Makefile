@@ -214,7 +214,7 @@ check-fhs-dirs: legacy-arm
 .PHONY: check-fhs
 # Real ELF execution and FatFs on disposable images; no handset or live SD.
 check-fhs: check-fhs-dirs
-	@set -e; for test in fhs_runtime tmp_quota tmp_reaper fhs_stock sd_inbox; do \
+	@set -e; for test in fhs_runtime tmp_quota fat_space tmp_reaper fhs_stock sd_inbox; do \
 		PIOS_ARM_BUILD=build-legacy uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' \
 		python -B tests/lazy_ro/run_existing.py tests/$$test.py; \
 	done

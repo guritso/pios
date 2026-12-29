@@ -1560,18 +1560,19 @@ static int scratch_reserved(FATFS *fs,DWORD cl)
 /* Protect eight *actually free* clusters, not an often stale FSInfo
  * count. No physical reservation writes. Ordinary persistent writers
  * may consume these clusters; only the managed scratch allocator must
- * leave them alone. Probe incrementally on fragmented/near-full media. */
+ * leave them alone. Idle probes and allocation share one circular walk.
+ * Only a free (or a new mount) can make a visited cluster available. */
 int f_scratch_reserve(FATFS *fs,UINT probes)
 {
 	if (!fs->scratch_root) return 0;
 	FFOBJID obj={0}; obj.fs=fs;
 	while (fs->scratch_nreserve<9 && fs->scratch_remaining && probes--) {
-		--fs->scratch_remaining;
 		DWORD cl=fs->scratch_cursor+1;
 		if (cl<2 || cl>=fs->n_fatent) cl=2;
-		fs->scratch_cursor=cl;
 		DWORD entry=get_fat(&obj,cl);
 		if (entry==0xFFFFFFFF) return -1;
+		fs->scratch_cursor=cl;
+		--fs->scratch_remaining;
 		if (!entry && !scratch_reserved(fs,cl)) fs->scratch_reserve[fs->scratch_nreserve++]=cl;
 	}
 	return fs->scratch_nreserve==9;
@@ -1600,13 +1601,10 @@ static DWORD create_chain (	/* 0:No free cluster, 1:Internal error, 0xFFFFFFFF:D
 	/* Count allocated clusters (including directory clusters and FatFs
 	 * kernel-package staging), not cumulative I/O. No card-wide free
 	 * space query is necessary merely to write the first temporary file. */
-	if (fs->scratch_root && obj->scratch) {
-		if (!fs->scratch_left) return 0;
-		int enough=f_scratch_reserve(fs,64);
-		if (enough<0) return 0xFFFFFFFF;
-		if (!enough) return 0;
-	}
-	if (fs->free_clst == 0) return 0;		/* No free cluster */
+	if (fs->scratch_root && obj->scratch && !fs->scratch_left) return 0;
+	/* A FAT32 FSInfo count can be stale, even when its signatures match.
+	 * Only the FAT itself can establish that there is no free cluster. */
+	if (fs->fs_type != FS_FAT32 && fs->free_clst == 0) return 0;
 
 #if FF_FS_EXFAT
 	if (fs->fs_type == FS_EXFAT) {	/* On the exFAT volume */
@@ -1636,13 +1634,17 @@ static DWORD create_chain (	/* 0:No free cluster, 1:Internal error, 0xFFFFFFFF:D
 #endif
 	{	/* On the FAT/FAT32 volume */
 		if (fs->scratch_root && obj->scratch) {
-			/* The ninth verified-free cluster is the allocation candidate.
-			 * Never do an unbounded free-cluster search for scratch or
-			 * accidentally consume the eight remaining reserve clusters. */
-			ncl=fs->scratch_reserve[--fs->scratch_nreserve];
-			cs=get_fat(obj,ncl);
-			if (cs==0xFFFFFFFF) return cs;
-			if (cs) return 0;
+			/* Finish the outstanding walk on demand. Exhausting the
+			 * background probe budget is not an out-of-space condition. */
+			do {
+				int enough = f_scratch_reserve(fs, fs->scratch_remaining);
+				if (enough < 0) return 0xFFFFFFFF;
+				if (!enough) return 0;
+				ncl = fs->scratch_reserve[fs->scratch_nreserve - 1];
+				cs = get_fat(obj, ncl);
+				if (cs == 1 || cs == 0xFFFFFFFF) return cs;
+				--fs->scratch_nreserve;
+			} while (cs != 0);
 		} else {
 			ncl = 0;
 			if (scl == clst) {						/* Stretching an existing chain? */
@@ -1680,7 +1682,6 @@ static DWORD create_chain (	/* 0:No free cluster, 1:Internal error, 0xFFFFFFFF:D
 	if (res == FR_OK) {			/* Update allocation information if the function succeeded */
 		fs->last_clst = ncl;
 		if (fs->scratch_root) {
-			fs->scratch_remaining=fs->n_fatent-2; /* revisit after actual frees */
 			if (obj->scratch) --fs->scratch_left;
 			else for (unsigned j=0;j<fs->scratch_nreserve;j++) {
 				if (fs->scratch_reserve[j]==ncl) {
@@ -1689,7 +1690,10 @@ static DWORD create_chain (	/* 0:No free cluster, 1:Internal error, 0xFFFFFFFF:D
 				}
 			}
 		}
-		if (fs->free_clst > 0 && fs->free_clst <= fs->n_fatent - 2) {
+		if (fs->free_clst == 0) {
+			fs->free_clst = 0xFFFFFFFF; /* Allocation disproved FSInfo. */
+			fs->fsi_flag |= 1;
+		} else if (fs->free_clst <= fs->n_fatent - 2) {
 			fs->free_clst--;
 			fs->fsi_flag |= 1;
 		}
