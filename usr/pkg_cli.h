@@ -311,7 +311,10 @@ static int pkg_upgrade_all(void)
             copy_str(last, token);
             ++entries;
             if (str_eq(token,"kernel")) {
-                kernel=release_id(want[0],want[1],want[2]);
+                struct boot_status boot;
+                kernel=(!boot_info(&boot) && boot.version[boot.running]>=RELEASE_EPOCH)
+                    ? public_release_id(want[0],want[1],want[2])
+                    : release_id(want[0],want[1],want[2]);
                 if(!kernel) goto invalid;
             } else if (str_eq(token, "pkg")) copy_str(manager, version);
             else if (pkg_upgrade_one(token, version, want, &result)) goto summary;

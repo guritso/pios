@@ -24,7 +24,7 @@ Replace `hello` with a name in your own catalog. If the listing ends in `next=2`
 | `pkg -Q [NAME]` / `pkg -R NAME` | Query local installations or remove one; neither needs a download. |
 | `pkg -Syu` | Refresh, compare numeric versions, upgrade already-installed apps, then the manager. If no update failed, stage a newer indexed kernel if eligible. This is **not** a single transaction over all apps and the kernel. |
 | `pkg -Sy kernel` | Refresh and request only the signed kernel. Check `bootctl status`; pending is not running or confirmed. |
-| `pkg -V` / `pkg -h` | Show active manager version / usage. The [resident version](../include/pios/pkg_version.h) in this source is 1.4.1. |
+| `pkg -V` / `pkg -h` | Show active manager version / usage. The [resident version](../include/pios/pkg_version.h) in this source is 1.4.2. |
 
 `pkg -S pkg` activates a standalone manager for later invocations. `pkg -R pkg` removes that override, restoring the resident one. Other built-ins cannot be removed. The optional signed `coreutils` supplies selected utility aliases (including `head` and `tail` on the packed NOR build); the shell and administrative commands remain resident.
 
