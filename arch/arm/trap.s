@@ -164,6 +164,12 @@ CODE32_FN trap_common
 	stmia	sp, {r0, r1}
 	add	r0, sp, #52
 	stmia	r0, {sp, lr}^
+	@ For a privileged SVC abort save the interrupted bank, not USR.
+	and	r0, r4, #31
+	cmp	r0, #0x13
+	addeq	r0, sp, #80
+	streq	r0, [sp, #52]
+	streq	lr, [sp, #56]
 	str	r3, [sp, #60]
 	str	r4, [sp, #64]
 	str	r5, [sp, #68]

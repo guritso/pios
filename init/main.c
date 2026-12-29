@@ -11,6 +11,7 @@
 #include <string.h>
 #include "syscode.h"
 #include "pios.h"
+#include "pios/crash.h"
 #include "pios/storage.h"
 #include "pios/sysconfig.h"
 #include "pios/swap.h"
@@ -268,14 +269,20 @@ int main(void)
         unsigned elapsed=sys_timer_ms()-start;
         schedule(elapsed);
 #ifdef PIOS_NOR_BOOT
-        if(!shutdown_pending) ab_live_tick();
+        if(!shutdown_pending) {
+            crash_mark(TRACE_LIVE,0);
+            ab_live_tick();
+            crash_tick(elapsed);
+        }
         /* Require the user-mode supervisor to have reached its event loop.
          * A stalled scheduler, failed spawn or dead service never confirms. */
         if(awaiting_health && elapsed>=3000 && !shutdown_pending &&
            supervisor_pid>0 && service_user_owner()==supervisor_pid &&
            service_user_ready()){
             awaiting_health=0;
-            klog("boot","handoff",boot_health_ok() ? "failed" : "confirmed");
+            int rc=boot_health_ok();
+            klog("boot","handoff",rc ? "failed" : "confirmed");
+            if (!rc) crash_init();
         }
 #endif
     }
@@ -286,6 +293,9 @@ int main(void)
     vibrator_shutdown();
     /* Finish SD programming and readback before releasing the rails. */
     while (swap_busy()) {}
+#ifdef PIOS_NOR_BOOT
+    crash_stop(shutdown_pending);
+#endif
     start = sys_timer_ms();
     while (sys_timer_ms() - start < 250)
         radio();

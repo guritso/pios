@@ -23,6 +23,7 @@ unsigned kernel_release;
 #include <stdlib.h>
 #include <string.h>
 #include "pios.h"
+#include "pios/crash.h"
 #define PIOS_SIM_DRIVER
 #include "pios/sim.h"
 #include "pios/light.h"
@@ -3537,6 +3538,11 @@ __attribute__((noinline)) static void handle_other_syscall(struct trapframe *tf)
         char arg[PROC_PATH], out[MSG];
         int rc = copy_string_from_user(current, tf->r[0], arg, sizeof arg);
         if (!rc) {
+#ifdef PIOS_NOR_BOOT
+            if (!strncmp(arg,"@previous:",10))
+                rc=current->cred.uid ? -EPERM_ : crash_read(arg+10,out);
+            else
+#endif
             if (arg[0] == '@') rc = log_cursor(arg, out);
             else if (!strncmp(arg, "-b", 2)) {
 #ifdef PIOS_PAN
@@ -3853,6 +3859,7 @@ static void ssh_stack_guard(int init)
         if (init) {
             work[i]=trap[i]=0x51ac0ffeu;
         } else if (work[i]!=0x51ac0ffeu || trap[i]!=0x51ac0ffeu) {
+            crash_mark(TRACE_STACK,0);
             klog("kernel","fault","sshd stack overflow");
             /* A damaged privileged continuation cannot safely be resumed. */
             for (;;) {}
@@ -3888,6 +3895,7 @@ int proc_ssh_step(void (*run)(void *), void *arg)
      * owns the LCD; even the idle budget still returns to the board loop. */
     ssh_started = cpu_now();
     ssh_budget_ms = fb_owner ? 8u : 12u;
+    crash_mark(TRACE_SSH,0);
     ssh_running = 1;
     arch_sched_enter(tf);
     ssh_running = 0;
@@ -3930,6 +3938,10 @@ static void return_to_scheduler(void)
 
 struct trapframe *trap_dispatch(struct trapframe *tf)
 {
+#ifdef PIOS_NOR_BOOT
+    if (tf->kind>=TRAP_DABT && (tf->cpsr&31u)!=0x10u)
+        crash_fault(tf,current ? current->pid : 0);
+#endif
     /* Acknowledge before handling either user or privileged service IRQs.
      * Shared display buffers are never touched here. */
     int io_done = tf->kind == TRAP_IRQ && display_irq();
@@ -4104,6 +4116,7 @@ static void proc_dispatch(void)
     }
     slice_started = cpu_now();
     charge_cpu(slice_started); accounting_kernel=0;
+    crash_mark(TRACE_PROC,current->pid);
     arch_sched_enter(current->tf);
     reap_orphans();
 }

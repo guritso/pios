@@ -202,3 +202,15 @@ void log_read(const char *arg, char *out)
     }
     log_read_skip(skip, out);
 }
+
+#ifdef PIOS_NOR_BOOT
+unsigned log_sequence(void) { return next_record; }
+
+unsigned log_tail(char (*out)[WIDTH], unsigned capacity)
+{
+    unsigned n = used < capacity ? used : capacity;
+    for (unsigned i=0;i<n;i++)
+        strcpy(out[i],records[(head+RECORDS-n+i)%RECORDS]);
+    return n;
+}
+#endif

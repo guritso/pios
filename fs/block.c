@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include "pios.h"
+#include "pios/crash.h"
 #if defined(__arm__) || defined(PIOS_TEST_DMA)
 #include "drivers/mmc/sd_ro.h"
 #endif
@@ -744,6 +745,9 @@ int eject_sd(void)
 {
     if (copy_busy() || guards_sd() || sd_volume_busy(SD))
         return -1;
+#ifdef PIOS_NOR_BOOT
+    crash_detach();
+#endif
     f_mount(NULL, "1:", 0);
     int rc = media_close();
     capacity[SD] = 0;

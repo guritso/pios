@@ -565,6 +565,24 @@ static void do_top(void)
 #include "applet_help.h"
 #include "filters.h"
 
+#ifdef PIOS_NOR_BOOT
+static void dmesg_previous(void)
+{
+    for (unsigned i=0;;i++) {
+        char arg[24]="@previous:";
+        unsigned n=10;
+        append_uint(arg,&n,sizeof arg,i);
+        int rc=sys_klog(arg,cbuf,sizeof cbuf);
+        if (rc==-ENODATA_ && i) return;
+        if (rc<0) { fail(rc); return; }
+        rc=write_bytes(cbuf,text_len(cbuf));
+        if (!rc) rc=write_bytes("\n",1);
+        if (rc) { fail(rc); return; }
+    }
+}
+
+#endif
+
 static void dmesg_stream(unsigned skip)
 {
     unsigned serial, count, missed = 0;
@@ -1212,6 +1230,9 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
                               app == APP_lsblk ? 2 : argc == 2));
         break;
     case APP_dmesg: case APP_logs:
+#ifdef PIOS_NOR_BOOT
+        if (argc == 2 && str_eq(arg, "--previous")) { dmesg_previous(); break; }
+#endif
         if (argc == 2 && str_eq(arg, "--all")) dmesg_stream(0);
         else if (argc == 3 && str_eq(arg, "-b") && text_len(argv[2]) <= 2) {
             copy_str(pbuf, "-b");

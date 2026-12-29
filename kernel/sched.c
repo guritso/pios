@@ -7,6 +7,7 @@
 #include "pios/storage.h"
 #include "drivers/power/vibrator.h"
 #include "pios.h"
+#include "pios/crash.h"
 #include "pios/net.h"
 #ifdef __arm__
 #define PIOS_SIM_DRIVER
@@ -97,6 +98,7 @@ __attribute__((noinline, used)) void schedule(unsigned now)
 #ifdef __arm__
             unsigned start = task_clock();
 #endif
+            crash_mark(i,0);
             t->run();
 #ifdef __arm__
             task_elapsed(i, start);
@@ -107,6 +109,7 @@ __attribute__((noinline, used)) void schedule(unsigned now)
     unsigned start = task_clock();
 #endif
 #ifdef PIOS_PAN
+    crash_mark(TRACE_DISK,0);
     audio_poll();
     mic_poll();
     services_poll();
@@ -124,6 +127,7 @@ __attribute__((noinline, used)) void schedule(unsigned now)
     task_elapsed(TASK_COUNT, start);
     if (!shutdown_pending) {
         start = task_clock();
+        crash_mark(TRACE_PROC,0);
         proc_run();
         task_elapsed(TASK_COUNT + 1, start);
     }

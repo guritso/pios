@@ -52,3 +52,21 @@ int boot_watchdog(int enable)
 out:
     return write16(LOCK,0x1aae) ? -1 : rc;
 }
+
+#ifdef PIOS_NOR_BOOT
+/* Keep counting even if the refresh transaction fails halfway through. */
+__attribute__((used,noinline))
+int watchdog_refresh(void)
+{
+    if (read16(CTRL)!=14 || write16(LOCK,0xe551)) return -1;
+    int rc=-1;
+    if (!write16(LOAD+4,30) && !write16(LOAD,0)) {
+        for (unsigned i=0;i<10000;i++) {
+            int flags=read16(RAW);
+            if (flags<0) break;
+            if (!(flags&16)) { rc=0; break; }
+        }
+    }
+    return write16(LOCK,0x1aae) ? -1 : rc;
+}
+#endif
