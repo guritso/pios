@@ -19,6 +19,32 @@ An installed VITA IV can boot PiOS on battery without a USB host or microSD. The
 
 The two slots replace original stock resources: restoring only the reset vector does **not** restore stock firmware. [Composer checks](../tools/vita_nor.py) require two identical original dumps and a specific known baseline; another SC6531E handset is not automatically compatible. Even if space looks erased, it is not evidence it is available. If neither slot authenticates, the loader reports failure on a supported panel and halts. It does not start a USB writer or silently repair the phone.
 
+## First NOR boot: local shell versus networking
+
+No card is needed for the local rescue shell. Networking additionally needs the board controller packet, the [PAN credentials](pan.md) and a private 32-byte rolling seed on a healthy writable microSD. The [NOR startup code](../init/main.c) advances and reads back the seed **before** starting the radio. A missing, zero, invalid or unwritable seed logs `pan boot.rng unavailable` and leaves local boot working. `tools/pan_card.py` provisions the SSH identity and password verifier, **not** this seed.
+
+For the first setup only, after provisioning the correct card, use the [layout resolver](../tools/syscfg_schema.py) rather than guessing its path. From the checkout, set `CARD` to that FAT card's actual mount point (not a block device). The example creates a new file exclusively and never prints its bytes:
+
+```sh
+PYTHONPATH=tools python3 - "$CARD" <<'PYSEED'
+import os, secrets, sys
+from pathlib import Path
+from syscfg_schema import provision_paths
+card = Path(sys.argv[1]).resolve()
+if card == Path("/") or not card.is_mount() or not (card / "etc").is_dir():
+    raise SystemExit("expected the mounted and provisioned PiOS card")
+seed = provision_paths(card)["seed"]
+os.umask(0o077)
+seed.parent.mkdir(parents=True, exist_ok=True)
+with seed.open("xb") as out:
+    out.write(secrets.token_bytes(32))
+    out.flush()
+    os.fsync(out.fileno())
+PYSEED
+```
+
+If it already exists, do not overwrite it during normal setup. Unmount the card cleanly. Cloning or restoring the card can repeat seed state: provision fresh independent randomness before using a restored clone for networking. Do not treat a removable FAT card as encrypted storage.
+
 ## Online updates on a confirmed NOR boot
 
 **One reboot** is sufficient when a compatible installed kernel can stage its successor while running. Use the resident package manager, or a compatible standalone version, with a signed catalog containing `kernel` and a healthy, writable SD-backed temporary volume.
@@ -47,7 +73,7 @@ On a confirmed NOR boot, before radio/userspace start, PiOS [claims the request]
 - `make check-boot-ab` checks host/ARM selection and the host live-update worker without a handset. `make check-vita-recovery-readonly` separately tests the [USB read-only agent](vita-recovery-readonly.md) with synthetic NOR.
 - `make vita-kernel` requires compatible **owner-supplied** board fixtures (`backup/leitura1.bin` and `backup/leitura2.bin`, not public), a matching `FPHELPER`, the pinned networking dependencies and liblz4. The build writes `build-vita/pios.bin` (raw RAM layout), `build-vita/zImage` (stored NOR payload) and `build-vita/nor-size.json` (raw/stored component sizes and remaining slot budget). Sign the packed payload with an increasing release; the maximum **stored** kernel is 1,046,928 bytes. The [size check](../tools/check_ram.py) accounts for header and markers.
 - `make vita-loader AB_PUBLIC="$PUBLIC_KEY"` embeds the **public** NOR verification key; the private signing seed belongs only on the signing host. `make check-vita-reset` additionally exercises the reset path and packed payload in an **emulated** controller with a test key and those board fixtures; it does not deploy an image.
-- A first NOR installation or factory restore is a distinct, device-specific operation. Do not attempt it from the public checkout alone. Keep two independently verified original backups and compatible recovery tooling outside the device and Git. Do not post a flash dump or signing/SSH credentials. A transport progress bar is not verified readback.
+- A first NOR installation or factory restore is a distinct, device-specific operation. Do not attempt it from the public checkout alone. Keep two independently verified original backups and compatible recovery tooling outside the device and Git. Do not post a flash dump or signing/SSH credentials. A transport progress bar is not verified readback. The factory FDL2 returned `0xA4` at completion on a run where two subsequent independent full reads matched the intended image. If completion is ambiguous, stop: verify private readbacks rather than resending a write as a diagnostic.
 
 ## Measured behavior
 

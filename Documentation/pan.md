@@ -9,6 +9,8 @@ The VITA is a Bluetooth Classic PAN **client** (PANU). A phone with Bluetooth te
 3. Enable Bluetooth tethering on the peer and make it discoverable. Boot PiOS. On the local keypad terminal (`tty1`), run `bt scan`, wait for it to finish and run `bt list`. Pick the **tethering device**, not just any discoverable radio. For result 1 use `bt pair 1`, accept pairing on the peer and then use `bt connect`. `bt connect 1` attempts PAN immediately and pairs if required. Disconnect an active link before starting a new scan.
 4. Run `bt status`, `bt cm4` and `net` on the handset. A paired radio is not yet an IP connection: wait for a DHCP lease. From a computer with a route to the assigned address, connect with `ssh root@VITA_IP` (replace `VITA_IP`; default port 22). Verify the host key through a trusted path before accepting it. Some phones isolate tethered clients or do not route their Wi-Fi LAN to the PAN subnet.
 
+On an **installed NOR system**, the radio also needs a private rolling boot seed on the card; the card provisioner above does not create it. Follow [first NOR boot: local shell versus networking](vita-reset.md#first-nor-boot-local-shell-versus-networking). A USB RAM boot receives fresh randomness from the loader instead.
+
 An SSH session runs a real PiOS shell. Try `uname`, `pwd` or `get http://example.com/`. For `get https://…`, provision the [clock and CA trust](https.md) first. HTTP and HTTPS return a text preview, not a downloaded file. [Packages](pkg.md) use a separate verified installer.
 
 ## Paired devices and services
