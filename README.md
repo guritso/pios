@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="Documentation/boot-logo.svg">
+    <img src="Documentation/boot-logo-light.svg" alt="PiOS logo" width="120">
+  </picture>
+</p>
+
 # PiOS · VITA IV
 
 Experimental C kernel for the Multilaser VITA IV, based on the SC6531E
