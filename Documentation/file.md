@@ -1,8 +1,6 @@
-# file
+# Identify a file
 
-Run `file [-b|--brief] [--] FILE` in either PiOS terminal. Each invocation
-accepts one path. Use `-b` to omit the path or `--` before a name starting
-with a hyphen.
+`file [-b|--brief] [--] FILE` examines one PiOS path. Use `-b` to print only the type; put `--` before a filename beginning with a hyphen.
 
 ```text
 $ file /bin/sh
@@ -13,10 +11,6 @@ $ file /proc/version
 /proc/version: ASCII text
 ```
 
-The ARM applet checks directory descriptors and samples up to 512 bytes
-through a read-only descriptor. It recognizes empty files, ELF, the PiOS
-v1 swap header, PNG, JPEG, GIF, PDF, gzip and ASCII text. Other samples
-are reported as `data`, including text containing non-ASCII bytes.
-Classification uses the sample alone. A recognized header cannot establish
-that a file is complete or executable. Use `swapon --show` for active swap.
-An active swap file may be locked against reads.
+The [applet](../usr/file_cli.h) tests for a directory, then reads at most 512 bytes. It recognizes empty files, ELF headers, the PiOS v1 swap header, PNG, JPEG, GIF, PDF, gzip and ASCII text. Unrecognized bytes, including non-ASCII text, report `data`. A matching header is **not** proof of a complete, trusted or [loadable app](apps.md). For active swap use `swapon --show`: an open swap file may be locked against reads.
+
+[ARM command tests](../tests/file_cli.py)

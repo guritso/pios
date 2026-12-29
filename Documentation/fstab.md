@@ -1,68 +1,33 @@
-# Persistent boot settings on microSD
+# Mount and swap settings at boot
 
-PiOS reads `/etc/fstab` from the card at `/sd/etc/fstab`. Both paths name the
-same file. Use a trusted card. Boot may create a swap file at a configured
-path. PiOS checks the FAT mirrors it uses, the volume flags and the PiOS
-swap header. A conflicting ordinary file cannot become a swap file.
+PiOS reads **the card's** `etc/fstab` (visible as `/etc/fstab` and `/sd/etc/fstab`), not the host computer's fstab. Inspect existing contents before editing. Use a trusted card: a configured SD swap path may cause PiOS to create a file.
 
-## Enable the existing swap file at every boot
+## Supported table
 
-First check `ls /sd` and `cat /etc/fstab`. If `etc` is missing, create it
-with `mkdir /etc`. The following example **replaces the entire table**.
-Keep existing entries if you already have a table.
+At most one entry of each kind is supported. This is an example, not a required replacement for an existing table:
+
+```fstab
+# source         target   type  options       dump pass
+/sd              /tmp     vfat  defaults      0    0
+ram              none     swap  sw,size=128K  0    0
+/sd/swapfile     none     swap  sw,size=8M    0    0
+```
+
+- `/sd /tmp vfat` requests a [guarded SD scratch session](temporary-sessions.md). With no table or no `/tmp` entry, boot still tries the card. `noauto` on that entry explicitly keeps `/tmp` in RAM. A scan may be pending; existing RAM contents are never hidden.
+- Swap sizes must be multiples of 4 KiB. A bare number or `K` means KiB, `M` means MiB. RAM defaults to and is limited to 256 KiB; SD defaults to and is limited to 8 MiB. Use `/swap` for the existing `/sd/swap`, or a canonical `/sd/<file>` outside PiOS scratch. PiOS validates the volume and swap header; it does not repurpose an unrelated file.
+- Separate fields with spaces/tabs. Use `defaults` or, for swap, `sw`. Comma-separated `noauto` skips an entry; `nofail` logs activation errors without returning them. Comments start with `#` at field boundaries. The last two fields are optional and must be zero if present. The entire file must fit in 512 bytes. Arbitrary mounts, UUIDs and filesystem repair are not supported.
+
+## Apply and inspect
 
 ```sh
-write /etc/fstab /sd/swapfile none swap sw,size=8M 0 0
+mount -a
 swapon -a
+mount
 swapon --show
 ```
 
-A successful boot with the same card reports `/sd/swapfile 0/8192 KiB`
-before any pages are swapped out. The configuration and backing file
-persist. Page ownership, running programs and memory contents are never
-restored. Data from older sessions may remain on the card in plaintext.
-`swapoff -a` only affects this boot. To disable activation on later boots,
-add `noauto` to the entry or remove that entry from the table.
+Boot validates the whole table before applying it. If malformed, no entries are activated by it; `/tmp` remains in RAM. Runtime errors on one valid entry do not undo others. `mount -a` and `swapon -a` apply only their own entries and do not detach active volumes. Check `dmesg` for the result.
 
-## Supported entries
+`swapoff -a` affects this boot only. To skip activation on future boots, change or remove the entry. Swap contents are **not** hibernation: process state is not restored, and plaintext from previous sessions may remain on the card.
 
-PiOS follows the field layout of [Linux fstab(5)](https://man7.org/linux/man-pages/man5/fstab.5.html).
-Its fixed volume layout supports these three entries, once each. To prepare
-a multiline table on a computer, save it as `etc/fstab` at the root of the mounted
-card. Leave the computer's own `/etc/fstab` unchanged.
-
-```fstab
-# source        target  type  options        dump pass
-/sd             /tmp    vfat  defaults       0    0
-ram             none    swap  sw,size=128K   0    0
-/sd/swapfile    none    swap  sw,size=8M     0    0
-```
-
-- `mount -a` processes the `/tmp` entry. It requests a fresh PiOS session
-  directory on a checked card, reusing an already active session.
-  Large physical `tmp` directories are scanned across scheduler turns.
-  While `mount` reports `SD scan pending`, `/tmp` stays in RAM; PiOS
-  keeps a populated RAM fallback rather than hiding its files.
-  `swapon -a` processes only swap entries. Reapplying the same settings
-  leaves active tiers intact. Neither command detaches existing volumes.
-- Boot tries both operations. With a missing table or an omitted `/tmp`
-  entry, boot still attempts the usual card-backed temporary session.
-  Use `/sd /tmp vfat noauto 0 0` to start with RAM-backed `/tmp`.
-  An explicit `-a` requires a readable table.
-- Use `defaults` or `sw` (swap only). Comma-separated options include
-  `noauto` to skip an entry and `nofail` to log an activation error
-  without returning it. Check `dmesg` after boot or a failed command.
-- The PiOS option `size=` limits swap in KiB (bare number or K) or MiB (M).
-  Use multiples of 4 KiB. Default and maximum sizes are 256 KiB for RAM
-  and 8 MiB for SD. Use a canonical absolute SD path outside `/sd/tmp` and `/sd/PIOS-TMP`.
-  The SD file grows as pages are stored.
-- The table fits in 512 bytes. Separate fields with spaces or tabs.
-  Blank lines and comments beginning with `#` are allowed. The optional
-  final two fields must be zero. Escaped spaces, partitions by UUID,
-  arbitrary mount points, dump and filesystem repair are unsupported.
-- A malformed table prevents all automatic actions and leaves `/tmp`
-  in RAM at boot. Runtime failures are logged individually. Successfully
-  activated entries stay active if another entry fails.
-
-`make check-storage` tests this behavior on disposable FAT images in ARM
-emulation. No physical card is needed.
+[Parser](../fs/fstab.c) · [ARM tests](../tests/fstab.py). The umbrella `make check-storage` also requires private stock backup fixtures not shipped here.

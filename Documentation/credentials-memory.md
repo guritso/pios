@@ -1,107 +1,32 @@
-# Process credentials, FAT policy and memory pressure
+# Run with fewer privileges; inspect memory use
 
-## Launch a process with fewer privileges
-
-The ARM shell and SSH login start as UID 0, GID 0. An ordinary package
-launched there also runs as root. To drop privileges for one command, use
-numeric IDs. The following example assumes a fresh /tmp volume.
+PiOS local and SSH logins start as root (UID/GID 0). Packages launched normally have the caller's credentials, not an automatic sandbox. `setpriv` changes credentials for one command; the parent shell stays root.
 
 ```sh
 id
-mkdir /tmp/u
-mkdir /tmp/u/1000
-mkdir /tmp/g
-mkdir /tmp/g/20
 setpriv --reuid 1000 --regid 20 id
-setpriv --reuid 1000 --regid 20 write /tmp/u/1000/test private
-setpriv --reuid 1000 --regid 20 write /tmp/g/20/msg shared
-setpriv --reuid 1001 --regid 20 cat /tmp/g/20/msg
-setpriv --reuid 1001 --regid 20 cat /tmp/u/1000/test
 id
 ```
 
-The second reader gets `shared` and then `EACCES`. The final shell is
-still root. `id -u` and `id -g` print the effective IDs.
+The [credential implementation](../kernel/cred.c) has numeric UID and primary GID only. Fork/spawn inherit them, exec preserves them and real/effective IDs agree. Set the GID before dropping root when using syscalls directly. A non-root process cannot restore root or switch to another ID. There are no set-ID files, supplementary groups, capabilities or extra SSH login accounts.
 
-The kernel stores a numeric UID and one primary GID per process. Fork and
-spawn copy them. Exec preserves them. Real and effective IDs coincide.
-Set the GID before dropping UID 0. An unprivileged process may only set
-its existing IDs. There are no saved privileged IDs, set-ID binaries,
-supplementary groups, login database or Linux capabilities.
+## What a non-root process can access
 
-The kernel checks both signal interfaces against the target UID, including
-signal zero. Group requests skip unauthorized targets. The unprivileged
-syscall list in kernel/cred.c excludes administrative services, networking
-and device ioctls. File checks cover canonical paths before FAT translation,
-including both operands of moves and copies and the ELF loader.
-
-Open descriptors and the environment survive according to the usual
-spawn and exec rules. A shell redirection happens with the shell's
-credentials. Do not redirect a private file into an untrusted application.
-Use `restrict` for the separate descriptor-only policy with an empty
-environment. Neither command sets a CPU or memory quota.
-
-## FAT ownership
-
-Root provisions the top directories. Names are positive decimal IDs without
-leading zeros. Each descendant inherits its area's policy.
-
-| Path | Access |
+| Scope | Policy |
 | --- | --- |
-| /tmp/u/UID | Owner and root, 0700 |
-| /tmp/g/GID | Primary group and root, 0770 |
-| Other FAT paths, including /sd, /etc and /root | Root only |
-| /bin | Read and execute |
-| /proc/version, /proc/uptime, /proc/meminfo, numeric process status | Read |
-| /dev/null | Read and write |
+| `/home/UID`, `/run/user/UID`, `/tmp/u/UID` | Private to the matching numeric owner and root. Under `/tmp/g/GID`, primary-group members and root can share files. Boundary directories cannot be replaced by their users. |
+| `/bin` and its aliases; `/usr/share`, `/usr/lib` | Readable resources; the caller still needs a compatible executable. |
+| `/proc/version`, `/proc/uptime`, `/proc/meminfo`, numeric process status | Readable diagnostics. `/dev/null` permits reads/writes. |
+| Other card files, device controls, package/network administration | Not granted simply because a user can start a process. The [VFS policy](../fs/permission.c) operates on canonical paths; a raw `/sd` alias does not grant new access. |
 
-A non-root user can work inside its provisioned area but cannot replace
-the boundary directory. The FAT read-only attribute still applies. The
-policy uses the virtual mount path, with no on-disk Unix metadata or
-per-file chmod/chown. The existing stat ABI has no owner fields.
-The /tmp session is fresh at boot even when backed by the microSD.
-The rules apply while PiOS mediates access. They do not protect a removed
-card or create additional SSH accounts.
+These rules mediate access **through PiOS**, not to a removed FAT card. There is no persistent per-file chmod/chown. Numeric IDs in ownership paths have no leading zeros. Root can provision private or group scratch under [the active /tmp](temporary-sessions.md). Signals to other users are checked separately.
 
-## Read memory usage
+Already-open descriptors matter: a shell opens redirections with *its own* credentials. Do not redirect a privileged file into an untrusted app. The resident shell's `restrict COMMAND` is a separate descriptor-limited policy with an empty environment, not a memory/CPU quota.
 
-```sh
-cat /proc/memstat
-cat /proc/meminfo
-cat /proc/1/status
-dmesg
-```
+## Memory pressure
 
-Use an active PID for status. Each open of memstat captures heap and page
-bytes per owner. The sum includes allocator headers and the snapshot itself.
-Allocated chunks carry their owner through realloc. Metadata covers the
-heap sentinels and free chunk headers. Untagged library allocations go to
-other, including allocations internal to third-party networking libraries.
-The SSH and TLS rows cover explicitly attributed PiOS allocations.
-Pages are billed once, to user mappings, tables, kernel stacks, display
-surfaces, filesystem buffers or other. Static BSS, hardware reservations,
-file sizes and swapped-out SD bytes are outside the managed RAM total.
-Separate commands can observe different usage.
+Use `cat /proc/meminfo` for totals, `cat /proc/memstat` as root for heap/page attribution, and `cat /proc/1/status` (or another live PID) for a process. Each memstat open takes a snapshot. Managed heap/page accounting includes allocator metadata; it does not include static BSS, hardware reservations, file lengths or swapped-out bytes. Unattributed third-party allocations appear under other.
 
-## Out of memory
+The kernel first tries clean executable-page reclaim and available [swap](fstab.md). An allocation may return `ENOMEM` instead of consuming the eight-frame emergency reserve. At zero free frames, certain anonymous allocations or mandatory translation faults may kill one eligible process with SIGKILL if it can immediately free enough frames. Selection counts resident user pages and the L2 table, not SD swap. PID 1, login shells, PTY session leaders, the PAN user-service supervisor and processes waiting for a specific child are excluded; non-root requesters cannot select another UID. Invalid addresses and I/O errors are not global OOM events. Check `dmesg` and the meminfo OOM count.
 
-An allocation first follows the existing clean-page and swap reclaim
-paths. Heap exhaustion returns NULL. A failed explicit page request at
-the eight-page reserve can return ENOMEM. With zero free frames, an
-anonymous allocation may select one victim if that would restore the
-reserve and provide the requested frame. A mandatory translation fault
-can use the reserve first. With no free frame it needs one reclaimable
-page. Neither a malformed address nor an SD I/O error invokes the killer.
-
-Victim selection ranks immediate physical savings, counting resident
-user frames and the L2 table. PID 1, login shells, PTY session leaders,
-the service supervisor and processes waiting on a specific child are
-excluded from selection. A non-root requester cannot select a different
-UID. The victim exits with SIGKILL through normal kernel teardown. The
-kernel retries once if the requester survived. An unrecoverable fault
-still terminates its own process. See the oom log and meminfo counter
-for global selections. There are no cgroups or oom_score_adj controls.
-
-Run `make check-core check-mm` for ARM process, policy, allocator and
-fault tests. The tests hold physical frames inside the ARM emulator and
-use disposable FAT images. They do not stress the phone or the real SD.
+[Reclaim and process tests](../tests/proc.py) · [Anonymous reclaim](../tests/anon_reclaim.py) · [Account tests](../tests/credentials.py). `make check-core check-mm` exercises the ARM emulator, not a handset stress test.

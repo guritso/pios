@@ -1,47 +1,19 @@
-# PiOS terminals over SSH
+# Open a PiOS terminal
 
-## Physical VITA
+## On the handset
 
-Load the PAN build using [the PAN setup guide](pan.md), connect the VITA to
-a Bluetooth network gateway, and use ^net^ on the VITA to read its IP.
-From a machine with a route to that address, run:
+The LCD is a local virtual terminal. For a separate shell from a computer, join a Bluetooth network using [PAN setup](pan.md), run `net` on the handset, and replace `VITA_IP` below with its reachable address:
 
 ```sh
 ssh root@VITA_IP
 ```
 
-Verify the VITA host key before accepting it and enter the SD-provisioned
-password. Each connection spawns an independent ARM shell. The legacy host
-terminal client is not needed. You may install [the example OpenSSH host
-entry](ssh-vita.conf) as an alias for the VITA's PAN address.
-Use `exit` or Ctrl+D to close a session.
+Verify the SSH host key before trusting it. Use the password or public key provisioned for that handset, as allowed by its configuration. An [example OpenSSH host entry](ssh-vita.conf) is available; replace its placeholder hostname. `tty` distinguishes local `tty1`–`tty4` from remote `ptsN`. Use `exit` or Ctrl+D at an empty prompt to disconnect. Each connection runs its own ARM shell; no legacy bridge client is needed.
 
-## Emulator
+## In the emulator
 
-Install OpenSSH, OpenSSL, dosfstools, pkg-config and the libslirp
-development files (package names vary by distribution). Start `make emulator`. The embedded terminal connects
-automatically after DHCP, using the emulator's ephemeral credentials. Click
-the LCD or terminal panel to change keyboard focus. `make emu-console` also
-opens a separate OpenSSH session. OpenSSH uses a per-emulator configuration
-that verifies the expected host key. The forwarded port listens only on
-127.0.0.1; the default is 2222. To choose another port, pass
-`SSH_PORT=2223` when starting the emulator.
-The disposable virtual card survives an in-window restart but is discarded
-on close. Password verification can take noticeably longer under ARM
-emulation than on the real VITA.
+From the checkout start `make emulator`. The built-in terminal connects to the ARM guest over loopback after DHCP. Click the LCD or terminal to choose keyboard focus. With the emulator running, `make emu-console` opens a separate OpenSSH login. The default local forwarding port is 2222; choose another at startup with `make emulator SSH_PORT=2223`.
 
-The LCD window and keypad are independent of SSH. Closing the emulator
-stops its loopback gateway. No physical device or host SSH server is needed.
-Run `make check-emulator-ssh` for the LCD and SSH frontend smoke test.
-Run `make check-pan` for ARM guest and OpenSSH integration tests, including
-login, terminal I/O, network requests and package staging.
+The emulator creates temporary credentials and runs its own local gateway, not the host's SSH server. The disposable card survives an in-window restart but is discarded on close. The PAN emulator needs OpenSSH, OpenSSL, dosfstools, pkg-config and libslirp development files in addition to the [build requirements](../README.md). No physical handset is needed.
 
-## Terminal behavior
-
-The ARM kernel provides a PTY to the SSH server. `tty` reports `tty1` on the
-LCD and `ptsN` over SSH. Foreground apps see Ctrl+C; `top` also exits on `q`.
-Local TTYs and remote PTYs stream complete `cat`, `ls`, `ps`, `procs`,
-`help` and `dmesg` output. `dmesg --all` remains an alias for all retained
-records; overwritten historical records cannot be recovered. Legacy framed
-command replies retain documented compact offset formats for compatibility. Read
-[the session ABI](sessions.md) for supported modes and limits.
+For jobs, pipes and termios see [using the shell](sessions.md); for the handset controls see [keypad](keypad-console.md). The ARM/SSH frontend is covered by `make check-emulator-ssh`. The larger `make check-pan` integration suite also needs external app fixtures.

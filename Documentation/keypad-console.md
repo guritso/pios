@@ -1,62 +1,32 @@
 # Physical terminal keymap
 
-PiOS has one physical display and four local virtual terminals. The optional graphical desktop can run on one VT. Each VT retains its command line, history, scrollback, working directory, foreground group and background jobs. Additional consoles are allocated when selected. Bluetooth/SSH sessions are separate; disconnecting a host does not reset the local VTs.
+The native console has four local virtual terminals (tty1–tty4). Each retains its own editor, history, scrollback, working directory and jobs. The keypad drives the visible one; SSH terminals are separate. Apps that read `/dev/input0` receive key events instead of shell text.
 
-| Key | Terminal action |
+| Key | In a native terminal |
 | --- | --- |
-| Left softkey | One-shot Ctrl prefix. Tap it twice to cancel. |
-| Right softkey | Backspace; hold to erase the previous word. |
-| Up / Down | Previous / next command (or scroll inside a fullscreen view). Hold to scroll the screen. OK leaves scrollback. |
-| OK | Submit the line or confirm. |
-| Green | Tab completion at the cursor; hold for fallback Fn. |
-| Red | Interrupt the foreground group (or cancel the draft). Hold to open the power menu; release and press OK to confirm, or press Back to cancel. Hardware may power off independently on a prolonged hold. |
-| 1 | Cycle through `.`, `/`, `-`, `_`, `\|`, `~`, then other shell punctuation. |
-| 2–9 | Multitap letters; wait 400 ms to start another letter on the same key. Hold any digit to insert its number. |
-| 0 | Space; hold for 0. |
-| * | Toggle case; hold to open the symbol picker. Choose with Up/Down or 4/6, OK/5 inserts and Back cancels. |
-| # | Switch text/navigation for this VT. |
+| 2–9 | Multitap letters. Wait 400 ms to start another letter on the same key; hold a digit to insert its number. |
+| 1, 0 | 1 cycles shell punctuation (starting with dot, slash, hyphen and underscore). 0 inserts a space; hold for 0. |
+| *, # | * toggles case; hold for the symbol picker. # switches text/navigation for this VT. |
+| Up, Down, OK | Recall commands or scroll the current view. Hold an arrow for scrollback; OK exits scrollback or submits the line. |
+| Left/right softkeys | Left is a one-shot Ctrl prefix (tap again to cancel). Right erases a character; hold to erase a word. |
+| Green, red | Green completes at the cursor. Short red interrupts the foreground group or cancels the draft. Hold red for the local power menu; release then confirm with OK, or cancel with Back. A prolonged hold can trigger hardware power-off independently. |
 
-In navigation mode **2/4/6/8** are Up/Left/Right/Down, **5** is Enter, **1/7** are Home/End, **3/9** are Page Up/Down. Home/End address the command line in the editor or the view when reading output. A raw terminal program receives ANSI navigation sequences and individual text bytes; multitap text is committed once a letter is resolved. Games reading `/dev/input0` receive physical key events rather than text/navigation translations.
-
-Ctrl with Up/Down moves to the start/end; 4/6 moves by word; * or Backspace erases one word; # erases to the cursor; 0 clears the screen; 2 interrupts, 3 sends EOF, and 9 suspends. The full emulator keyboard can send control bytes directly.
+In navigation mode, 2/4/6/8 = Up/Left/Right/Down, 5 = Enter, 1/7 = Home/End and 3/9 = Page Up/Down. The one-shot Ctrl prefix plus 2/3/9 means interrupt/EOF/suspend; 4/6 moves a word, * or Backspace erases a word, # clears to the cursor and 0 clears the screen. Raw terminal programs receive control bytes/ANSI sequences.
 
 ## SOS / Fn
 
-Hold SOS (matrix code `0x2b`, physical label not yet independently confirmed) and tap a second key. On units which do not expose that code or do not report chords, hold green for 550 ms, release, then tap the action key. In the desktop emulator hold F8 with the phone focused or use the green-key fallback with the mouse.
+Hold the modifier and tap the action. The kernel treats matrix code `0x2b` as SOS; the physical label is not independently established on all units. The reliable alternative is to **hold green for 550 ms, release, then tap**. In the emulator, focus the handset and hold F8.
 
-| Fn with | Action |
+| Fn + | Action |
 | --- | --- |
-| Up / Down | Raise / lower local LCD brightness in steps of 10. |
-| OK | Return to tty1. A graphics owner is stopped, not killed; use `fg` in the owning shell to resume. |
-| 1–4 | Switch to tty1–tty4. These are actual local consoles, not remote SSH tabs or tmux. |
-| 0 | Run the installed `screenshot` package locally. It saves one PNG under `/root/Pictures/Screenshots/`, without interrupting the active app or sending the file anywhere. |
-| 5 | Switch to PC media controls. OK/5 plays or pauses, 4/6 selects previous/next, Up/Down changes volume. Back or Fn+5 exits. |
-| 6 | Default window switcher binding when Desktop owns the graphical seat. The compositor receives the unreserved Fn chord; no application name is embedded in the driver. |
-| # | Lock/unlock the physical keypad. |
+| Up / Down | Raise/lower requested LCD brightness by 10. |
+| OK | Escape to tty1. A stopped graphical job can be resumed with `fg` in its owning shell. |
+| 1–4 | Select the corresponding local VT. |
+| 0 | Launch the local shortcut (default `/bin/screenshot` if installed). The default package saves under `/root/Pictures/Screenshots/`; it needs writable storage, not a PC. |
+| 5 | Enter/exit [desktop media remote mode](console-companion.md). |
+| 6 | The optional Desktop's default window-switcher binding. Userspace handles this unreserved chord. |
+| # | Lock/unlock physical keys. This is not authentication and does not lock SSH. |
 
-Only the PC media controls require the opt-in [desktop companion](console-companion.md) over the existing authenticated SSH connection. SOS+0 needs the local package and a writable microSD, not a Bluetooth connection or PC. Holding 0 does not take additional shots. The keypad lock is an input guard, not authentication and not a lock on SSH.
+At local login the shell registers Fn+0. Set `export PIOS_FN0=/bin/other-app` in a [local shell profile](shell-profiles.md) or set it to an empty string to disable the next login's binding. The driver launches a bound path, not an arbitrary shell command.
 
-At login the local userspace shell registers SOS+0 after sourcing its profiles.
-The default target is `/bin/screenshot`; set `export PIOS_FN0=/bin/other-app`
-in a local profile to select another installed package, or `export PIOS_FN0=''`
-to disable it on the next login. The physical driver never interprets a shell
-command or transmits the result. SSH sessions, graphical clients and child
-shells cannot change the registered binding.
-
-The local LCD shows the working-directory prompt, real command output and the caret. Bluetooth/debug telemetry is available through commands instead of a persistent banner. See [boot console and MOTD](terminal-boot.md).
-
-The physical TTY and graphical PTY frontend derive their keypad layout,
-multitap, symbol, navigation and Ctrl mappings from `pios/keymap.h`.
-On the SC6531E, the driver reconciles the debounced pressed-key matrix
-(`KPD_KEY_STATUS`, section 6.6.5.2.11) with its previous sample. A cleared
-or reassigned hardware slot releases its previously pressed key, even
-if the release interrupt is missed. The emulator also supplies press
-and release events to the same terminal translation.
-If SOS and an action key are newly pressed in the same sample, the modifier
-is delivered first regardless of matrix position. Local shortcut dispatch
-records the target or its rejection in the kernel log, not ordinary keystrokes.
-Applications receive raw key events from their own input descriptor.
-The desktop reserves SOS+6 (configurable) for switching windows and forwards
-the ordinary green key, including Tab in the graphical terminal. The shell's
-PTY line editor also handles the common word navigation, word erase and
-clear-screen control keys; SSH uses the same editor.
+The [shared terminal map](../include/pios/keymap.h), [matrix scan](../drivers/input/keypad.h) and [console dispatcher](../drivers/console.c) separate hardware press/release, terminal translation and privileged gestures. The [matrix test](../tests/keypad_matrix.py) covers a missed release and simultaneous modifier/action; [chord tests](../tests/console_chords.py) use emulated keys.

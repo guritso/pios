@@ -1,54 +1,14 @@
-# NOR crash diagnostics
+# Read the previous NOR boot's diagnostics
 
-Use `dmesg --previous` as root on the first boot after an incident. Save
-the output before rebooting again. Use `dmesg --all` for this boot.
-The two sources in the previous-boot report are independent and may
-describe different boots when the card was absent or replaced.
+As root on the **first boot after an incident**, run `dmesg --previous` and save the result before rebooting again. `dmesg --all` is the current boot's retained log. An **unclean** marker means only that no orderly exit was recorded. It cannot distinguish a watchdog reset from power loss, and the last scheduled PID is not necessarily the cause.
 
-## Runtime watchdog
+| Source | What can survive |
+| --- | --- |
+| microSD snapshots | Three bounded files, `/var/log/kmsg0.bin` through `kmsg2.bin`. The newest valid snapshot at startup is protected while this boot alternates the others. Each stores up to 32 log events, release, uptime, generation and shutdown intent. A checksum detects incomplete data, not malicious edits. |
+| Retained RAM | A 256-byte window at `0x143b0100` can preserve the last dispatch/PID. A privileged fault can also record registers, PC, CPSR and fault address/status when available. No filesystem write is attempted from the exception path. A power loss or ROM reinitialization can erase this data; retention through a physical reset is not established. |
 
-After the normal boot health handoff succeeds, the NOR kernel starts
-the board watchdog in 60 second reset mode. The main loop reloads it
-every five seconds after returning from scheduling and the update worker.
-The interrupt handler never feeds it. A single blocked process does not
-trigger a reset if the main loop continues to run. An ADI refresh failure
-is logged and retried. A failed initial arm disables RAM tracking.
-The existing A/B trial watchdog and confirmation policy remain separate.
-A confirmed kernel stays confirmed after a runtime reset.
+The SD recorder attempts a snapshot at startup after health handoff, every 15 seconds if there are new events and swap I/O is idle, and on orderly exit. Write failure or unmount disables snapshots for the rest of that boot. The two sources may describe **different boots**, for example after a card change. Keep the corresponding kernel ELF if you need to symbolize a PC.
 
-## Storage
+On a healthy NOR boot the runtime watchdog is set to 60 seconds. Only the main loop feeds it, about every five seconds; an interrupt alone cannot mask a stalled main loop. A blocked individual process does not imply a reset. This is separate from [A/B trial and confirmation](vita-reset.md): a runtime reset does not unconfirm an already confirmed release.
 
-* Three bounded files under /var/log/kmsg[0-2].bin store the last 32
-  kernel events, release, uptime, generation and shutdown intent. The
-  newest valid snapshot at startup is excluded from current writes.
-  A checksum rejects incomplete data. It does not authenticate the card.
-  With no usable SD, the kernel continues with RAM diagnostics.
-* A snapshot is attempted after the health handoff, every 15 seconds
-  when the log has changed and swap I/O is idle, and on orderly exit.
-  A failed write or unmount disables writes for the rest of the boot.
-  A hard stop can lose recent events. FAT metadata damage or a card
-  failure can also prevent recovery.
-* The 256-byte window at 0x143b0100 in the low end of the boot stack
-  follows the key and timing handoff. The kernel cleans the cache line
-  containing the last dispatch phase and PID. On a privileged abort or
-  undefined instruction it also saves r0-r12, SP, LR, PC, CPSR, fault
-  kind, FSR and FAR, then waits for the watchdog without calling FatFs.
-  FSR/FAR availability depends on the trap. The dump stays in RAM and
-  is accessible through the root-only previous-log syscall. A hard
-  lockup without an exception can leave only the last dispatch marker.
-  A power cut, boot ROM or memory initialization may destroy both.
-  Retention through physical reset has not been established.
-
-An unclean marker means no orderly exit was recorded. It cannot separate
-power loss from a watchdog reset. A recorded task was the last observed
-dispatch, which is insufficient on its own to assign cause.
-
-## Verification
-
-* `make check-crash` uses a host storage model with injected short writes,
-  absent SD, foreign files and corrupted retained data.
-* `make check-crash-arm` runs the NOR image under Unicorn with modeled
-  ADI registers and injects an ARM926 SVC data abort. This checks reload
-  transactions and saved register values. It cannot measure reset time.
-* `make check-nor-builtins` executes the ARM applet with a previous log
-  fixture. Keep a matching build/ELF for symbolizing a captured PC.
+[Host recorder fixture](../tests/crash.c): `make check-crash` checks short writes, absent media and corrupt data. [ARM fixture](../tests/crash_arm.py): `make check-crash-arm` uses the NOR build and modeled registers. Neither measures hardware reset time.

@@ -1,87 +1,30 @@
-# VITA IV USB recovery reader (blue screen)
+# USB-only NOR reader (blue recovery screen)
 
-This optional SC6531E RAM-only agent is independent of the normal PiOS
-bootloader, kernel, and the factory UniFlash FDL2 tool. It displays a blue
-160×128 landscape recovery screen with real progress while reading the
-mapped 4 MiB NOR. It cannot erase/program NOR, access SD, run a user-supplied
-address/length command, jump into a kernel, or reset the handset. It never
-appears on normal battery startup. The proprietary FDL2 writer is unchanged;
-this UI cannot report progress inside proprietary FDL2 when that binary
-owns the processor.
+This is a separate, temporary **RAM** program for the SC6531E VITA IV. It reads the fixed 4 MiB mapped NOR twice and displays progress on the panel. It cannot flash or erase NOR, write the microSD, select an arbitrary address, start a kernel or request reset. It does not appear on a normal battery boot and cannot display progress for a proprietary flash writer that owns the CPU.
 
-## Build and offline test
-
-From the PiOS checkout with Clang/lld, LLVM tools and the existing SDK:
+## Reproduce without a device
 
 ```sh
 make vita-recovery-readonly
 make check-vita-recovery-readonly
 ```
 
-The build prints the SHA256 of `build-recovery/recovery.bin`. The ARM
-regression uses synthetic data, not a live device or signing key; it also
-renders PNG previews from the exact ARM LCD framebuffer into
-`build-recovery/`. It tests 8 MiB in two independent passes, exact pixel
-rotation, progress after ACK, malformed ACK failure and no writes outside
-RAM in the protocol model. The host regression tests wrong offset, CRC
-corruption and differing passes as well as exact verified transfer.
+The first target uses Clang/LLD, LLVM tools and the bundled SDK; it prints the SHA-256 of `build-recovery/recovery.bin`. Keep its matching ELF if you will use the reader. The [host protocol fixture](../tests/vita_recovery_host.py) uses synthetic bytes. The [ARM test](../tests/vita_recovery_arm.py) emulates the agent, renders progress previews and checks the exact 40,960-byte rotated LCD stream. Both are offline: **these targets never attach to USB**.
 
-## Make a private backup
+## Making a private backup with the board-specific transport
 
-Use the existing Arch monitor tools `spd_dump` and `nor_fdl1.bin` from
-`~/VITA-IV/projetos/02-monitor-pc/bin`. Keep the microSD out, disconnect
-the powered-off VITA, avoid other Spreadtrum devices and competing USB
-watchers. The agent uses the same exclusive lock as the existing monitor.
-Specify the physical USB sysfs port (on the validated Arch workstation,
-`3-1`), the approved binary SHA256 from the build, and a fresh directory
-outside the repository. Do not start a reader on an unintended handset.
+The physical [Linux frontend](../tools/vita_recovery_read.py) additionally requires PyUSB, the expected SC6531E FDL1 and `spd_dump`. Those external loader files are not part of this release. The frontend currently expects them at its fixed `tools` directory under the user's home (see `physical()`); there is no `--bin` override. Use only a known compatible setup. A built agent alone does not provide the transport.
+
+Choose the intended handset's Linux sysfs port, stop competing USB watchers, disconnect it, and leave its card out. Set `PORT`, `AGENT_SHA256` (the reviewed build's digest) and `OUT` (a **new** directory under an existing private location, outside this checkout). On the host:
 
 ```sh
-uv run --offline --no-project --with pyusb --with unicorn --with pynacl \
-  python -B tools/vita_recovery_read.py \
-  --image build-recovery/recovery.bin \
-  --sha256 <approved-agent-SHA256> --port 3-1 \
-  --read-nor "$HOME/vita-backup-example"
+uv run --no-project --with pyusb --with unicorn --with pynacl \
+  python -B tools/vita_recovery_read.py --image build-recovery/recovery.bin \
+  --sha256 "$AGENT_SHA256" --port "$PORT" --read-nor "$OUT"
 ```
 
-When READY appears, hold key 1 and connect USB. Wait for
-`VERIFIED two identical readbacks; safe to disconnect`. The agent
-independently reads the mapped NOR twice in fixed 4,096-byte blocks
-and waits for the host's exact phase/offset ACK after every block.
-CRC32 detects transport corruption; the host writes private files
-`read1.bin` and `read2.bin`, fsyncs and rehashes them, then compares
-full byte equality before telling the VITA to display VERIFIED.
-Every ACK advances actual progress; the final state is not inferred
-from a transfer bar alone. The reader uses no FDL2. On a timeout,
-invalid ACK, CRC failure or differing files, disconnect only when the
-host indicates it has stopped; a partial file is not a verified backup.
-The host does not retry automatically or request reset.
+After `READY`, hold 1 on the powered-off phone and connect USB. The frontend verifies that the binary matches the ELF and expected digest, seals those bytes before waiting, and requires a fresh connection on the specified port. The agent sends 4,096-byte blocks; the host checks CRC32, pass and offset before acknowledging. After 2,048 blocks it fsyncs and rehashes `read1.bin`/`read2.bin` and compares the complete files byte for byte. Wait for **VERIFIED two identical readbacks; safe to disconnect**. A failed or interrupted run is not a verified backup; the reader does not automatically retry.
 
-The dumps may contain device-specific and private data. Keep the
-directory private (0700), files 0600, and outside Git. For a durable
-backup, store the verified pair and SHA256SUMS on the host. This
-reader does not replace the recovery/install safeguards in
-[vita-reset.md](vita-reset.md). It validates mapped readback; it is not
-a firmware writer, arbitrary memory debugger or raw BootROM copier.
+Keep those dumps private (directory 0700, files 0600). They contain device-specific data and are not sample files to attach to an issue. Store verified copies and checksums away from the phone. This is a readback, not a restore tool or proof that a handset can be recovered from any failure.
 
-## Physical validation, 2026-12-27
-
-The 9,488-byte agent (SHA256
-b4a9ed9e470239159f09365a394d5189f09e46cce548b372b80917a389e32273)
-ran on the VITA IV with LCD rc=0. The owner saw the blue status UI
-while the host ACKed 2,048 blocks and verified two 4,194,304-byte reads.
-Both complete files matched byte-for-byte and SHA256
-a59a0061fb323896d52e4de3bfcdd2b11f2a4778de43dd3c91d1223a34578758.
-Compared to the previously verified installation image, exactly 1,024
-bytes changed: A6's two marker pages transitioned from FF to 00 after
-the physically confirmed boot. Both signed payloads, loader and all
-factory/NV bytes were otherwise identical. No NOR/SD mutation, FDL2
-or reset/jump occurred. The verified copies were saved privately
-outside the repository. The build reproduces precisely the physically
-tested agent; the default SDK USB code is unaltered by the optional
-recovery compile flag.
-
-The Linux reader copies the approved image to a sealed memfd before
-waiting for USB. The uploader inherits that descriptor and reads via
-/proc/self/fd. A rebuild during the wait cannot replace the selected
-payload. If the host cannot seal the file, the reader stops before upload.
+On one physical VITA IV the operator saw the blue UI, LCD setup reported success, and the host verified two equal 4,194,304-byte files. No FDL2, NOR/SD write or reset was required. [Agent source](../boot/vita/recovery/recovery.c) · [normal boot and rollback](vita-reset.md).

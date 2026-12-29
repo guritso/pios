@@ -1,71 +1,46 @@
-# Dedicated request/reply lane in the PAN lab TX reservation
+# Why the two CPUs use a mailbox lane
 
-RAM image `dfee326e2b19198cf160076d987a791e3fa4e8e4a6cac9157339fdd04e4067ec`.
-Apply lane.patch to the [RX link v1](../link-v1/README.md) snapshot.
-Use rpc.inc, service.S, embed.py and dual.py here and instrument.py
-from [rpc-v1](../rpc-v1/README.md). As there, concatenate the link-v1
-worker.S and this service.S, assemble at 1003c000, embed before the
-clean build and use the isolated RAM loader only.
+A confirmed address mapping is not a cache-coherence protocol. Early
+trials compared three ways of sending one request from ARM9 to a worker
+beside the stock M4 controller. Each used a monotonically increasing
+request ID and a separate completed ID. These VITA IV trials timed the
+*host's observation* of completion, not the M4 alone.
 
-This lab partitions the physical 500-byte TX reservation. Addresses
-are shared mailbox addresses, not controller pSRAM aliases.
+| Physical test, December 21 | Operation and result | Consequence |
+| --- | --- | --- |
+| [pSRAM request and reply](../rpc-v1/psram.csv) | Separate cache lines for request, data and completion; 32 echo/sum requests verified. Request 33 exceeded the 500 ms deadline; highest previously observed completion age 222 ms. | The lane was disabled. The run did not establish whether cache visibility, which direction, or scheduling caused the failure. Later GETs do not imply continued RPC. |
+| [Borrow the idle H4 TX slot](../rpc-v1/slot.csv) | 1,024/1,024 echo/sum results; peak observation age 18 ms. | Practical for diagnostics but it locked H4 TX and temporarily disabled RX tagging while a request was outstanding. |
+| [Dedicated 128-byte lane](speed.csv) | 8,192/8,192 (4,096 echo, 4,096 sums); no timeout or result error. Peak 38 ms; 400 submissions happened while HCI TX was busy. | With separate space, HCI and RPC could progress without a second HCI owner or an extra doorbell. Synthetic low-rate jobs are not bulk socket throughput. |
+| [First real operation: ICMP](../rpc-icmp/speed.csv) | Twelve M4 request headers completed: six compared on ARM9 and six transmitted directly. All 18 handset-to-gateway pings (including six local) returned. | Only the echo header moved, not IP routing or receive acceptance. Subsequent HTTP samples were not simultaneous with these pings. |
 
-```
-30100400 .. 3010053f   up to 320 bytes including H4 type
-30100540 .. 3010055f   gap, guard word at 3010055c
-30100560 .. 301005df   RPC, 128 bytes
-301005e0 .. 301005f3   gap, guard word at 301005e0
-301005f4 .. 301007e7   normal 500-byte H4 RX
-```
+The original dedicated-lane test capped H4 at 320 bytes (including type)
+and placed its 128-byte RPC block at `0x30100560`. It completed nine
+1 MiB LAN GETs, with medians of 228,000 B/s local and 226,817 B/s
+assisted. A single sequence of three GETs per mode cannot show a
+throughput advantage or guarantee.
 
-The existing PAN image limits the advertised Classic ACL data length
-to 240 (245 with H4 and ACL headers); H4 commands can use 259 bytes.
-The only PAN send path now rejects anything above 320 before copying.
-Keep this restriction local to this diagnostic transport. This layout
-is not compatible with another host writer using the full 500 bytes.
-Neither the hardware stride nor the stock firmware descriptor changes.
-The stock consumer must honor TX_SIZE. The host checks two boundary
-words and a magic field, not every byte of padding.
+## Interface retained in PiOS
 
-The RPC protocol follows the pSRAM experiment, except for the fixed
-base, magic 31435052 hex at +4, and no cache operations on this MMIO
-window. The controller checks magic before accepting requests. No
-H4 doorbell, TX lock, RX token suspension or dedicated IRQ. One job
-at a time, alternating echo and unfolded sum, minimum spacing 6 ms,
-up to 8192 requests per boot. `both` counts submissions while the
-ARM9 HCI busy flag is set; it is not a measurement of radio airtime.
-A bad guard or incorrect answer stops submissions, as does a 500 ms
-timeout. HCI continues independently. Only synthetic RPC inputs here.
+The current [H4 sender](../../../../net/pan/pan.c) caps a transfer at
+**284 bytes including type**. The stock RX buffer remains 500 bytes.
+The now **192-byte lane** begins at `0x30100520` with guard words
+at `0x3010051c` and `0x301005e0`. ARM9 and M4 refer to [a fixed
+layout](../../../../net/cm4/lane.h), not cross-CPU pointers into a
+general heap. One request is in flight; its owner publishes input
+before the ID, and the M4 publishes the result before the completion
+ID. The worker tests for unmasked thread context and then chains back
+to the stock pre-sleep routine.
 
-Unicorn ran the linked host sender at the 320-byte boundary, rejected
-321 bytes, issued 112 requests with busy set, checked the retained
-host TX bytes and injected a guard failure. It also exercised delayed
-completion across timer wrap, invalid requests, stock HCI commands
-and the link-v1 prefix and TCP tests. Shared fields are copied by
-the harness. Physical concurrency must be checked separately.
+A stale generation cannot release a newer operation. On a lost link,
+the host retires published work before reusing the lane; an unreturned
+request fences it rather than lending it to the next connection. For
+the complete network path and its timeouts, see [the integrated
+implementation](../net-live/README.md). For the payloads that first made
+RPC worthwhile, see [the endpoint experiments](../ip-wire/README.md).
 
-## Physical VITA IV, 2026-12-21
-
-RAM boot confirmed Bluetooth ready in 247 ms. Five startup probes missed
-before SSH. [Nine downloads](speed.csv) with the speed-ab protocol: all
-120 measured replies and nine HTTP 200 responses of 1 MiB. Cumulative
-submission and completion counts were equal at each snapshot.
-
-| Mode | Median B/s | Mb/s | Completed | Submitted while busy |
-|---|---:|---:|---:|---:|
-| Local, RPC idle | 228000 | 1.8240 | 0 | 0 |
-| Compare, RPC active | 226915 | 1.8153 | 3511 | 182 |
-| Assisted, RPC active | 226817 | 1.8145 | 7017 | 336 |
-
-Assisted median was 0.52% below local in this boot. Only three samples
-per mode; no guarantee of a minimum rate. No local TCP count increment
-in either enabled interval. To reach the workload limit, re-entered
-compare and ran two additional GETs (226572 and 228050 B/s) outside
-the table. Final: 8192/8192, 4096 echo and 4096 sums, zero timeouts
-or errors, 38 ms peak to observation, 400 submissions with HCI busy.
-Largest outgoing H4 record 252 bytes, zero oversize rejections. 3861
-TCP comparisons and 2338 assisted calls. No tag misses, stale echoes,
-mismatches, bad checksums, late TX completions or TCP drops. Two queue
-full events and no TX errors. Shutdown requested via SSH. The next
-step is a real network operation through this interface; sustained
-bulk data transfer and reset recovery remain untested.
+In the archived CSVs `bytes_s` is the concurrent or adjacent **ARM9
+HTTP** rate. It is not request latency. Where sampled, `rssi`,
+`quality`, `failed` and `slots` are controller status (the latter is
+the local link-supervision timeout in 0.625 ms slots), not measured RF
+throughput. Host IRQ29/IRQ30 and the M4's IRQ8/IRQ9 are not
+interchangeable.

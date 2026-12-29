@@ -1,54 +1,13 @@
-# Vita console companion for the Linux desktop
+# Use the VITA IV keypad as a desktop media remote
 
-Run the companion on the PC when the phone's **SOS+5** media-remote
-shortcuts should affect that PC. It uses the existing Bluetooth
-PAN and OpenSSH connection. Nothing runs or listens on the PC by default.
+The [companion](../tools/console_companion.py) runs as your ordinary Linux desktop user and issues a fixed set of media commands. It polls PiOS over an **existing** PAN/SSH connection; no new daemon or network listener is installed on either machine.
 
-## Start
+1. Connect over [Bluetooth PAN](pan.md). Independently verify and enroll the VITA's SSH host key, and confirm your normal OpenSSH alias can log in without a password prompt.
+2. In the checkout on the **desktop**, run `python3 tools/console_companion.py vita` (replace `vita` with that alias). `-F` selects an existing SSH config, `-p` a port and `-i` an existing identity. The helper requires a known host key and disables forwarding.
+3. On the handset, hold Fn/SOS and tap **5**. OK or 5 toggles play/pause; 4/6 select previous/next; Up/Down adjust volume in 5% steps. Back or Fn+5 exits the mode. See [keypad controls](keypad-console.md) if the handset does not report the SOS chord. Ctrl+C stops the desktop process.
 
-1. Connect the PiOS build that exposes `/proc/console-actions`. Use the same
-   desktop login and SSH destination/identity that you already use for the Vita.
-   Verify the Vita's host key before first use and enroll it in your OpenSSH
-   known hosts. This helper rejects unknown or changed host keys and never
-   prompts for a password. An unlocked SSH agent or the existing login key
-   must work.
-2. From the project checkout on the **Linux desktop**, run as your normal user:
+Track control uses `playerctl`, or the first available MPRIS player by service name with `busctl --user`. Volume uses `wpctl` on the default PipeWire sink, capped at 100%. No player/tool means no action and an error on the desktop.
 
-~~~sh
-python3 tools/console_companion.py vita
-~~~
+`/proc/console-actions` is a read-only 16-entry journal of physical media actions, not a stream of typed text. The first poll sets a baseline; overwritten history is dropped rather than replayed. Default polling is one second (`--interval` accepts 0.1–60). Restart after connection loss. **Fn+0 is separate**: the local screenshot package stores a PNG on the handset; this companion neither requests it nor downloads it.
 
-`vita` stands for your already configured OpenSSH host alias, not a new service.
-Alternatively pass `root@VITA_IP` directly. To select a particular identity:
-
-~~~sh
-python3 tools/console_companion.py -i ~/.ssh/id_ed25519_vita root@VITA_IP
-~~~
-
-`-F` selects an existing OpenSSH configuration, `-p` a port. Press **Ctrl+C**
-to stop. If the host link drops, restart after it returns; old button presses
-are not replayed.
-
-## Shortcuts
-
-- **Hold SOS and press 0**: handled entirely on the Vita by the installed
-  `screenshot` package (source: `pios-repository/apps/screenshot`). The PNG stays on the
-  microSD. No capture or download is requested by the companion, including
-  if an older PiOS sends a legacy `shot` event.
-- **Hold SOS and press 5**: the Vita toggles media remote mode. In that mode
-  play/pause, previous/next and volume keys control the desktop. Media
-  transport uses `playerctl`, or the first MPRIS player by service name via
-  `busctl --user`. Volume uses `wpctl` on PipeWire's default output (5%
-  steps, capped at 100%). A missing player or tool is reported on the PC.
-  This is not mouse emulation or arbitrary PC command execution.
-
-The PC polls the read-only action journal once a second over one SSH session.
-Use `--interval SECONDS` to adjust (0.1 to 60). SSH forwarding is disabled.
-No new network service or privileged
-helper is required. The first snapshot establishes a baseline; subsequent
-snapshots contain at most 16 physical actions. If the PC misses an entire
-window it discards the ambiguous backlog and resumes from the new head.
-
-For isolated host-side validation, run `python3 -B tests/console_companion.py`.
-It exercises baseline/replay, sequence wrap and overflow, fixed media commands,
-and verifies that a simulated older peer cannot trigger an image transfer.
+Run `python3 -B tests/console_companion.py` for the [isolated host test](../tests/console_companion.py): ordering, wrap/overflow, allowed actions and refusal to treat an older screenshot event as a transfer.
