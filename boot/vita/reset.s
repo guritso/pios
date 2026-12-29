@@ -4,6 +4,12 @@
 .section .reset,"ax"
 .global vita_reset
 vita_reset:
+#ifdef PIOS_NOR_V2
+#include "layout2.h"
+    b 9f
+    .word V2_TAG, V2_BASE, V2_BANK, V2_NV
+9:
+#endif
     msr cpsr_c, #0xd3
     mov r0,#0
     mcr p15,0,r0,c7,c5,0

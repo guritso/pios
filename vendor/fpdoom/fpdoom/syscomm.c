@@ -11,6 +11,7 @@
 
 uint32_t *pinmap_addr;
 
+#ifndef PIOS_NOR_V2
 #define KEYPAD_CHAR_ENUM(M) \
 	M("\x01", DIAL) \
 	M("\x04", UP) M("\x05", DOWN) M("\x06", LEFT) M("\x07", RIGHT) \
@@ -84,6 +85,8 @@ static int check_keymap(const void *buf) {
 	return n;
 }
 
+#endif
+
 #define LZMA_BASE ((lzma_base_t*)0x20e00000)
 
 typedef volatile struct {
@@ -153,6 +156,7 @@ int sys_lzma_decode(const uint8_t *src, unsigned src_size,
 	return err;
 }
 
+#ifndef PIOS_NOR_V2
 static short* scan_drps(uint32_t *drps) {
 	uint32_t *colb; uint8_t *dst = NULL;
 	unsigned colb_offs, src_offs, src_size, dst_size;
@@ -203,7 +207,29 @@ static short* scan_drps(uint32_t *drps) {
 }
 
 #define DRPS_LIM 0x11000
+#endif
 
+#ifdef PIOS_NOR_V2
+extern const uint32_t vita_pins[214];
+extern const short vita_keys[40];
+extern int vita_profile_matches(const volatile uint32_t *);
+static int profile_valid;
+int vita_profile_ready(void) {
+    return profile_valid && sys_data.keymap_addr==vita_keys &&
+           pinmap_addr==vita_pins && sys_data.keyrows==5 && sys_data.keycols==8;
+}
+__attribute__((noinline,used))
+void scan_firmware(intptr_t fw_addr) {
+    if (fw_addr!=0x10000000 || sys_data.gpio_init ||
+        !vita_profile_matches((const volatile uint32_t *)fw_addr))
+        ERR_EXIT("VITA board profile mismatch\n");
+    sys_data.keyrows=5;
+    sys_data.keycols=8;
+    sys_data.keymap_addr=(short *)vita_keys;
+    pinmap_addr=(uint32_t *)vita_pins;
+    profile_valid=1;
+}
+#else
 void scan_firmware(intptr_t fw_addr) {
 	short *keymap = NULL; int flags = 1;
 	uint32_t *pinmap = NULL;
@@ -285,6 +311,7 @@ void scan_firmware(intptr_t fw_addr) {
 		sys_data.keymap_addr = keymap;
 	pinmap_addr = pinmap;
 }
+#endif
 
 // system timer, 1ms step
 uint32_t sys_timer_ms(void) {

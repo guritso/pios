@@ -4,8 +4,13 @@
 .section .entry,"ax"
 .global packed_entry
 packed_entry:
+#ifdef PIOS_NOR_V2
+    b 2f
+    .ascii "VITA4AB2"
+2:
+#endif
     @ NOR loader has authenticated all bytes at 0x14000000. Relocate
-    @ the stub and its input below the old stage, without using its stack.
+    @ the stub and input. The v2 copy reuses the retired loader stage.
     mov r0,#0x14000000
     ldr r1,=packed_entry
     ldr r2,=__packed_end
@@ -16,7 +21,7 @@ packed_entry:
     mov r0,#0
     mcr p15,0,r0,c7,c10,4
     mcr p15,0,r0,c7,c5,0
-    ldr sp,=0x14360000
+    ldr sp,=__extract_stack
     ldr pc,=relocated
 .ltorg
 relocated:

@@ -15,7 +15,11 @@ static int filled(const uint8_t *p, unsigned count, uint8_t value)
 /* VITA4AB1 | release | payload bytes | BLAKE2b-256 | EdDSA-BLAKE2b */
 int ab_header_ok(const uint8_t *image, uint32_t size, const uint8_t key[32])
 {
+#ifdef PIOS_NOR_V2
+    const char magic[] = "VITA4AB2";
+#else
     const char magic[] = "VITA4AB1";
+#endif
 
     if (!image || !key || size <= AB_HEADER || filled(key,32,0)) return 0;
     for (unsigned i=0; i<8; i++) if (image[i]!=magic[i]) return 0;

@@ -11,7 +11,13 @@
 #include "pios/storage.h"
 #include "crypto/monocypher.h"
 
-static uint8_t *bank[2], sk[64], pk[32], blob[AB_HEADER+2345], digest[32];
+#ifdef TEST_FULL_BANK
+#define BLOB_BYTES (SLOT_SIZE-AB_TRAILER)
+#else
+#define BLOB_BYTES (AB_HEADER+2345)
+#endif
+enum { FLASH_OPS=SLOT_SIZE/4096 + (BLOB_BYTES+AB_PAGE-1)/AB_PAGE + 1 };
+static uint8_t *bank[2], sk[64], pk[32], blob[BLOB_BYTES], digest[32];
 static unsigned cursor, operations, fault, corrupt, reads;
 static struct bin_image img={.disk_path="test",.size=sizeof blob,.refs=1};
 int shutdown_pending;
@@ -53,7 +59,12 @@ int flash_masked(unsigned b,unsigned off,const uint8_t *data,unsigned n)
 static void sign_image(unsigned release)
 {
     unsigned len=sizeof blob-AB_HEADER;
+#ifdef PIOS_NOR_V2
+    memcpy(blob,"VITA4AB2",8);
+    memcpy(blob+AB_HEADER+4,"VITA4AB2",8);
+#else
     memcpy(blob,"VITA4AB1",8);
+#endif
     memcpy(blob+8,&release,4);memcpy(blob+12,&len,4);
     crypto_blake2b(blob+16,32,blob+AB_HEADER,len);
     crypto_eddsa_sign(blob+48,sk,blob,48);
@@ -65,7 +76,7 @@ static unsigned finish(void)
     for(int i=0;live_busy();i++){
         unsigned prev=operations;
         ab_live_tick();
-        assert(operations-prev<=1 && i<400);
+        assert(operations-prev<=1 && i<FLASH_OPS*5+100);
     }
     assert(img.refs==1 && live_control(BOOT_STATUS,&s)==0);
     return s.phase;
@@ -146,12 +157,15 @@ int main(void)
     power=0;
     assert(live_start(&img,digest,"2.0.0")<0);
     power=1;
-    for(fault=1;fault<=262;fault++){
+#ifndef TEST_FULL_BANK
+    for(fault=1;fault<=FLASH_OPS;fault++){
         operations=0;
         assert(!live_start(&img,digest,"2.0.0"));
         assert(live_start(&img,digest,"2.0.0")<0);
         assert(finish()==UPDATE_FAILED && chosen()==0);
     }
+    assert(operations==FLASH_OPS);
+#endif
     fault=0;corrupt=1;
     assert(!live_start(&img,digest,"2.0.0"));
     assert(finish()==UPDATE_FAILED && chosen()==0);
@@ -176,5 +190,9 @@ int main(void)
     bank[0][123]^=1;
     assert(!live_control(BOOT_ROLLBACK,NULL));
     assert(finish()==UPDATE_RETIRED && chosen()==0);
-    puts("PASS live update: 262 flash faults, SD change, signatures, rollback");
+#ifndef TEST_FULL_BANK
+    printf("PASS live update: %u flash faults, SD change, signatures, rollback\n",FLASH_OPS);
+#else
+    printf("PASS full signed update: %u bytes, SD change, signatures, rollback\n",(unsigned)sizeof blob);
+#endif
 }

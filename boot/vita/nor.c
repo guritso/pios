@@ -59,7 +59,7 @@ static int check_status(unsigned expected)
 /* EF4016 alone does not establish the revision or protection layout. */
 static int matching_reads(void)
 {
-    static const unsigned offsets[]={0,36,SLOT_BASE,2*SLOT_BASE,0x3ffffc};
+    static const unsigned offsets[]={0,36,SLOT_BASE,SLOT_BASE+SLOT_SIZE,0x3ffffc};
     for(unsigned i=0;i<sizeof offsets/sizeof *offsets;i++){
         unsigned addr=offsets[i];
         uint32_t word,fast;
@@ -73,6 +73,9 @@ int nor_probe(void)
 {
     uint32_t id,repeat,sr2,magic,head,ptr,features,density,pg;
     enabled=0;
+#ifdef PIOS_NOR_V2
+    if(!vita_v2_layout((const volatile uint32_t *)NOR_MAP)) return -1;
+#endif
     if(wait_ready(&baseline) || (baseline!=0 && baseline!=0x38) || command(0x9f,0,0,0,3,&id) || (id>>8)!=0xef4016 ||
        command(0x9f,0,0,0,3,&repeat) || (repeat>>8)!=(id>>8) ||
        command(0x35,0,0,0,1,&sr2) || (sr2>>24)!=2 ||
@@ -97,13 +100,23 @@ int nor_probe(void)
     return 0;
 }
 
-/* Only the installed VITA layout without SFDP accepts SR1=38h.
- * Bank B lies above the protected half. For A, leave the first MiB
- * protected and restore the original status before returning to the caller. */
+/* Volatile protection is restored after every operation. The experimental
+ * v2 A profile assumes SEC=1, TB=1, BP=001 protects sector zero. It has
+ * only been modeled. The production layout never selects that profile. */
+static unsigned write_status(unsigned bank)
+{
+    if (!baseline) return 0;
+#ifdef PIOS_NOR_V2
+    return bank ? 0x34 : 0x64;
+#else
+    return bank ? baseline : 0x34;
+#endif
+}
+
 static int finish(unsigned bank,int rc)
 {
     unsigned actual;
-    if(rc || (baseline && !bank)){
+    if(rc || write_status(bank)!=baseline){
         /* Never follow an uncertain WREN with WRSR. Wait for idle, clear
          * both latches, then verify WEL and BUSY before volatile enable. */
         if(wait_ready(&actual) || send_status(4,0) || wait_ready(&actual) ||
@@ -111,7 +124,7 @@ static int finish(unsigned bank,int rc)
             enabled=0;
             return -1;
         }
-        if(baseline && !bank && actual==0x34){
+        if(write_status(bank)!=baseline && actual==write_status(bank)){
             if(volatile_sr1(0x38) || send_status(4,0)) rc=-1;
         }
     }
@@ -123,14 +136,16 @@ static int finish(unsigned bank,int rc)
 static int begin(unsigned bank)
 {
     if(check_status(baseline)) return -1;
-    if(baseline && !bank && (volatile_sr1(0x34) || check_status(0x34)))
+    unsigned status=write_status(bank);
+    if(status!=baseline && (volatile_sr1(status) || check_status(status)))
         return finish(bank,-1);
     return 0;
 }
 
 static int mutate(unsigned op,unsigned addr,const uint8_t *p,unsigned n)
 {
-    unsigned expected=baseline && addr<2*SLOT_SIZE ? 0x34 : baseline;
+    if (addr<SLOT_BASE || addr>=SLOT_BASE+2*SLOT_SIZE) return -1;
+    unsigned expected=write_status(addr>=SLOT_BASE+SLOT_SIZE);
     if (idle(expected) || command(6,0,0,0,0,0) || idle(expected|2) ||
         command(op,addr,3,p,n,0)) return -1;
     for(unsigned i=0;i<8192;i++) __asm__ volatile("nop");

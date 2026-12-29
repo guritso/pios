@@ -344,7 +344,7 @@ ab-verifier: | build
 
 # Independent reset image. No deployment or device access from these rules.
 VITA_OUT = build-vita
-VITA_CC = clang --target=arm-none-eabi -march=armv5te -marm -Oz -ffreestanding -fno-builtin -fdata-sections -ffunction-sections -I. -I$(VITA_OUT)
+VITA_CC = clang $(if $(filter 1,$(VITA_V2)),-DPIOS_NOR_V2) --target=arm-none-eabi -march=armv5te -marm -Oz -ffreestanding -fno-builtin -fdata-sections -ffunction-sections -I. -I$(VITA_OUT)
 VITA_LOADER = $(addprefix $(VITA_OUT)/,reset.o cold.o stage.o splash.o failure.o watchdog.o nor.o ab.o monocypher.o)
 .PHONY: vita-loader vita-kernel FORCE_PUBLIC
 $(VITA_OUT):
@@ -357,11 +357,12 @@ $(VITA_OUT)/nor.o: boot/vita/sfc_command.h boot/vita/sfc_poll.h boot/vita/sr_vol
 $(VITA_OUT)/cold.o: vendor/fpdoom/fpdoom/init_sc6531e.h
 $(VITA_OUT)/splash.o: boot/vita/splash.h drivers/video/boot-logo-render.h drivers/video/boot-logo.h vendor/fpdoom/fpdoom/lcd_vita_iv.h
 $(VITA_OUT)/stage.o: boot/vita/splash.h
+$(VITA_LOADER): boot/vita/layout2.h
 $(VITA_OUT)/failure.o: boot/vita/splash.h drivers/video/font.h
 $(VITA_OUT)/%.o: boot/vita/%.c boot/vita/board.h boot/ab.h | $(VITA_OUT)
 	$(VITA_CC) -Wall -Wextra -Werror -c $< -o $@
-$(VITA_OUT)/reset.o: boot/vita/reset.s | $(VITA_OUT)
-	$(VITA_CC) -c $< -o $@
+$(VITA_OUT)/reset.o: boot/vita/reset.s boot/vita/layout2.h | $(VITA_OUT)
+	$(VITA_CC) -x assembler-with-cpp -c $< -o $@
 $(VITA_OUT)/ab.o: boot/ab.c boot/ab.h | $(VITA_OUT)
 	$(VITA_CC) -c $< -o $@
 $(VITA_OUT)/monocypher.o: crypto/monocypher.c crypto/monocypher.h | $(VITA_OUT)
@@ -370,8 +371,9 @@ vita-loader: $(VITA_LOADER) boot/vita/loader.ld
 	$(VITA_CC) -nostdlib -fuse-ld=lld -Wl,-T,boot/vita/loader.ld,--gc-sections,--undefined=vita_install $(VITA_LOADER) vendor/fpdoom/fpdoom/asmcode.s -o $(VITA_OUT)/loader.elf
 	llvm-objcopy -O binary $(VITA_OUT)/loader.elf $(VITA_OUT)/loader.bin
 	llvm-size $(VITA_OUT)/loader.elf
-$(VITA_OUT)/board_data.c: tools/embed.py tools/vita_board.py tools/bt_packet.py tools/bluetooth_probe.py backup/leitura1.bin backup/leitura2.bin | $(VITA_OUT)
-	$(PY) tools/vita_board.py "$(FPHELPER)" $(VITA_OUT)/board.bin
+VITA_BACKUP ?= backup
+$(VITA_OUT)/board_data.c: tools/embed.py tools/vita_board.py tools/bt_packet.py tools/bluetooth_probe.py $(VITA_BACKUP)/leitura1.bin $(VITA_BACKUP)/leitura2.bin $(VITA_BACKUP)/SHA256SUMS | $(VITA_OUT)
+	$(PY) tools/vita_board.py "$(FPHELPER)" $(VITA_OUT)/board.bin --backup "$(VITA_BACKUP)"
 	python3 tools/embed.py $(VITA_OUT)/board.bin $@ board_data --align4
 vita-kernel: pan-deps build/pack_reloc $(VITA_OUT)/board_data.c | $(VITA_OUT)
 	install -D build/pack_reloc $(VITA_OUT)/pack_reloc
@@ -474,6 +476,31 @@ check-sysconfig: build/syscfg-fat.so pan-test-build emu-arm-clock build/pkg.elf
 	$(MAKE) -C "$(PIOS_APPS)/speedtest" $(APP_FIXTURE) all
 	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_bonds.py --syscfg3
 	uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/pan_ssh.py --syscfg3
+
+# Separate, offline target. Never select this geometry for ordinary releases.
+V2_OUT := build-reclaim
+.PHONY: nor-v2 check-nor-v2
+$(V2_OUT)/profile.inc: tools/vita_profile.py $(VITA_BACKUP)/leitura1.bin $(VITA_BACKUP)/leitura2.bin
+	mkdir -p $(V2_OUT)
+	python3 -B tools/vita_profile.py $@ "$(VITA_BACKUP)"
+nor-v2: pan-deps build/pack_reloc $(V2_OUT)/profile.inc boot-ab
+	$(MAKE) VITA_OUT=$(V2_OUT) $(V2_OUT)/board_data.c
+	install -D build/pack_reloc $(V2_OUT)/pack_reloc
+	$(MAKE) -C $(V2_OUT) $(ARM_FLAGS) PAN=1 VITA_NOR=1 VITA_V2=1 all
+	python3 tools/check_ram.py $(V2_OUT)/pios.bin $(V2_OUT)/arm/pios.elf
+	python3 tools/pack_nor.py $(V2_OUT) --v2
+	mkdir -p $(V2_OUT)/test
+	PYTHONPATH=tools python3 -c 'import boot_ab; from pathlib import Path; Path("$(V2_OUT)/test/pub").write_bytes(boot_ab.keys(bytes(range(32)))[1])'
+	$(MAKE) vita-loader AB_PUBLIC=$(V2_OUT)/test/pub VITA_OUT=$(V2_OUT)/test VITA_V2=1
+check-nor-v2: nor-v2 check-live-v2
+	VITA_BACKUP="$(VITA_BACKUP)" $(PY) tests/nor_v2.py
+
+.PHONY: check-live-v2
+check-live-v2: | build
+	$(CC) $(FLAGS) -DPIOS_NOR_BOOT -DPIOS_NOR_V2 tests/live_update.c boot/vita/live.c net/package.c $(AB_SRC) -o build/test-live-v2
+	build/test-live-v2
+	$(CC) $(FLAGS) -DPIOS_NOR_BOOT -DPIOS_NOR_V2 -DTEST_FULL_BANK tests/live_update.c boot/vita/live.c net/package.c $(AB_SRC) -o build/test-full-v2
+	build/test-full-v2
 
 .PHONY: check-crash
 check-crash: | build

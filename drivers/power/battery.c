@@ -8,6 +8,9 @@
 #include "../mtd/flash_ro.h"
 #include "../mtd/nv.h"
 
+#ifdef PIOS_NOR_V2
+__attribute__((noinline,used))
+#endif
 int battery_calibration(const volatile uint32_t *map, struct battery_cal *out)
 {
     /* Known stock Vita layout only. Both redundant factory NV copies must

@@ -4,7 +4,11 @@
 
 static int send_status(unsigned op, unsigned value)
 {
-    if(op!=0x50 && op!=4 && !(op==1 && (value==0x34 || value==0x38))) return -1;
+    if(op!=0x50 && op!=4 && !(op==1 && (value==0x34 || value==0x38
+#ifdef PIOS_NOR_V2
+        || value==0x64
+#endif
+        ))) return -1;
     sfc_base_t *s=SFC_BASE;
     struct sfc_saved saved;
     sfc_poll_begin(&saved);

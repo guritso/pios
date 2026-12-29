@@ -1311,6 +1311,9 @@ void sys_init(void) {
 	APB_PWR_OFF(0xc00);	// disable UART
 	init_charger();
 	init_chip_id();
+#ifdef PIOS_NOR_V2
+	if (sys_data.chip_id!=0x65620001u) FATAL();
+#endif
 	pin_init();
 	lcd_init(lcm_init());
 	lcd_appinit();

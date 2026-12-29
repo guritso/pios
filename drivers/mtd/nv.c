@@ -2,6 +2,9 @@
 
 #ifdef __arm__
 #include "syscode.h"
+#ifdef PIOS_NOR_V2
+extern int vita_profile_ready(void);
+#endif
 #else
 #include <stdio.h>
 #endif
@@ -14,7 +17,11 @@ __attribute__((noinline,used)) const volatile uint32_t *nv_map(void)
     /* Only use the aperture already mapped by the VITA boot SDK. */
 #if CHIP == 1 && INIT_MMU && defined(FIRMWARE_SIZE)
     if (FIRMWARE_SIZE == FLASH_RO_BYTES && sys_data.chip_id == 0x65620001u &&
+#ifdef PIOS_NOR_V2
+        vita_profile_ready())
+#else
         (uintptr_t)sys_data.keymap_addr == 0x100905fcu)
+#endif
         return (const volatile uint32_t *)(uintptr_t)0x10000000u;
 #endif
     return NULL;
@@ -30,6 +37,9 @@ __attribute__((noinline,used)) const volatile uint32_t *nv_map(void)
 #endif
 }
 
+#ifdef PIOS_NOR_V2
+__attribute__((noinline,used))
+#endif
 unsigned nv_open(void)
 {
     int status = nv_fat12_init(&volume);

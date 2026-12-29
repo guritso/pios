@@ -90,6 +90,12 @@ endif
 vpath rtc.c ../drivers/rtc
 APP_OBJS1 += arm/app/rtc.o
 arm/app/rtc.o arm/app/time.o arm/app/proc.o: ../drivers/rtc/rtc.h ../include/pios/clock.h
+ifeq ($(VITA_V2),1)
+override EXTRA_CFLAGS += -DPIOS_NOR_V2
+APP_OBJS1 += arm/app/profile.o
+arm/app/profile.o: APP_CFLAGS += -I.
+arm/app/profile.o: profile.inc
+endif
 ifeq ($(VITA_NOR),1)
 vpath %.c ../boot/vita
 vpath ab.c ../boot

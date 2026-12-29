@@ -21,6 +21,9 @@ pack=lambda value: struct.pack('<I',value)
 
 
 class Board:
+    # Layout-specific limits for the modeled flash chip.
+    first,second,stop=ab.SIZE,2*ab.SIZE,3*ab.SIZE
+    write_sr=(0x34,0x38)
     def __init__(self, image, chip=6, panel_id=0):
         self.flash=bytearray(image)
         self.panel_id=panel_id
@@ -110,7 +113,7 @@ class Board:
         elif op==1:
             assert self.volatile and not self.wel
             assert self.word(SFC+112)==0x10101 and self.word(SFC+72)==2
-            assert offset in (0x34,0x38)
+            assert offset in (*self.write_sr,0x38)
             self.transitions.append(offset)
             self.volatile=False
             if offset!=self.reject:
@@ -130,8 +133,8 @@ class Board:
             data=self.parameters[offset] if op==0x5a else self.flash[offset:offset+4]
             reply=int.from_bytes(data,'big')
         elif op in (2,32):
-            assert self.wel and ab.SIZE<=offset<3*ab.SIZE
-            assert self.sr1==0 or self.sr1==(0x34 if offset<2*ab.SIZE else 0x38)
+            assert self.wel and self.first<=offset<self.stop
+            assert self.sr1==0 or self.sr1==self.write_sr[offset>=self.second]
             if self.fail_program:
                 return  # completion timeout with WEL still set
             self.wel=False

@@ -1,4 +1,5 @@
 #include "pios/bootctl.h"
+#include "boot/vita/board.h"
 /* Receive one bounded application into unpublished session storage. A ticket must
  * already be dispatched to the authenticated Arch peer before this module is called. */
 #include "pios/memory.h"
@@ -113,7 +114,7 @@ int pkg_receive(uint32_t ticket, const char *name, int update, const char *msg)
         }
         int rc;
         if (!strcmp(name,"kernel")) {
-            if (!repo_enabled() || !update || size>1047040) return -EINVAL_;
+            if (!repo_enabled() || !update || size>SLOT_SIZE-AB_TRAILER) return -EINVAL_;
             rc=0;
         } else rc = bin_can_publish(name, update);
         if (rc)

@@ -3,6 +3,14 @@
 
 enum { FLASH_RO_BYTES = 0x400000, FLASH_RO_MAX_READ = 512 };
 
+#ifdef PIOS_NOR_V2
+#include "boot/vita/layout2.h"
+static inline int flash_ro_has_layout(const volatile uint32_t *map)
+{
+    /* nv_map also requires chip identity and the validated board profile. */
+    return vita_v2_layout(map);
+}
+#else
 /* Only aligned LE signature words. None of these addresses comes from
  * the image. Check the low header first, then both DRPS directories. */
 static inline int flash_ro_has_layout(const volatile uint32_t *map)
@@ -30,6 +38,8 @@ static inline int flash_ro_has_layout(const volatile uint32_t *map)
             return 0;
     return 1;
 }
+
+#endif
 
 /* PiOS resident stack and application buffers are in PSRAM.
  * Exclude controller memory, unassigned space and MMU tables. */

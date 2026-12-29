@@ -2,6 +2,13 @@
 
 /* Independent raw LZ4 blocks. No dictionary or history across boundaries.
  * Input and output sizes are capped by the linker and the RAM layout. */
+#ifdef PIOS_NOR_V2
+#define RAW_LIMIT 0x1c0000u
+#define INPUT_LIMIT 0x1c0000u
+#else
+#define RAW_LIMIT 0x180000u
+#define INPUT_LIMIT 0x100000u
+#endif
 typedef uint8_t byte;
 static unsigned length(const byte **p,const byte *end,unsigned n)
 {
@@ -33,7 +40,7 @@ static void copy(byte *dst,const byte *src,unsigned n)
 
 int decode_block(const byte *p,unsigned size,byte *start,unsigned capacity)
 {
-    if (!size || size>0x100000 || !capacity || capacity>0x180000) return 0;
+    if (!size || size>INPUT_LIMIT || !capacity || capacity>RAW_LIMIT) return 0;
     const byte *end=p+size;
     byte *out=start,*limit=start+capacity;
     while (p<end) {
@@ -69,7 +76,7 @@ int unpack(void)
         if (__blocks_end-p<8) return 0;
         unsigned size=le32(p),raw=le32(p+4);
         p+=8;
-        if (size>(unsigned)(__blocks_end-p) || raw>0x180000-offset) return 0;
+        if (size>(unsigned)(__blocks_end-p) || raw>RAW_LIMIT-offset) return 0;
         if (!decode_block(p,size,(byte *)(0x14000000u+offset),raw)) return 0;
         offset+=raw;
         p+=size;

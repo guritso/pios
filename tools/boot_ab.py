@@ -68,8 +68,14 @@ def release_id(text):
 def sign(payload, release, seed):
     if not 0 < release < 2**32 or not 0 < len(payload) <= END - START:
         raise ValueError("invalid release or kernel size")
+    if payload[4:12]==b"VITA4AB2":
+        raise ValueError("refusing to label a layout 2 kernel as layout 1")
+    return _sign_payload(b"VITA4AB1",payload,release,seed)
+
+
+def _sign_payload(magic,payload,release,seed):
     digest = hashlib.blake2b(payload, digest_size=32).digest()
-    message = HEADER.pack(b"VITA4AB1", release, len(payload), digest)
+    message = HEADER.pack(magic, release, len(payload), digest)
     signature = C.create_string_buffer(64)
     private, _ = keys(seed)
     library().crypto_eddsa_sign(signature, private, message, len(message))

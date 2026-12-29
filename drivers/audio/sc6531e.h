@@ -61,12 +61,20 @@ static const uint16_t factory_cal[18] = {
     0xbb80,0x840c,0x1200,0xe060,0x3d8d,0x2400,0x0012,0,0,
     0x1444,0x0040,0x0023,0,0xffff,0,0x2cd8,0x7e6c,0x3820
 };
+#ifdef PIOS_NOR_V2
+__attribute__((noinline,used))
+#endif
 static int supported_board(void)
 {
     if (platform != VITA_BOARD) return 0;
     const volatile uint32_t *f=nv_map();
     if (!flash_ro_has_layout(f)) return 0;
+#ifdef PIOS_NOR_V2
+    extern const uint16_t vita_audio[18];
+    const uint16_t *table=vita_audio;
+#else
     const volatile uint16_t *table=(const volatile uint16_t *)f + 0x91330/2;
+#endif
     for(unsigned i=0;i<18;++i) if(table[i]!=factory_cal[i]) return 0;
     return 1;
 }
