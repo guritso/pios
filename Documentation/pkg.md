@@ -146,8 +146,9 @@ Do not alternate package writes between the two layouts.
 For an optional signed multicall package, build app-coreutils in
 pios-repository, publish coreutils.elf through the normal signing workflow
 and use pkg -Sy coreutils. The aliases are listed in include/pios/coreutils.def.
-Removing the package restores the resident commands. Administrative commands
-and sh stay embedded. Test the package with PIOS_COREUTILS_ELF pointing to
+In the packed NOR build, head and tail require the signed coreutils package.
+Removing coreutils drops these two aliases and restores the other resident
+utilities. Administrative commands and sh stay embedded. Test the package with PIOS_COREUTILS_ELF pointing to
 the built ELF when running tests/repository.py.
 
 ### Signing key transition at catalog 120

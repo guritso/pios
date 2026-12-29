@@ -61,11 +61,37 @@ int bin_name_valid(const char *p)
             return 0;
     return 1;
 }
+#ifdef PIOS_NOR_BOOT
+static int package_only(const char *name)
+{
+    return !strcmp(name,"head") || !strcmp(name,"tail");
+}
+#endif
+
+static struct bin_image *coreutils_image(void)
+{
+    for (unsigned i=0;i<capacity;i++)
+        if (installed[i].image && !strcmp(installed[i].name,"coreutils"))
+            return installed[i].image;
+    return NULL;
+}
+
 const char *bin_name(unsigned pos)
 {
-    if (pos < SYSTEM_COUNT)
-        return system_names[pos];
-    pos -= SYSTEM_COUNT;
+#ifdef PIOS_NOR_BOOT
+    if (!coreutils_image()) {
+        for (unsigned i=0;i<SYSTEM_COUNT;i++) {
+            if (package_only(system_names[i])) continue;
+            if (!pos) return system_names[i];
+            pos--;
+        }
+    } else
+#endif
+    {
+        if (pos < SYSTEM_COUNT)
+            return system_names[pos];
+        pos -= SYSTEM_COUNT;
+    }
     for (unsigned i = 0; i < capacity; i++) {
         if (!installed[i].image)
             continue;
@@ -79,6 +105,9 @@ unsigned bin_inode(const char *path)
 {
     if (strncmp(path,"/bin/",5)) return 0;
     int system=system_index(path+5);
+#ifdef PIOS_NOR_BOOT
+    if (package_only(path+5) && !coreutils_image()) return 0;
+#endif
     if (system>=0)return (unsigned)system+1;
     for(unsigned i=0;i<capacity;i++)
         if(installed[i].image&&!strcmp(path+5,installed[i].name))return SYSTEM_COUNT+i+1;
@@ -98,8 +127,7 @@ struct bin_image *bin_lookup(const char *path)
         return &shell_image;
     }
     if (system > 0) {
-        /* Only the file and text utilities are supplied by this package.
-         * Keep their resident implementations available for recovery. */
+        /* A signed package can override utilities but never recovery controls. */
         static const char *const utilities[] = {
 #define UTILITY(name) #name,
 #include "pios/coreutils.def"
@@ -107,11 +135,13 @@ struct bin_image *bin_lookup(const char *path)
         };
         for (unsigned i=0; i<sizeof utilities/sizeof *utilities; ++i)
             if (!strcmp(n,utilities[i])) {
-                for (unsigned j=0; j<capacity; ++j)
-                    if (installed[j].image && !strcmp(installed[j].name,"coreutils"))
-                        return installed[j].image;
+                struct bin_image *image=coreutils_image();
+                if (image) return image;
                 break;
             }
+#ifdef PIOS_NOR_BOOT
+        if (package_only(n)) return NULL;
+#endif
         applet_image.data = apps_elf;
         applet_image.size = apps_elf_len;
         return &applet_image;

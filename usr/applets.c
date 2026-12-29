@@ -1000,7 +1000,10 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
         else for (char **v = environ; *v; v++) { put(*v); put("\n"); }
         break;
     }
-    case APP_head: case APP_tail: case APP_grep: case APP_wc:
+#ifndef PIOS_NOR_BOOT
+    case APP_head: case APP_tail:
+#endif
+    case APP_grep: case APP_wc:
         cmd_filter(app, argc, argv); break;
     case APP_stty: cmd_stty(argc, argv); break;
     case APP_file: cmd_file(argc, argv); break;
@@ -1373,6 +1376,9 @@ __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
 #else
         for (unsigned i = 0; i < APP_COUNT; ++i)
             if (str_eq(name, names[i])) {
+#ifdef PIOS_NOR_BOOT
+                if (i==APP_head || i==APP_tail) break;
+#endif
                 dispatch((enum applet)i, argc, argv, envp);
                 sys_exit(!success);
             }

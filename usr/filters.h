@@ -244,6 +244,9 @@ static int filter(int fd, enum applet app, unsigned count, const char *pattern, 
 
 static void cmd_filter(enum applet app, int argc, char **argv)
 {
+#ifdef PIOS_NOR_BOOT
+    if (app!=APP_grep && app!=APP_wc) { fail(-ENOENT_); return; }
+#endif
     unsigned count = 10;
     char mode = 0;
     const char *pattern = "";

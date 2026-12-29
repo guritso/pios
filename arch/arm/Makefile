@@ -148,7 +148,7 @@ $(SH_ELF): ../usr/shell_user.c ../usr/line_edit.h ../usr/cli.h ../usr/env.h ../i
 	$(CC) $(USER_FLAGS) $< ../usr/user_rt.c -o $@
 
 $(APP_ELF): ../usr/applets.c ../include/pios/sim.h ../usr/service_user.h ../usr/dirs.h ../include/pios/service.h ../usr/date_cli.h ../include/pios/clock.h ../include/pios/display.h ../usr/filters.h ../usr/monitor.h ../usr/pkg_cli.h ../include/pios/release.h ../usr/file_cli.h ../usr/applet_help.h ../usr/cli.h ../include/pios/applets.def $(USER_DEPS) | objdir
-	$(CC) $(USER_FLAGS) $< ../usr/user_rt.c -o $@
+	$(CC) $(USER_FLAGS) $(if $(filter 1,$(VITA_NOR)),-DPIOS_NOR_BOOT) $< ../usr/user_rt.c -o $@
 
 arm/app/sh_elf.o: $(SH_ELF) ../tools/embed.py | objdir
 	python3 ../tools/embed.py $(SH_ELF) arm/sh_elf.c sh_elf --elf
