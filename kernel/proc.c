@@ -3375,7 +3375,8 @@ __attribute__((noinline)) static void handle_other_syscall(struct trapframe *tf)
     case SYS_LIGHT: {
         unsigned n = tf->r[0];
         int rc = 0;
-        if (n == LIGHT_KEYPAD_READ || n == LIGHT_KEYPAD_WRITE)
+        if (n == LIGHT_KEYPAD_READ || n == LIGHT_KEYPAD_WRITE ||
+            n == LIGHT_KEYPAD_LEVEL_GET || n == LIGHT_KEYPAD_LEVEL_SET)
             rc = keylight_control(n, tf->r[1]);
         else if (platform == NATIVE_SIM)
             rc = -ENODEV_;

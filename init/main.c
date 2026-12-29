@@ -18,6 +18,7 @@
 #include "pios/layout.h"
 #include "pios/proc.h"
 #include "drivers/power/vibrator.h"
+#include "drivers/input/keylight.h"
 #include "drivers/bluetooth/bluetooth.h"
 #ifndef PIOS_PAN
 #include "net/bluetooth/channel.h"
@@ -245,6 +246,7 @@ int main(void)
     refresh(); /* Offer an actual startup frame; a busy LCD returns immediately. */
     fstab_boot();
     vibrator_init();
+    keylight_init();
 #ifdef PIOS_PAN
     if (ready) {
         service_register(&bluetooth_service);

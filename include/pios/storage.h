@@ -27,6 +27,8 @@ int sd_read_battery_policy(char *buf,unsigned capacity);
 int sd_write_battery_policy(const char *buf,unsigned count);
 int sd_read_vibrator_policy(char *buf,unsigned capacity);
 int sd_write_vibrator_policy(const char *buf,unsigned count);
+int sd_read_keylight_policy(char *buf, unsigned capacity);
+int sd_write_keylight_policy(const char *buf, unsigned count);
 int sd_read_display_policy(char *buf, unsigned capacity);
 int sd_write_display_policy(const char *buf, unsigned count);
 void fstab_boot(void);

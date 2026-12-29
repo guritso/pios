@@ -6,6 +6,7 @@
 #include "pios/proc.h"
 #include "pios/light.h"
 #include "keylight.h"
+#include "pios/storage.h"
 
 #define REG32(a) (*(volatile uint32_t *)(uintptr_t)(a))
 enum {
@@ -57,12 +58,41 @@ static int write_checked(unsigned *previous, unsigned next)
     return 0;
 }
 
-/* Only a light enabled by the input policy is owned by its timeout.
- * Explicit commands and notification writers take ownership on success;
- * an already-lit inherited or manually controlled sink is left alone. */
+/* The inactivity deadline covers physical input, previews and any light
+ * left on at boot. Explicit commands and notifications take over on success. */
 enum { KEYLIGHT_TIMEOUT_MS = 5000, KEYLIGHT_RETRY_MS = 1000 };
 static unsigned last_active, off_delay;
-static int automatic, held;
+static int held, loaded;
+static unsigned preferred = KEYLIGHT_STOCK_LEVEL, owned_levels;
+
+static void load_level(void)
+{
+    if (loaded) return;
+    loaded = 1;
+    char data[2];
+    int n = sd_read_keylight_policy(data, sizeof data);
+    if ((n == 1 || (n == 2 && data[1] == '\n')) &&
+        data[0] >= '0' && data[0] <= '0' + KEYLIGHT_STOCK_LEVEL)
+        preferred = data[0] - '0';
+    else if (n != -ENOENT_)
+        klog("keylight", "policy", n < 0 ? errno_text(n) : "invalid level");
+}
+
+static void arm_timeout(unsigned level)
+{
+    owned_levels = 1u << (level - 1);
+    last_active = uptime_ms;
+    off_delay = KEYLIGHT_TIMEOUT_MS;
+}
+
+void keylight_init(void)
+{
+    if (platform != VITA_BOARD) return;
+    load_level();
+    unsigned v;
+    if (!read_kpled(&v) && !(v & POWER_DOWN))
+        arm_timeout(1 + (v >> 12));
+}
 
 static int set_level(unsigned v, unsigned level)
 {
@@ -79,6 +109,32 @@ static int set_level(unsigned v, unsigned level)
 
 int keylight_control(unsigned op, unsigned level)
 {
+    if (op == LIGHT_KEYPAD_LEVEL_GET || op == LIGHT_KEYPAD_LEVEL_SET) {
+        if (platform != VITA_BOARD) return -ENODEV_;
+        if (op == LIGHT_KEYPAD_LEVEL_SET && level > KEYLIGHT_STOCK_LEVEL) return -EINVAL_;
+        load_level();
+        if (op == LIGHT_KEYPAD_LEVEL_GET) return (int)preferred;
+        int rc;
+        if (level != preferred) {
+            char data[2] = { (char)('0' + level), '\n' };
+            rc = sd_write_keylight_policy(data, sizeof data);
+            if (rc < 0) return rc;
+            preferred = level;
+        }
+        /* The preview uses the same deadline as physical input. Even a
+         * lost readback after enable must leave a cleanup deadline. */
+        unsigned current;
+        rc = read_kpled(&current);
+        if (rc < 0) return rc;
+        rc = set_level(current, level);
+        unsigned previous = owned_levels;
+        if (level) arm_timeout(level);
+        else if (!rc) owned_levels = 0;
+        else arm_timeout(1 + (current >> 12));
+        /* On an uncertain write either current code can still be ours. */
+        if (rc) owned_levels |= previous;
+        return rc;
+    }
     if (op != LIGHT_KEYPAD_READ && op != LIGHT_KEYPAD_WRITE) return -EINVAL_;
     if (op == LIGHT_KEYPAD_WRITE && level > KEYLIGHT_STOCK_LEVEL) return -EINVAL_;
     if (platform != VITA_BOARD) return -ENODEV_;
@@ -87,7 +143,7 @@ int keylight_control(unsigned op, unsigned level)
     if (rc < 0) return rc;
     if (op == LIGHT_KEYPAD_READ) return (v & POWER_DOWN) ? 0 : (int)(1 + (v >> 12));
     rc = set_level(v, level);
-    if (!rc) automatic = 0;
+    if (!rc) owned_levels = 0;
     return rc;
 }
 
@@ -95,28 +151,29 @@ void keylight_activity(int active)
 {
     if (platform != VITA_BOARD) return;
     if (active) {
-        if (!held && !automatic) {
+        if (!held && !owned_levels && preferred) {
             unsigned v;
-            if (!read_kpled(&v) && (v & POWER_DOWN) &&
-                !set_level(v, KEYLIGHT_STOCK_LEVEL))
-                automatic = 1;
+            if (!read_kpled(&v) && (v & POWER_DOWN)) {
+                arm_timeout(preferred);
+                set_level(v, preferred);
+            }
         }
         held = 1;
-        if (automatic) {
+        if (owned_levels) {
             last_active = uptime_ms;
             off_delay = KEYLIGHT_TIMEOUT_MS;
         }
         return;
     }
-    if (held && automatic) last_active = uptime_ms;
+    if (held && owned_levels) last_active = uptime_ms;
     held = 0;
-    if (!automatic || uptime_ms - last_active < off_delay) return;
+    if (!owned_levels || uptime_ms - last_active < off_delay) return;
     unsigned v;
     if (!read_kpled(&v)) {
         /* Do not undo a change by another hardware owner. */
-        if ((v & POWER_DOWN) || (v & CURRENT) != (KEYLIGHT_STOCK_LEVEL - 1u) << 12 ||
+        if ((v & POWER_DOWN) || !(owned_levels & (1u << (v >> 12))) ||
             !set_level(v, 0)) {
-            automatic = 0;
+            owned_levels = 0;
             return;
         }
     }

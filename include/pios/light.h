@@ -13,6 +13,8 @@ enum {
     LIGHT_IDLE_STATE_READ,
     LIGHT_DISPLAY_PULSE, /* r1 percentage of normal brightness, r2 duration in ms. */
     LIGHT_IDLE_INHIBITOR_READ, /* PID actively inhibiting display inactivity, or 0. */
+    LIGHT_KEYPAD_LEVEL_GET, /* Saved intensity for physical keypresses. */
+    LIGHT_KEYPAD_LEVEL_SET, /* 0 disables automatic illumination. */
     KEYLIGHT_STOCK_LEVEL = 6 /* code 5: 5.4 mA nominal on this board */
 };
 

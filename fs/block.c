@@ -376,6 +376,10 @@ int sd_read_display_policy(char *buf,unsigned capacity)
 { return policy_read("display", display_policy_path,display_policy_bak,buf,capacity); }
 int sd_write_display_policy(const char *buf,unsigned count)
 { return policy_write("display",display_policy_path,display_policy_new,display_policy_bak,buf,count); }
+int sd_read_keylight_policy(char *buf,unsigned cap)
+{ return policy_read("keylight","1:/etc/pios/keylight.conf","1:/etc/pios/keylight.bak",buf,cap); }
+int sd_write_keylight_policy(const char *buf,unsigned count)
+{ return policy_write("keylight","1:/etc/pios/keylight.conf","1:/etc/pios/keylight.new","1:/etc/pios/keylight.bak",buf,count); }
 int sd_read_audio_policy(char *buf,unsigned cap)
 { return policy_read("audio","1:/etc/pios/audio.conf","1:/etc/pios/audio.bak",buf,cap); }
 int sd_write_audio_policy(const char *buf,unsigned count)
