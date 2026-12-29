@@ -29,7 +29,7 @@ def compose(stock, loader, a, b):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('out',type=Path)
-    parser.add_argument('--release',type=int,required=True)
+    parser.add_argument('--release',type=ab.release_id,required=True)
     parser.add_argument('--seed',type=Path,required=True)
     args = parser.parse_args()
     seed = args.seed.read_bytes()
@@ -38,7 +38,7 @@ def main():
     loader = (root/'loader.bin').read_bytes()
     if public not in loader:
         parser.error('loader key differs from signing key')
-    kernel = (root/'pios.bin').read_bytes()
+    kernel = (root/'zImage').read_bytes()
     image = ab.sign(kernel,args.release,seed)
     a = image.ljust(ab.END,b'\xff') + ab.ZERO*3
     if ab.library().ab_choose(a,ab.EMPTY,ab.SIZE,public,1)!=0:

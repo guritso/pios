@@ -167,10 +167,14 @@ class Reset(unittest.TestCase):
         assert ab.keys(cls.seed)[1] in cls.loader
         cls.stock=Path('backup/leitura1.bin').read_bytes()
         cls.kernel=(ROOT/'pios.bin').read_bytes()
+        cls.packed=(ROOT/'zImage').read_bytes()
+        syms=subprocess.check_output(['llvm-nm',ROOT/'packed.elf'],text=True)
+        cls.stub={row[2]:int(row[0],16) for line in syms.splitlines()
+                  if len(row:=line.split())==3}
 
     def fixture(self,full=False):
         stable=ab.sign(b'stable',1,self.seed).ljust(ab.END,b'\xff')+ab.ZERO*3
-        trial=ab.sign(self.kernel if full else b'trial',2,self.seed)
+        trial=ab.sign(self.packed if full else b'trial',2,self.seed)
         b=trial.ljust(ab.END,b'\xff')+ab.ZERO+b'\xff'*1024
         return compose(self.stock,self.loader,stable,b)
 
@@ -414,11 +418,39 @@ class Reset(unittest.TestCase):
         trial.parameters=board.parameters
         self.assertEqual(trial.boot(),(0x56414232|target,3))
 
+    def test_packed_rejection_and_rollback(self):
+        # A damaged transport never enters the decoder.
+        image=bytearray(self.fixture(True))
+        image[2*ab.SIZE+ab.START+2048]^=1
+        self.assertEqual(Board(image).boot(),(0x56414230,1))
+        # Model a signing/build error using a valid test signature over
+        # an invalid block length. The unconfirmed attempt must roll back.
+        broken=bytearray(self.packed)
+        off=self.stub['__blocks']-self.stub['packed_entry']
+        struct.pack_into('<I',broken,off,0xffffffff)
+        image[2*ab.SIZE:3*ab.SIZE]=ab.sign(bytes(broken),2,self.seed).ljust(ab.END,b'\xff')+ab.ZERO+b'\xff'*1024
+        board=Board(image)
+        self.assertEqual(board.boot(),(0x56414233,2))
+        board.cpu.ctl_remove_cache(RAM,RAM+len(broken))
+        board.cpu.emu_start(RAM,self.stub['packed_failure'],count=3000000)
+        self.assertEqual(board.cpu.reg_read(UC_ARM_REG_PC),self.stub['packed_failure'])
+        self.assertEqual(Board(board.flash).boot(),(0x56414230,1))
+
     def test_kernel_confirmation(self):
         board=Board(self.fixture(True))
         self.assertEqual(board.boot(),(0x56414233,2))
         cpu=board.cpu
-        self.assertEqual(cpu.mem_read(RAM,len(self.kernel)),self.kernel)
+        self.assertEqual(cpu.mem_read(RAM,len(self.packed)),self.packed)
+        handoff=cpu.mem_read(HANDOFF,128)
+        # Stop once in the relocated stub before returning to the same PC.
+        cpu.ctl_remove_cache(RAM,RAM+len(self.packed))
+        cpu.emu_start(RAM,self.stub['relocated'],count=2000000)
+        self.assertEqual(cpu.reg_read(UC_ARM_REG_PC),self.stub['relocated'])
+        cpu.emu_start(self.stub['relocated'],RAM,count=80000000)
+        self.assertEqual(cpu.reg_read(UC_ARM_REG_PC),RAM)
+        self.assertEqual(cpu.mem_read(HANDOFF,128),handoff)
+        self.assertTrue(cpu.mem_read(RAM,len(self.kernel))==self.kernel)
+
         symbols=subprocess.check_output(['llvm-nm',ROOT/'arm/pios.elf'],text=True)
         def addr(name):
             return int(next(l.split()[0] for l in symbols.splitlines() if l.endswith(' '+name)),16)

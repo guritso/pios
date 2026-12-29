@@ -376,20 +376,28 @@ $(VITA_OUT)/board_data.c: tools/embed.py tools/vita_board.py tools/bt_packet.py 
 vita-kernel: pan-deps build/pack_reloc $(VITA_OUT)/board_data.c | $(VITA_OUT)
 	install -D build/pack_reloc $(VITA_OUT)/pack_reloc
 	$(MAKE) -C $(VITA_OUT) $(ARM_FLAGS) PAN=1 VITA_NOR=1 all
-	python3 tools/check_ram.py $(VITA_OUT)/pios.bin $(VITA_OUT)/arm/pios.elf --nor
+	python3 tools/check_ram.py $(VITA_OUT)/pios.bin $(VITA_OUT)/arm/pios.elf
+	python3 tools/pack_nor.py $(VITA_OUT)
 
 .PHONY: check-nor-builtins
 check-nor-builtins: vita-kernel
 	$(PY) tests/nor_builtin.py $(VITA_OUT)
 	PIOS_ARM_BUILD=$(VITA_OUT) uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/shell_profiles.py
 
+.PHONY: check-nor-coreutils
+check-nor-coreutils: vita-kernel
+	$(MAKE) -C "$(PIOS_APPS)/coreutils" $(APP_FIXTURE) all
+	PIOS_ARM_BUILD=$(VITA_OUT) uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/nor_coreutils.py build/coreutils.elf
+
 .PHONY: check-vita-reset
 check-vita-reset: boot-ab vita-kernel
+	$(CC) $(FLAGS) -DHOST_TEST tests/nor_lz4.c boot/vita/packed/unpack.c -llz4 -o build/test-nor-lz4
+	build/test-nor-lz4
 	python3 -B tests/vita_install.py
-	@mkdir -p build-vita/test
-	PYTHONPATH=tools python3 -c 'import boot_ab; from pathlib import Path; Path("build-vita/test/pub").write_bytes(boot_ab.keys(bytes(range(32)))[1])'
-	$(MAKE) vita-loader AB_PUBLIC=build-vita/test/pub VITA_OUT=build-vita/test
-	$(PY) tests/vita_nor.py
+	@mkdir -p $(VITA_OUT)/test
+	PYTHONPATH=tools python3 -c 'import boot_ab; from pathlib import Path; Path("$(VITA_OUT)/test/pub").write_bytes(boot_ab.keys(bytes(range(32)))[1])'
+	$(MAKE) vita-loader AB_PUBLIC=$(VITA_OUT)/test/pub VITA_OUT=$(VITA_OUT)/test
+	VITA_OUT=$(VITA_OUT) $(PY) tests/vita_nor.py
 	$(PY) tests/splash_handoff.py $(VITA_OUT)
 
 .PHONY: vita-probe

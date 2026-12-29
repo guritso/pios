@@ -89,7 +89,7 @@ def run(args):
         raise ValueError('check input digest, image length and new output directory')
     if args.action == 'install':
         root = Path('build-vita')
-        template(stock, (root/'loader.bin').read_bytes(), (root/'pios.bin').read_bytes(),
+        template(stock, (root/'loader.bin').read_bytes(), (root/'zImage').read_bytes(),
                  args.public.read_bytes(), image)
     if args.action == 'restore' and image[:nor.NV] != stock[:nor.NV]:
         raise ValueError('restore requires an original backup')

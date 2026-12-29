@@ -79,7 +79,8 @@ def main():
         except SystemExit:pass
         else:raise AssertionError(("out of budget",n))
     raw,board,writable=image(ns.build)
-    print(f"Encoded A/B payload {len(raw)} B; {check_nor_size(len(raw))} B spare")
+    stored=(ns.build/"zImage").stat().st_size
+    print(f"Encoded A/B payload {stored} B; {check_nor_size(stored)} B spare")
     if ns.compare:
         old,oldboard,oldwritable=image(ns.compare)
         assert board is not None and oldboard==board,"board provisioning bytes changed"
