@@ -34,7 +34,7 @@ Hold SOS (matrix code `0x2b`, physical label not yet independently confirmed) an
 | 6 | Default window switcher binding when Desktop owns the graphical seat. The compositor receives the unreserved Fn chord; no application name is embedded in the driver. |
 | # | Lock/unlock the physical keypad. |
 
-Only the PC media controls require the opt-in [Arch companion](console-companion.md) over the existing authenticated SSH connection. SOS+0 needs the local package and a writable microSD, not a Bluetooth connection or PC. Holding 0 does not take additional shots. The keypad lock is an input guard, not authentication and not a lock on SSH.
+Only the PC media controls require the opt-in [desktop companion](console-companion.md) over the existing authenticated SSH connection. SOS+0 needs the local package and a writable microSD, not a Bluetooth connection or PC. Holding 0 does not take additional shots. The keypad lock is an input guard, not authentication and not a lock on SSH.
 
 At login the local userspace shell registers SOS+0 after sourcing its profiles.
 The default target is `/bin/screenshot`; set `export PIOS_FN0=/bin/other-app`

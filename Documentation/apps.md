@@ -66,7 +66,7 @@ The legacy `app-catalog` target below remains a development fixture set,
 not the signed package source or a release publish. Use the repository
 publisher for signed catalogs.
 
-## Install and test on Arch
+## Install and test from the host
 
 See [package operations](pkg.md) for query, removal, manager rollback,
 version metadata and compatibility aliases.
@@ -96,7 +96,7 @@ bridge must be loaded once before using self-update. Verification uses all 32 by
 Each invocation of `python3 tools/packages.py --out build/catalog
 hello=build/hello.elf` specifies the entire catalog. Set `PIOS_APP_CATALOG`
 in the bridge or emulator to select another directory. Downloads show received
-bytes, total bytes, and percentage on both the Vita and the Arch client.
+bytes, total bytes, and percentage on both the Vita and the host client.
 `pkg list` displays eight hexadecimal digits per digest, shortened to seven
 when needed to fit all entries in one 96-byte reply. Transfers use the full digest.
 The development catalog accepts four apps and a manager override up to
@@ -136,7 +136,7 @@ the ticket. The two terminals can wait concurrently. On the same terminal,
 wait for the foreground or cancel it before issuing another command. Ctrl+C
 interrupts it; on the handset, hold Dial then press 2, or tap the red key.
 This drops that PID's tickets, including an incomplete transfer. Work already
-started by the Arch gateway may finish there; PiOS rejects its late reply.
+started by the host gateway may finish there; PiOS rejects its late reply.
 
 Shell `ping status`, `net result/cancel ID` and `pkg status/cancel ID` are
 replaced by foreground output and Ctrl+C. `net` still reports the link.
@@ -156,7 +156,7 @@ Completion frames stay inside the bridge.
 
 ## Package trust
 
-The authenticated Arch is the publisher, not a third-party signer. The
+The authenticated host is the publisher, not a third-party signer. The
 host reads only files in a local manifest and checks length and BLAKE2b-256.
 The device accepts only matching live tickets, checks ordered chunks,
 size, full digest, and the ARM loader, then publishes atomically. On
@@ -180,7 +180,7 @@ measure physical Bluetooth throughput or validate a handset.
 
 ## Standalone bridge benchmark
 
-The kernel build and default catalog do not compile the benchmark. On Arch,
+The kernel build and default catalog do not compile the benchmark. On the host,
 run `PIOS_APP_CATALOG="$PWD/build/catalog" make -C ../pios-repository/apps/speedtest publish-dev` to add both packages to the current
 catalog. Publishing the default catalog again replaces that manifest.
 Run `make legacy-arm` and `make -C ../pios-repository/apps/speedtest check` for the isolated bridge test.
@@ -191,7 +191,7 @@ to replace an earlier version. No reboot is necessary for app-only changes.
 - `speedtest` downloads and installs or updates `/bin/linkdata` (32 KiB).
   The app reads the VITA uptime before submission and after completion.
   Its bytes/s include polling, storage, verification and installation.
-  The live Arch estimate uses client elapsed time. It can differ from the
+  The live host estimate uses client elapsed time. It can differ from the
   final ARM measurement. Run `linkdata` to verify the 24 KiB test pattern
   following the executable. Both packages use temporary installation slots.
 - With a signed repository, `speedtest catalog` measures one index download

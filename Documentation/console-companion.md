@@ -1,4 +1,4 @@
-# Vita console companion for Arch
+# Vita console companion for the Linux desktop
 
 Run the companion on the PC when the phone's **SOS+5** media-remote
 shortcuts should affect that PC. It uses the existing Bluetooth
@@ -7,12 +7,12 @@ PAN and OpenSSH connection. Nothing runs or listens on the PC by default.
 ## Start
 
 1. Connect the PiOS build that exposes `/proc/console-actions`. Use the same
-   Arch login and SSH destination/identity that you already use for the Vita.
+   desktop login and SSH destination/identity that you already use for the Vita.
    Verify the Vita's host key before first use and enroll it in your OpenSSH
    known hosts. This helper rejects unknown or changed host keys and never
    prompts for a password. An unlocked SSH agent or the existing login key
    must work.
-2. From the project checkout on the **Arch desktop**, run as your normal user:
+2. From the project checkout on the **Linux desktop**, run as your normal user:
 
 ~~~sh
 python3 tools/console_companion.py vita

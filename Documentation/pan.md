@@ -230,14 +230,14 @@ link. See the [physical regression](experiments/cm4-atlas/net-live/README.md#del
 
 ### Remote commands
 
-Replace the address below with the one reported by `bt status`.
+Replace `VITA_IP` with the address reported by `bt status`.
 
 ```sh
-ssh root@10.42.77.207 'uname'
-printf 'hello\n' | ssh -T root@10.42.77.207 'cat | cat'
-ssh root@10.42.77.207 'exit 37'
+ssh root@VITA_IP 'uname'
+printf 'hello\n' | ssh -T root@VITA_IP 'cat | cat'
+ssh root@VITA_IP 'exit 37'
 echo "$?"
-ssh -tt root@10.42.77.207 'top'
+ssh -tt root@VITA_IP 'top'
 ```
 
 An authenticated SSH exec request runs PiOS `sh -c` in /root. Use one
@@ -353,8 +353,8 @@ The USB startup message does not confirm a DHCP lease. Check `net` on tty1.
 
 ### Measuring PAN under display and SSH load
 
-Run `speedtest http://192.168.18.222:8080/speedtest-1m.bin` against a
-1 MiB file on the NAP host (adjust the address for your network). Repeat
+Run `speedtest http://HOST_IP:8080/speedtest-1m.bin` against a
+1 MiB file on the NAP host. Repeat
 with `DISPLAY=:0 torus` in a second terminal. Record the number of other
 SSH sessions and whether they run `top`. Compare `bt stats` before and after.
 TX full counts failed enqueue attempts, including retries. RX peak counts

@@ -4,7 +4,7 @@ The Linux [framebuffer device](https://docs.kernel.org/fb/framebuffer.html)
 inspired the device path and descriptor operations. PiOS uses RGB565 and a separate PiOS event ABI. The physical panel size is fixed, but the logical output and each application surface can use landscape or portrait dimensions. See [display.h](../include/pios/display.h)
 and the complete [sky app](../usr/app_sky.c).
 
-Run `make app-catalog` on Arch to build and replace the local demo catalog.
+Run `make app-catalog` on the host to build and replace the local demo catalog.
 Start `make emulator`, then run `pkg -S sky` and `sky` in PiOS. Focus the
 phone pane for Up and Down. OK or Enter exits. Other shells can still run commands.
 

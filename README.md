@@ -11,7 +11,10 @@ exercised in Unicorn ARM emulation. Drivers and cooperative tasks remain in
 the kernel. The physical VITA booted in RAM and responded over Bluetooth.
 PiOS does not implement a POSIX or Linux ABI.
 
-## Try it on Arch Linux
+## Try it on Linux
+
+No phone is needed. The emulator works on any Linux distribution with the
+dependencies listed under [Build and test](#build-and-test) (developed on Arch).
 
 ```sh
 make emulator
@@ -124,9 +127,9 @@ net
 get example
 ```
 
-The authenticated Arch gateway fetches an allowed HTTPS endpoint and returns up
+The authenticated host gateway fetches an allowed HTTPS endpoint and returns up
 to 96 printable ASCII bytes to the request's owning process. `get ip` queries
-api.ipify.org; `gsm status` queries NetworkManager on Arch. There is no internal
+api.ipify.org; `gsm status` queries NetworkManager on the host. There is no internal
 GSM modem driver yet. Requests print their results in the foreground; Ctrl+C
 cancels that command. Each terminal can run one foreground independently.
 See [job control and redirection](Documentation/sessions.md) for `&`,
@@ -159,7 +162,7 @@ Standalone installable app sources live in the sibling
 tests accept a separate app source path through `PIOS_APPS`. Native app
 builds do not publish packages automatically.
 
-Run `make app-catalog` on Arch. Then try these commands in PiOS.
+Run `make app-catalog` on the host. Then try these commands in PiOS.
 
 ```sh
 pkg -h
@@ -178,14 +181,14 @@ versions offline with `pkg -Q`.
 
 [Application inventory and package guide](Documentation/apps.md).
 
-For authenticated Arch-to-VITA throughput without filesystem writes, run
+For authenticated host-to-VITA throughput without filesystem writes, run
 `python3 tools/bt_bench.py --info` and then
 `python3 tools/bt_bench.py --window 16 --payload 448 --bytes 262144`
-on Arch. The bridge serves the benchmark exclusively for the duration
+on the host. The bridge serves the benchmark exclusively for the duration
 of that sample. See [Bluetooth diagnostics](Documentation/vita-iv.md#bredr-flow-control-and-throughput).
 
 For end-to-end package installation timing, publish the standalone apps with
-`PIOS_APP_CATALOG="$PWD/build/catalog" make -C ../pios-repository/apps/speedtest publish-dev` on Arch, then use `pkg install speedtest`
+`PIOS_APP_CATALOG="$PWD/build/catalog" make -C ../pios-repository/apps/speedtest publish-dev` on the host, then use `pkg install speedtest`
 and `speedtest` on PiOS. See [measurement modes](Documentation/apps.md#standalone-bridge-benchmark).
 
 ## Build and test
@@ -193,7 +196,11 @@ and `speedtest` on PiOS. See [measurement modes](Documentation/apps.md#standalon
 Install GNU Make, Clang, LLD, llvm-nm, llvm-objcopy, llvm-size, cc, Python 3,
 uv, curl, iputils, and dosfstools. uv obtains Unicorn, PyNaCl, and pygame-ce.
 The window uses Noto fonts. The firmware tests use fphelper with the
-spreadtrum_flash LZMA implementation.
+spreadtrum_flash LZMA implementation. Package names vary by distribution.
+
+Some checks need firmware dumped from your own device, which is not included.
+By default they are read from `~/Documentos/vita`; for the CM4 checks, pass
+`ROM=/path/to/cm4.rom.bin`.
 
 | Command | Result |
 | --- | --- |
@@ -212,10 +219,10 @@ spreadtrum_flash LZMA implementation.
 ## Boot the physical device in RAM
 
 Use the [PAN guide](Documentation/pan.md) to prepare the microSD and load the
-image. The established USB watcher takes `make queue-usb` for the next
+image. If the USB watcher is set up, it takes `make queue-usb` for the next
 attachment. A manual `make boot` requires exclusive USB access. The
 VITA's SSH server is reached over its PAN address after DHCP; SSH does not
-terminate on the Arch host. The load is volatile and leaves stock flash
+terminate on the computer that loaded it. The load is volatile and leaves stock flash
 untouched.
 
 ## Storage and diagnostics

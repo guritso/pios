@@ -11,11 +11,11 @@ cannot infer what zone a previously stored clock represented. The RTC has second
 SD card nor a network connection to read it. The kernel does not reset it
 at boot. The optional `timesync` user service (source in `pios-repository/apps/timesync`)
 can compare it with an NTP server in the background after boot.
-To set it from the Arch clock when wanted:
+To set it from the host clock when wanted:
 
     ssh root@ADDRESS "date -s $(date '+%F %T')"
 
-The value is sampled on Arch before SSH connects; connection latency is
+The value is sampled on the host before SSH connects; connection latency is
 not compensated. This copies the host's local time, not a time zone. There
 is no automatic daylight-saving adjustment. If timesync is enabled, use
 the same fixed offset as HTTPS to keep UTC conversion consistent.

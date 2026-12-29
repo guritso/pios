@@ -442,10 +442,10 @@ active. It is not encrypted: page contents can remain readable on the card
 after disabling swap. Activation and subsequent writes check key FAT
 consistency markers, but do not replace an offline filesystem check.
 
-### Persistent Arch USB queue
+### Persistent host USB queue
 
 The user service `pios-usb.service` runs the RAM-only Vita loader and
-Bluetooth bridge. On Arch, stage a compiled image with `make queue-usb`,
+Bluetooth bridge. On the host, stage a compiled image with `make queue-usb`,
 or run `sh tools/queue-usb.sh path/to/pios.bin --direct`. This atomically replaces
 the next image without interrupting the running Vita or restarting the
 service. Every load uses a private snapshot of the queued image.
@@ -483,7 +483,7 @@ traffic retains pacing. The 480-byte receive MTU fits a single 500-byte
 mailbox with H4, ACL and L2CAP headers. The TX path still uses 240 bytes.
 The chip's ACL buffer length does not establish its over-the-air packet type.
 
-On the connected Arch host, use the following commands.
+On the connected host, use the following commands.
 
 ```sh
 python3 tools/bt_bench.py --info
@@ -492,7 +492,7 @@ python3 tools/bt_bench.py --window 12 --payload 448 --bytes 65536
 
 The local diagnostic uses the same-UID bridge socket and measures one
 bounded stream at a time. It occupies the bridge during the sample.
-A random Arch payload is prepared before timing. Elapsed time includes
+A random host payload is prepared before timing. Elapsed time includes
 encryption, transport, ARM decryption and cumulative acknowledgments.
 No file is created on the phone. The receiver checks tags and contiguous
 offsets. An interrupted run must be restarted. `decrypt_ms` sums coarse

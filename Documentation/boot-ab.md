@@ -1,6 +1,6 @@
 # VITA IV signed A/B development boot
 
-This opt-in backend keeps two slots on the Arch filesystem. USB loads
+This opt-in backend keeps two slots on the host filesystem. USB loads
 the selected PAN kernel into VITA RAM using the existing FDL and host
 provisioning path. Leave the normal USB service unchanged for ordinary
 development. No tool in this flow programs the handset NOR.

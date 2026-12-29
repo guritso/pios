@@ -28,8 +28,8 @@ add `noauto` to the entry or remove that entry from the table.
 
 PiOS follows the field layout of [Linux fstab(5)](https://man7.org/linux/man-pages/man5/fstab.5.html).
 Its fixed volume layout supports these three entries, once each. To prepare
-a multiline table on Arch, save it as `etc/fstab` at the root of the mounted
-card. Leave the Arch system's own `/etc/fstab` unchanged.
+a multiline table on a computer, save it as `etc/fstab` at the root of the mounted
+card. Leave the computer's own `/etc/fstab` unchanged.
 
 ```fstab
 # source        target  type  options        dump pass

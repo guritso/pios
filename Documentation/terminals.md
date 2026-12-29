@@ -11,15 +11,15 @@ ssh root@VITA_IP
 ```
 
 Verify the VITA host key before accepting it and enter the SD-provisioned
-password. Each connection spawns an independent ARM shell. The legacy Arch
+password. Each connection spawns an independent ARM shell. The legacy host
 terminal client is not needed. You may install [the example OpenSSH host
 entry](ssh-vita.conf) as an alias for the VITA's PAN address.
 Use `exit` or Ctrl+D to close a session.
 
 ## Emulator
 
-On Arch, install OpenSSH, OpenSSL, dosfstools, pkg-config and the libslirp
-development files. Start `make emulator`. The embedded terminal connects
+Install OpenSSH, OpenSSL, dosfstools, pkg-config and the libslirp
+development files (package names vary by distribution). Start `make emulator`. The embedded terminal connects
 automatically after DHCP, using the emulator's ephemeral credentials. Click
 the LCD or terminal panel to change keyboard focus. `make emu-console` also
 opens a separate OpenSSH session. OpenSSH uses a per-emulator configuration
@@ -31,7 +31,7 @@ on close. Password verification can take noticeably longer under ARM
 emulation than on the real VITA.
 
 The LCD window and keypad are independent of SSH. Closing the emulator
-stops its loopback gateway. No physical device or Arch SSH server is needed.
+stops its loopback gateway. No physical device or host SSH server is needed.
 Run `make check-emulator-ssh` for the LCD and SSH frontend smoke test.
 Run `make check-pan` for ARM guest and OpenSSH integration tests, including
 login, terminal I/O, network requests and package staging.

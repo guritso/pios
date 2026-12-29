@@ -161,10 +161,10 @@ For migration of a pre-120 legacy backup use --config with the corresponding
 old public-key configuration. Retain both public configurations and back
 up the current signing seed outside the checkout and the public directory.
 
-The Arch development publisher uses ~/.local/share/pios-repository and
+The development publisher on the host uses ~/.local/share/pios-repository and
 the user service pios-repository.service. Only public/ is served. The
-service binds to 192.168.18.222 on port 8080. The card's /etc/pkg.conf
-takes precedence over the kernel default. If the Arch address changes,
+service binds to the host's LAN address on port 8080 (set it for your network). The card's /etc/pkg.conf
+takes precedence over the kernel default. If the host address changes,
 update the service bind address and the device URL together.
 
 
