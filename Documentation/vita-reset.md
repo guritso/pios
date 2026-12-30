@@ -22,6 +22,12 @@ The ARM tests check register writes, GRAM data and command order. Only
 a battery-powered cold boot can validate key release and visible artifacts.
 Updating a kernel slot alone leaves the installed loader unchanged.
 
+In one battery-only cold boot on a layout 2 VITA IV with loader
+`46173a3`, the tester released Power as soon as the logo appeared.
+The handset stayed on and the right edge of the logo was clean.
+The loader reported 262 ms for the splash. PiOS 1.0.2 confirmed boot
+from slot A and accepted an SSH connection over Bluetooth PAN.
+
 ## Reset path and storage map
 
 1. The [reset stub](../boot/vita/reset.s) enters internal RAM. [Cold setup](../boot/vita/cold.c) configures the board's remap, clocks and static-memory controller, checks that the two halves of pSRAM are distinct, then moves the boot stage to `0x14280000`.
