@@ -129,11 +129,14 @@ class Layout(unittest.TestCase):
             (root/"original").write_bytes(self.stock)
             for name in ("first", "second"):
                 (root/name).write_bytes(self.current)
-            subprocess.run(tool+["sign",root/"seed","1",ROOT/"zImage",root/"stable"],check=True)
+            subprocess.run(tool+["sign",root/"seed","1.0.0",ROOT/"zImage",root/"stable"],check=True)
             command=tool+["compose",root/"original",root/"first",root/"second",
                           ROOT/"test/loader.bin",ROOT/"test/pub",root/"stable",root/"nor"]
             subprocess.run(command,check=True)
-            self.assertTrue((root/"nor").read_bytes()==self.fixture())
+            stable=layout.sign(self.packed,0xc0010000,self.seed)
+            self.assertEqual((root/"stable").read_bytes(),stable)
+            expected=layout.compose(self.stock,self.current,self.current,self.loader,self.public,stable)
+            self.assertTrue((root/"nor").read_bytes()==expected)
             self.assertNotEqual(subprocess.run(command,capture_output=True).returncode,0)
 
     def test_formats(self):
