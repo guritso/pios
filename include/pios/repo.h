@@ -1,7 +1,7 @@
 #pragma once
 /* Provision at build time. Empty URL selects the legacy development catalog.
  * Each signing key must belong to only one repository and ABI. */
-#define PIOS_REPO_URL "http://192.168.18.222:8080"
+#define PIOS_REPO_URL "http://pkg.guritso.qzz.io/stable"
 #define PIOS_REPO_PREVIOUS_KEY {\
     0xbb, 0x6d, 0x9d, 0xc8, 0x54, 0x8d, 0xeb, 0xc8, \
     0xa6, 0x08, 0x92, 0x2c, 0x17, 0x3e, 0x20, 0x99, \

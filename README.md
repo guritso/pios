@@ -28,6 +28,10 @@ On a physical VITA IV, four concurrent TCP streams to the M4 echo service return
 - **Storage that fits the hardware.** A FAT microSD backs persistent files. PiOS overlays device and process files, executable lookup and temporary storage. Without a usable card, the NOR image can reach the resident recovery shell. [Filesystem](Documentation/filesystem.md) · [Card-free boot](Documentation/local-session.md)
 - **Packages and boot.** The package manager verifies signed catalogs and packages. On a compatible, confirmed NOR installation, it can also stage a signed kernel update in the inactive A/B slot; a reboot tries the candidate without overwriting the running kernel. [Packages](Documentation/pkg.md) · [A/B boot](Documentation/boot-ab.md)
 
+## Package repository
+
+New builds use `http://pkg.guritso.qzz.io/stable` by default. Once connected, run `pkg -Sy` to verify and refresh the signed index, then `pkg -Sl` to list packages. A mirror saved on the microSD takes precedence. To switch an existing installation to the stable channel, run `pkg repo set http://pkg.guritso.qzz.io/stable` followed by `pkg -Sy`.
+
 ## Try it on Linux, without a phone
 
 From the repository root:
