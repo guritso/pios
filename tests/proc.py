@@ -93,6 +93,7 @@ def _compile(source, want_elf):
                 "-fuse-ld=lld",
                 "-Oz",
                 "-mthumb",
+                "-fomit-frame-pointer",  # r7 carries the SVC number
                 "-march=armv5te",
                 "-ffreestanding",
                 "-nostdlib",

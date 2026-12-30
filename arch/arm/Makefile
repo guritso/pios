@@ -150,7 +150,9 @@ APP_CFLAGS += -DPI_SD_READ_DMA=1 -DPI_SD_WRITE_TRIAL=1 -std=c99 -I.. -I../includ
 # slot. Optimize only these two accepted user programs, not the kernel,
 # external packages, signing paths or the board data.
 BUILTIN_OPT = $(if $(filter clang,$(COMPILER)),-Oz -DPIOS_BUILTIN_ELF,-Os)
-USER_FLAGS = $(if $(filter 1,$(PAN)),-DPIOS_PAN) $(BUILTIN_OPT) -mthumb -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector \
+# The Thumb SVC ABI uses r7 for syscall numbers. Keep it free on Clang
+# targets that otherwise reserve it as the frame pointer.
+USER_FLAGS = $(if $(filter 1,$(PAN)),-DPIOS_PAN) $(BUILTIN_OPT) -mthumb -fomit-frame-pointer -march=armv5te -ffreestanding -nostdlib -fno-pie -fno-stack-protector \
     -fno-asynchronous-unwind-tables -fno-unwind-tables -I../include \
     -Wl,-T,../arch/arm/user.ld -Wl,-e,_start -Wl,--gc-sections -Wl,-n -Wl,--strip-all
 arm/app/proc.o arm/app/pty.o: ../drivers/tty/pty.h ../include/pios/termios.h
