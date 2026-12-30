@@ -1,5 +1,6 @@
 /* The resident applet ELF. Every name runs in its own USR-mode process. */
 #ifdef PIOS_COREUTILS
+#define CLI_VERSION "1.0.1"
 #include "cli.h"
 #include "pios/bin.h"
 PIOS_PACKAGE_VERSION(CLI_VERSION);
@@ -1229,7 +1230,13 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
         else {
             unsigned mode = app == APP_lsblk ? 2 : argc == 2;
             if (app == APP_df && stream_output()) mode |= DISKS_WAIT;
-            display((int)svc3(SYS_DISKS, (uint32_t)(uintptr_t)cbuf, sizeof cbuf, mode));
+            int rc = svc3(SYS_DISKS, (uintptr_t)cbuf, sizeof cbuf, mode);
+#ifdef PIOS_COREUTILS
+            /* The package survives rollback to kernels without DISKS_WAIT. */
+            if (rc == -EINVAL_ && (mode & DISKS_WAIT))
+                rc = svc3(SYS_DISKS, (uintptr_t)cbuf, sizeof cbuf, mode & ~DISKS_WAIT);
+#endif
+            display(rc);
         }
         break;
     case APP_dmesg: case APP_logs:

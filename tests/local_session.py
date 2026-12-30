@@ -28,9 +28,9 @@ class BootFrames(Vita):
             self.boot_frames.append((owner, tuple(self.lines), bool(self.display_source and any(self.display_source))))
 
 
-def card_create(folder, config, packages=False, pending=0, package_files=None):
+def card_create(folder, config, packages=False, pending=0, package_files=None, *, fat32=False):
     card = folder / 'card.img'
-    subprocess.run(['mkfs.fat', '-C', '-F', '16', card, '16384'],
+    subprocess.run(['mkfs.fat', '-C', '-F', '32' if fat32 else '16', card, '65536' if fat32 else '16384'],
                    check=True, capture_output=True)
     pub = None
     with PyFatFS(str(card)) as fs:

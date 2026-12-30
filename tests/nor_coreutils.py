@@ -15,7 +15,7 @@ with tempfile.TemporaryDirectory() as folder:
     root=Path(folder)
     for installed in (False,True):
         if installed:
-            card,key=card_create(root,None,package_files=[('coreutils',sys.argv[1])])
+            card,key=card_create(root,None,package_files=[('coreutils',sys.argv[1])],fat32=True)
             with PyFatFS(str(card)) as fs:
                 fs.writebytes('/lines',b'first\nlast\n')
         else:
@@ -29,6 +29,9 @@ with tempfile.TemporaryDirectory() as folder:
             for name in ('head','tail'):
                 assert bool(lookup(b,name))==installed,name
             if installed:
+                b.command("df -h")
+                b.wait(lambda: "FS Size Used Free" in b.text())
+                assert "SD scan" not in b.text()
                 for command,expected in [('head','first'),('tail','last')]:
                     b.command(command+' -n 1 /lines')
                     b.wait(lambda:any(line[2]==expected for line in b.v.lines))
