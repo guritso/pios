@@ -37,11 +37,6 @@ arm/app/main.o arm/app/charger_trim.o: ../include/pios/charger.h
 include ../net/pan/sources.mk
 APP_CFLAGS += -DPIOS_PAN -I../net/pan
 vpath %.c ../net/pan ../net/ssh ../drivers/audio
-ifeq ($(PAN),0)
-# Unicorn calls the allocator directly by symbol, outside the LTO call graph.
-LFLAGS += -Wl,-u,malloc,-u,calloc,-u,realloc,-u,free
-endif
-
 ifeq ($(PAN_TEST),1)
 vpath %.c ../tests
 APP_OBJS1 += arm/app/pan_loop.o
