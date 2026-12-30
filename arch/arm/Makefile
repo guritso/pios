@@ -49,7 +49,7 @@ arm/app/mic.o arm/app/local_audio.o: ../drivers/audio/mic_hw_api.h
 arm/app/local_audio.o: ../drivers/audio/mic_hw.h
 arm/app/fd.o arm/app/proc.o arm/app/sched.o arm/app/main.o: ../include/pios/mic.h
 arm/app/audio.o: ../net/pan/a2dp_audio.h
-arm/app/local_audio.o: ../drivers/audio/sc6531e.h ../drivers/audio/boot_pmu_stock.h ../drivers/mtd/flash_ro.h ../drivers/mtd/nv.h
+arm/app/local_audio.o: ../include/pios/memory.h ../drivers/audio/sc6531e.h ../drivers/audio/boot_pmu_stock.h ../drivers/mtd/flash_ro.h ../drivers/mtd/nv.h
 arm/app/console.o arm/app/main.o arm/app/sched.o: ../include/pios/audio.h
 arm/app/a2dp_audio.o: APP_CFLAGS += $(PAN_FLAGS)
 arm/app/a2dp_audio.o arm/app/pan.o: ../net/pan/a2dp_audio.h ../include/pios/audio.h

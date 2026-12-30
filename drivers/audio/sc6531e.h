@@ -86,9 +86,18 @@ static unsigned nchanges, cal_active, phase, requested_mute, vbc_owned, restore_
 extern void clean_invalidate_dcache_range(void *start, void *end);
 /* Kernel-only, whole-cache-line fragments. Mono shares the first source;
    interleaved stereo needs two independent, fixed DAC DMA destinations. */
-static int16_t dma_pcm[2][BLOCK_SAMPLES] __attribute__((aligned(32)));
+#define PERIOD_MAX (4u*BLOCK_SAMPLES)
+#define DMA_IRQ (1u<<31)
+#define DMA_ENABLE 0x12u /* block done and configuration error */
+struct period {
+    int16_t lane[2][PERIOD_MAX];
+    unsigned frames, samples;
+};
+_Static_assert(sizeof(struct period)<=PAGE_SIZE,"period must fit a pinned page");
+static struct period *periods[2];
 static struct {
     unsigned owned, gate_changed, busy, faulted, cadence, armed_ms;
+    unsigned active, prepared, irq_owned, error;
     unsigned saved[2][6], route[2];
 } dmap;
 static uint16_t before_cal[18];
@@ -273,10 +282,7 @@ static void maybe_drop_dma_gate(void)
 }
 static int acquire_dma(void)
 {
-    uintptr_t p=(uintptr_t)dma_pcm;
     if(dmap.faulted || dmap.owned) return -EBUSY_;
-    if(p<0x14000000u || p+sizeof dma_pcm>0x14374000u || (p&31))
-        return -EIO_;
     if(!(READ32(DMAGATE)&1u)) {
         WRITE32(DMAGATE+0x1000,1);
         if(!(READ32(DMAGATE)&1u)) return -EIO_;
@@ -298,6 +304,16 @@ static int acquire_dma(void)
             goto busy;
         for(unsigned k=0;k<6;++k) dmap.saved[i][k]=READ32(ch+doff[k]);
     }
+    for(unsigned i=0;i<2;i++){
+        periods[i]=(struct period *)page_alloc_for(MEM_AUDIO);
+        if(!periods[i]){
+            if(i) page_free((uintptr_t)periods[0]);
+            maybe_drop_dma_gate();
+            return -ENOMEM_;
+        }
+    }
+    period_frames=BLOCK_SAMPLES*(stream_rate>=44100?4u:stream_rate>=22050?2u:1u);
+    dmap.active=dmap.prepared=dmap.error=0;
     dmap.owned=1;
     for(unsigned i=0;i<2;++i) WRITE32(request(i),3+i);
     if(READ32(request(0))!=3 || READ32(request(1))!=4) return -EIO_;
@@ -348,30 +364,76 @@ static void release_dma(void)
             WRITE32(ch+12,dmap.saved[i][1]&0x13);
             WRITE32(ch+8,dmap.saved[i][0]&~1u);
         }
+        for(unsigned i=0;i<2;i++) page_free((uintptr_t)periods[i]);
         dmap.owned=0;
     }
     maybe_drop_dma_gate();
 }
 
-static int dma_status(uint32_t now)
+/* Standard DMA channels have no WRAP or linked-list mode. The block
+ * interrupt advances a two-period software ring. Each fragment remains
+ * paced by a real VBC request. Never publish a partly filled period. */
+static void arm_period(uint32_t now)
+{
+    struct period *p=periods[dmap.active];
+    for(unsigned i=0;i<2;i++) {
+        uint32_t ch=channel(i);
+        WRITE32(ch+12,DMA_W1C|DMA_ENABLE);
+        WRITE32(ch+16,(uint32_t)(uintptr_t)p->lane[stream_channels==2 && !i]);
+        WRITE32(ch+20,VBC+(i?0u:4u));
+        WRITE32(ch+24,0x50300000u|BLOCK_SAMPLES*2);
+        WRITE32(ch+28,p->frames*2);
+    }
+    if(!(READ32(0x80000008u)&DMA_IRQ)){
+        WRITE32(0x80000008u,READ32(0x80000008u)|DMA_IRQ);
+        dmap.irq_owned=1;
+    }
+    dmap.armed_ms=now;
+    dmap.busy=1;
+    ++pathdiag.armed;
+    ++diag.blocks;
+    diag.sent+=p->samples;
+    WRITE32(channel(0)+8,0x30001);
+    WRITE32(channel(1)+8,0x30001);
+}
+
+/* SVC masks IRQs. Both trap and scheduler call this same retirement path.
+ * If only one lane has finished, mask its done interrupt without clearing
+ * the raw latch. The other lane will interrupt separately. */
+static int retire_period(uint32_t now,int irq)
 {
     if(!dmap.busy) return 0;
-    uint32_t a=READ32(channel(0)+12),b=READ32(channel(1)+12);
-    pathdiag.ch0=a; pathdiag.ch1=b;
-    if((a|b)&DMA_RAW_ERR) {
-        klog("audio","DMA","configuration error"); return -EIO_;
+    unsigned a=READ32(channel(0)+12),b=READ32(channel(1)+12);
+    if(!((a|b)&(DMA_RAW_ERR|DMA_RAW_DONE))) return 0;
+    pathdiag.ch0=a;pathdiag.ch1=b;
+    if((a|b)&DMA_RAW_ERR){
+        WRITE32(channel(0)+12,0);
+        WRITE32(channel(1)+12,0);
+        dmap.error=1;
+        return 1;
     }
-    /* Both block-done latches and disabled channels are required. A raw
-       VBC IRQ, one DMA half, a timer, or a moving VBC cursor is not enough. */
-    if((a&b&DMA_RAW_DONE) && !((READ32(channel(0)+8)|READ32(channel(1)+8))&1u)) {
-        WRITE32(channel(0)+12,DMA_W1C); WRITE32(channel(1)+12,DMA_W1C);
-        dmap.busy=0; ++pathdiag.completed;
-        return 0;
+    if(!(a&b&DMA_RAW_DONE) || ((READ32(channel(0)+8)|READ32(channel(1)+8))&1u)){
+        if(a&DMA_RAW_DONE) WRITE32(channel(0)+12,0x10);
+        if(b&DMA_RAW_DONE) WRITE32(channel(1)+12,0x10);
+        return 1;
     }
-    if(now-dmap.armed_ms>=250) {
-        klog("audio","DMA","no paired DAC completion"); return -ETIMEDOUT_;
+    WRITE32(channel(0)+12,DMA_W1C);
+    WRITE32(channel(1)+12,DMA_W1C);
+    if(irq) ++dma_irqs; else ++dma_polled;
+    ++pathdiag.completed;
+    dmap.busy=0;
+    dmap.active^=1;
+    if(dmap.prepared){
+        dmap.prepared=0;
+        arm_period(now);
     }
-    return 0;
+    return 1;
+}
+
+__attribute__((noinline,used)) int audio_dma_irq(void)
+{
+    if(!dmap.busy || !(READ32(0x80000000u)&DMA_IRQ)) return 0;
+    return retire_period(HW_TIME(),1);
 }
 
 static void clear_banks(void)
@@ -554,10 +616,11 @@ static int hw_ready(void)
         if(bc<0) return bc;
         if(bc) dmap.cadence=1;
         observe_codec();
-        int dc=dma_status(now);
-        if(dc<0) return dc;
-        if(!dmap.cadence || dmap.busy || requested_mute) return 0;
-        dmap.cadence=0;
+        retire_period(now,0);
+        if(dmap.error) return -EIO_;
+        if(dmap.busy && now-dmap.armed_ms>=250) return -ETIMEDOUT_;
+        if(requested_mute || dmap.prepared) return 0;
+        if(!dmap.busy && !dmap.cadence) return 0;
         return 1;
     }
     if(phase==OFF || (int32_t)(now-due)<0) return 0;
@@ -619,38 +682,53 @@ static int hw_ready(void)
     }
 }
 
-static void hw_submit(const int16_t samples[BLOCK_SAMPLES], const int16_t *other)
+static void prepare_period(struct period *p)
 {
-    /* Original SMR DMA uses halfword source & destination, rising RAM
-       source and fixed DAC port, 320-byte hardware-request fragments.
-       One fragment per block here so close/mute never strand 100 ms. */
-    for(unsigned i=0;i<BLOCK_SAMPLES;++i) {
-        int s=samples[i];
-        dma_pcm[0][i]=(int16_t)s;
-        if(s) ++pathdiag.nz;
-        unsigned peak=(unsigned)(s<0?-s:s);
-        if(peak>pathdiag.peak) pathdiag.peak=peak;
-        if(other) {
-            int a=s;
-            s=other[i]; dma_pcm[1][i]=(int16_t)s;
+    unsigned stereo=stream_channels==2;
+    unsigned n=count<period_frames?count:period_frames;
+    unsigned gain=audio_pcm_gain;
+    p->samples=n;
+    p->frames=BLOCK_SAMPLES;
+    while(p->frames<n) p->frames+=BLOCK_SAMPLES;
+    if(n && n<p->frames && !draining) ++short_periods;
+    for(unsigned i=0;i<p->frames;i++) {
+        int a=0;
+        for(unsigned lane=0;lane<=stereo;lane++){
+            int s=0;
+            if(i<n){
+                s=audio_scale_pcm(*sample_at(rd),gain);
+                rd=(rd+1)&(capacity-1);
+            }
+            p->lane[lane][i]=(int16_t)s;
             if(s) ++pathdiag.nz;
-            peak=(unsigned)(s<0?-s:s); if(peak>pathdiag.peak) pathdiag.peak=peak;
-            if(a && !s) ++pathdiag.port0;
+            unsigned peak=(unsigned)(s<0?-s:s);
+            if(peak>pathdiag.peak) pathdiag.peak=peak;
+            if(!lane) a=s;
+            else if(a && !s) ++pathdiag.port0;
             else if(s && !a) ++pathdiag.port1;
             else if(a && a==s) ++pathdiag.same;
             else if(a && a==-s) ++pathdiag.opposite;
         }
     }
-    clean_invalidate_dcache_range(dma_pcm,dma_pcm+(other?2:1));
-    for(unsigned i=0;i<2;++i) {
-        uint32_t ch=channel(i);
-        WRITE32(ch+12,DMA_W1C);
-        WRITE32(ch+16,(uint32_t)(uintptr_t)dma_pcm[other && !i]);
-        WRITE32(ch+20,VBC+(i?0u:4u));
-        WRITE32(ch+24,0x50300000u|sizeof dma_pcm[0]);
-        WRITE32(ch+28,sizeof dma_pcm[0]);
+    count-=n;
+    for(unsigned i=0;i<=stereo;i++)
+        clean_invalidate_dcache_range(p->lane[i],p->lane[i]+p->frames);
+}
+
+static void pump_periods(void)
+{
+    if(!dmap.busy){
+        if(draining && !count && drain_zeros==2){
+            local_pcm_abort();
+            return;
+        }
+        if(draining && !count) ++drain_zeros;
+        dmap.cadence=0;
+        prepare_period(periods[dmap.active]);
+        arm_period(HW_TIME());
     }
-    WRITE32(channel(0)+8,0x30001);
-    WRITE32(channel(1)+8,0x30001);
-    dmap.armed_ms=HW_TIME(); dmap.busy=1; ++pathdiag.armed;
+    if(count>=period_frames || (draining && count)){
+        prepare_period(periods[dmap.active^1u]);
+        dmap.prepared=1;
+    }
 }

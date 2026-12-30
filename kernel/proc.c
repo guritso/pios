@@ -3956,6 +3956,7 @@ struct trapframe *trap_dispatch(struct trapframe *tf)
      * Shared display buffers are never touched here. */
     int io_done = tf->kind == TRAP_IRQ && display_irq();
 #ifdef PIOS_PAN
+    if (tf->kind == TRAP_IRQ && audio_dma_irq()) io_done = 1;
     if (tf->kind == TRAP_IRQ && pan_mail_irq()) io_done = 1;
 #endif
 #ifdef PIOS_PAN

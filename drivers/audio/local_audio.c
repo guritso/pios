@@ -4,19 +4,20 @@
 #include <stdio.h>
 #include <string.h>
 #include "pios.h"
+#include "pios/layout.h"
 #include "pios/proc.h"
 #define PIOS_AUDIO_DRIVER 1
 #include "pios/audio.h"
 #include "local_audio.h"
 
 #define BLOCK_SAMPLES 160u
-#define QUEUE_SAMPLES 1024u
+#include "pios/memory.h"
 
 /* Separate the scheduler-facing stream from the actual board writes so
    tests can inject explicit DAC-completion events without claiming sound. */
 static int hw_start(int mute);
 static int hw_ready(void);
-static void hw_submit(const int16_t samples[BLOCK_SAMPLES], const int16_t *other);
+static void pump_periods(void);
 static void hw_mute(int on);
 static void hw_stop(void);
 static const char *hw_stage(void);
@@ -45,7 +46,36 @@ static int audio_pmu_boot_report(char *out, unsigned cap)
 
 static unsigned rd, count;
 static unsigned stream_channels=1, stream_rate=AUDIO_RATE;
-static int16_t ring[QUEUE_SAMPLES];
+/* Pinned kernel pages, never user mappings or swap. Allocate the queue
+ * on first write, after format negotiation. Keep at least 64 ms of PCM. */
+#define PAGE_SAMPLES (PAGE_SIZE / 2u)
+static int16_t *ring[4];
+static unsigned capacity;
+static int queue_init(void)
+{
+    unsigned n=1024;
+    while(n*1000u < 64u*stream_rate*stream_channels) n*=2;
+    for(unsigned i=0;i*PAGE_SAMPLES<n;i++){
+        ring[i]=(int16_t *)page_alloc_for(MEM_AUDIO);
+        if(!ring[i]){
+            while(i) page_free((uintptr_t)ring[--i]);
+            return -ENOMEM_;
+        }
+    }
+    capacity=n;
+    return 0;
+}
+static void queue_release(void)
+{
+    for(unsigned i=0;i*PAGE_SAMPLES<capacity;i++)
+        page_free((uintptr_t)ring[i]);
+    capacity=0;
+}
+static int16_t *sample_at(unsigned i)
+{
+    return ring[i/PAGE_SAMPLES]+i%PAGE_SAMPLES;
+}
+static unsigned dma_irqs, dma_polled, period_frames, short_periods;
 /* Last stream remains inspectable after close or remote hangup. These
    counters never imply acoustic output; sent means submitted to the DAC. */
 static struct audio_diag {
@@ -83,6 +113,7 @@ unsigned local_pcm_snapshot(char *out, unsigned cap)
         "dacpos=%x max=%u moves=%u wraps=%u fast=%u invalid=%u dt_ms=%u irq_before=%u after=%u\n"
         "size=%x ctrl=%x irqen=%x dac=%x channels=%u rate=%u\n"
         "cadence valid=%u ms=%u\n"
+        "period=%u irq31=%u polled=%u partial=%u\n"
         "dma=%u/%u nz=%u peak=%u irq3=%x irq4=%x\n"
         "iis=%x hp=%x sel=%x path=%x dg=%x fifo=%x moves=%u ov=%x pa=%x\n"
         "sdm=%x vbarm=%x loop=%x\n"
@@ -96,6 +127,7 @@ unsigned local_pcm_snapshot(char *out, unsigned cap)
         clkdiag.invalid, clkdiag.period_ms, clkdiag.irq0, clkdiag.irq1,
         clkdiag.bank_size, clkdiag.control, clkdiag.irq_enable, clkdiag.dac_config, stream_channels, stream_rate,
         clkdiag.valid_wraps,clkdiag.valid_ms,
+        period_frames,dma_irqs,dma_polled,short_periods,
         pathdiag.completed, pathdiag.armed, pathdiag.nz, pathdiag.peak,
         pathdiag.ch0, pathdiag.ch1, pathdiag.iis, pathdiag.hp, pathdiag.sel,
         pathdiag.path, pathdiag.gain, pathdiag.fifo, pathdiag.fifo_moves,
@@ -152,6 +184,7 @@ __attribute__((noinline,used)) int local_pcm_open(int pid, int mute)
     diag = (struct audio_diag){.last_pid = (unsigned)pid, .stage = "open"};
     clkdiag = (struct dac_clock_diag){0};
     pathdiag = (struct audio_path_diag){0};
+    dma_irqs=dma_polled=short_periods=0;
     stream_rate=AUDIO_RATE;
     stream_channels=1;
     muted=!!mute;
@@ -198,6 +231,7 @@ __attribute__((noinline,used)) void local_pcm_abort(void)
         hw_stop();
     }
     diag.discarded += count;
+    queue_release();
     owner=draining=0;
     rd=count=0;
 }
@@ -230,14 +264,15 @@ long local_pcm_write(const void *pcm, unsigned bytes)
         diag.discarded+=bytes/frame_bytes;
         return bytes;
     }
-    unsigned n = bytes / frame_bytes, room = QUEUE_SAMPLES/ch - count;
+    if(!capacity && queue_init()<0) return -ENOMEM_;
+    unsigned n = bytes / frame_bytes, room = capacity/ch - count;
     if (!room) { ++diag.full; return -EAGAIN_; }
     if (n > room) n = room;
     const uint8_t *p = pcm;
-    unsigned pos = (rd + count*ch) & (QUEUE_SAMPLES - 1);
+    unsigned pos = (rd + count*ch) & (capacity - 1);
     for (unsigned i=0; i<n*ch; ++i) {
-        ring[pos] = (int16_t)(p[2*i] | ((unsigned)p[2*i+1] << 8));
-        pos = (pos + 1) & (QUEUE_SAMPLES - 1);
+        *sample_at(pos) = (int16_t)(p[2*i] | ((unsigned)p[2*i+1] << 8));
+        pos = (pos + 1) & (capacity - 1);
     }
     count += n;
     diag.accepted += n;
@@ -262,30 +297,12 @@ __attribute__((noinline,used)) void local_pcm_poll(void)
         rd = count = 0;
         hw_stop();
         fault = ready;
+        queue_release();
         draining=0;
         klog("audio", "playback", "device did not become ready");
         return;
     }
-    /* A bank-ready event also confirms the previous paired DMA completed. */
-    if (draining && !count && drain_zeros==2) {
-        local_pcm_abort();
-        return;
-    }
-    int16_t samples[BLOCK_SAMPLES], right[BLOCK_SAMPLES];
-    unsigned stereo=stream_channels==2;
-    unsigned n = count < BLOCK_SAMPLES ? count : BLOCK_SAMPLES;
-    if (draining && !n) ++drain_zeros;
-    unsigned gain=audio_pcm_gain;
-    for (unsigned i=0; i<n; ++i) {
-        samples[i] = audio_scale_pcm(ring[rd],gain);
-        rd = (rd + 1) & (QUEUE_SAMPLES - 1);
-        if(stereo) {right[i]=audio_scale_pcm(ring[rd],gain); rd=(rd+1)&(QUEUE_SAMPLES-1);}
-    }
-    for (unsigned i=n; i<BLOCK_SAMPLES; ++i) {samples[i]=0;if(stereo) right[i]=0;}
-    count -= n;
-    hw_submit(samples,stereo?right:0);
-    ++diag.blocks;
-    diag.sent += n;
+    pump_periods();
 }
 
 void local_pcm_mute(int on)

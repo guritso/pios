@@ -27,6 +27,7 @@ int audio_set_rate(int pid, unsigned rate);
 int audio_set_channels(int pid, unsigned channels);
 void audio_boot_pmu_init(void);
 void audio_poll(void);
+int audio_dma_irq(void);
 void audio_shutdown(void);
 int audio_owned_by(int pid);
 void audio_toggle_mute(void);

@@ -49,6 +49,9 @@ try:
     control_history=[]
     cpu_nonzero=[]
     submitted=[]
+    offsets=[0,0]
+    enables=[0,0]
+    cursor=[0]
     def dma_write(cpu,access,a,size,val,data):
         if a==GATE+0x1000: v.put(GATE,word(GATE)|val)
         elif a==GATE+0x2000: v.put(GATE,word(GATE)&~val)
@@ -56,12 +59,16 @@ try:
             if a==ch+8:
                 armed[i]=bool(val&1)
                 if armed[i]:
+                    offsets[i]=0
                     addr=word(ch+16)
                     assert 0x14000000<=addr and addr+320<=0x14374000 and addr%32==0,hex(addr)
-                    assert (word(ch+20),word(ch+24),word(ch+28))==(VBC+(4 if i==0 else 0),0x50300140,320)
+                    assert (word(ch+20),word(ch+24))==(VBC+(4 if i==0 else 0),0x50300140)
+                    assert word(ch+28) in (320,640,960,1280)
+                    assert enables[i]==0x12
                     assert val==0x30001 and word(requests[i])==3+i and word(GATE)&1
                     submitted.append((i,addr))
             elif a==ch+12:
+                enables[i]=val&0x13
                 dma_status[i]&=~((val>>16)&0x1f00)
             elif a==ch: dirty_pause[i]=bool(val&1)
     def dma_read(cpu,access,a,size,val,data):
@@ -75,11 +82,18 @@ try:
         for i,ch in enumerate(channels):
             if not armed[i] or not allow_transfer[i]: continue
             assert word(ch+8)&1 and word(VBC+0x18)&0xe000==0xe000
-            addr=word(ch+16)
+            addr=word(ch+16)+offsets[i]
             samples[(word(ch+20)-VBC)//4].extend(struct.unpack('<160H',v.cpu.mem_read(addr,320)))
+            offsets[i]+=320
+            if offsets[i]<word(ch+28): continue
             armed[i]=False
             dma_status[i]|=0x300
             v.put(ch+8,word(ch+8)&~1)
+            if enables[i]&2:
+                v.put(0x80000000,1<<31)
+                assert v.call('audio_dma_irq')==1
+                v.put(0x80000000,0)
+                assert not (enables[i]&2 and dma_status[i]&512)
     def write(cpu,access,a,size,val,data):
         if a==VBC+0x18 or a==0x82001414:
             control_history.append((a,val))
@@ -109,7 +123,9 @@ try:
     def poll(ms):
         now[0]=ms
         v.call('audio_poll')
-        device_transfers()
+        curr=word(VBC+0x20)&255
+        if curr<cursor[0]: device_transfers()
+        cursor[0]=curr
     def press(k):
         matrix_sample(v, [18] if k > 0 else [], now[0], 1 if k > 0 else 16)
     def abort_stream():
@@ -293,6 +309,48 @@ try:
         abort_stream();v.call('free',pcm)
         assert word(GATE)==0 and not any(map(word,requests))
     print('ARM: all six documented rates, actual stereo DMA fragments and rate lock.')
+
+    # Two complete periods without a scheduler pass. Only DMA IRQs run
+    # between requests. Distinct PCM detects a stale or overwritten bank.
+    free=v.call('page_free_count')
+    start()
+    assert v.call('audio_set_rate',7,48000)==0
+    poll(5);poll(10)
+    pcm=v.call('malloc',8192);assert pcm
+    waves=list(range(4096))
+    v.cpu.mem_write(pcm,struct.pack('<4096h',*waves))
+    assert v.call('audio_write',pcm,8192)==8192
+    assert v.call('page_free_count')==free-4
+    samples[0].clear();samples[1].clear()
+    pos(144);poll(13);pos(32);poll(14)
+    first=word(channels[0]+16)
+    for _ in range(7): device_transfers()
+    assert samples[0]==samples[1]==waves[:1280]
+    assert word(channels[0]+16)!=first
+    pos(144);poll(39);pos(32);poll(40)
+    assert word(channels[0]+16)==first
+    abort_stream();v.call('free',pcm)
+    assert v.call('page_free_count')==free
+    print('PASS ARM: IRQ-only period switch, cyclic reuse and audio page release.')
+
+    # Exhaust the real page allocator at each acquisition boundary.
+    # A partial allocation must not leak a page or leave a channel owned.
+    held=[]
+    while v.call('page_free_count')>1:
+        held.append(v.call('page_alloc'))
+    assert v.call('audio_open',7)==2**32-12
+    assert v.call('page_free_count')==1 and not any(map(word,requests))
+    for _ in range(2): v.call('page_free',held.pop())
+    start()
+    assert v.call('audio_set_rate',7,48000)==0
+    assert v.call('audio_write',v.buffer,320)==2**32-12
+    assert v.call('page_free_count')==1
+    v.call('page_free',held.pop())
+    assert v.call('audio_write',v.buffer,320)==320
+    abort_stream()
+    for page in held: v.call('page_free',page)
+    assert v.call('page_free_count')==free
+    print('PASS ARM: allocation failure, retry and release under pressure.')
 
     # Close drains queued PCM, plus two zero banks for the hardware tail.
     start();poll(5);poll(10)
