@@ -20,6 +20,28 @@ Use `AUDIOIO_SET_CHANNELS` (1 or 2) and `AUDIOIO_SET_RATE` (8, 16, 22.05, 32, 44
 
 The [local driver](../drivers/audio/local_audio.c) feeds paired 160-sample/channel DAC banks by DMA; mono is duplicated. Stereo samples on separate DAC lanes do not imply the handset has two speakers. Playback and [microphone capture](microphone.md) cannot own the local analog codec at the same time. [A2DP](a2dp-audio.md) is independent of that codec.
 
+## Local PCM periods
+
+The SC6531E standard DMA channels 3 and 4 use fragment requests. Each
+VBC request transfers 160 samples per lane. The driver cycles between
+two pinned pages, grouping one, two or four fragments per period depending
+on the rate. The standard channel format lacks hardware address wrap
+(SC6531E device specification §5.7.4.2). IRQ31 retires the active period
+only after both channel completions, then arms the prepared period.
+Only the scheduler fills and cleans the inactive page. It also processes
+pending completions when IRQ delivery was delayed by kernel work.
+
+The stream allocates two pages for DMA and one to four pages for the
+software queue on first write. The queue holds at least 64 ms with the
+supported formats. A normal stop releases all pages. If the DMA pause
+cannot be confirmed, the driver retains the DMA pages to prevent reuse.
+
+In `audio status`, `period` counts frames per full period, `irq31` and
+`polled` count paired completions handled through each path. `partial`
+counts nonempty short periods padded before close, including short effects.
+The VBC cursor is sampled separately. Its `fast` counter is a diagnostic
+of observed wrap intervals, not a count of lost samples.
+
 On this board, digital DMA completion alone did not establish audible sound. The driver requires a one-time, board-checked [analog power/clock initialization](../drivers/audio/boot_pmu_stock.h) before using the factory Normal speaker path. Failure keeps the local backend unavailable, not the entire OS. Credit to [LoS-OS's SC6531 audio work](https://github.com/kahurangitama/losos/blob/d0b022e4725ba8e5a870c6407f658feaf345488e/docs/AUDIO.md) for identifying the cold-boot dependency.
 
 ## What was verified
@@ -27,3 +49,21 @@ On this board, digital DMA completion alone did not establish audible sound. The
 Speech at 8 kHz mono was heard on one VITA IV through **both** its speaker and a paired Linux A2DP sink, switching back to the speaker without reboot. The local run accepted 103,863 samples, completed 657/657 paired DMA fragments and reported no PCM error; these counters support, but do not replace, the listening check. Other accepted rates have register-model coverage, not individual acoustic validation.
 
 `make check-audio` runs ARM register tests, a host routing fixture and an SBC encode/decode fixture (requires libsbc development files). `make check-peripherals` also exercises persisted volume/mute behavior. Neither command plays audio on a handset.
+
+### Physical run on layout 2, kernel 1.0.3
+
+The signed test image booted and confirmed in B with 1.0.2 retained in A.
+At 25% speaker volume the same local Pingo input produced 359,760 samples
+at 24 kHz (PCM fingerprint 4046363474) on both versions. On 1.0.3 all
+719,520 interpolated samples reached the DMA submission path, with
+1,127 paired completions (65 in IRQ31 and 1,062 in scheduler context),
+no partial periods before drain and no reported error. The observed
+cursor interval sum changed from 17,123 ms to 14,850 ms for 14,990 ms
+of source audio. This sum excludes rejected intervals and is not a
+wall-clock measurement.
+
+Breakout Auto at 8 kHz closed with 20,992 samples submitted and no
+queued or discarded frames. All 3,241 paired transfers completed (2,614
+by IRQ31) with zero driver errors. Counts include silence between cues.
+The audio allocation in /proc/memstat dropped from 12 KiB to zero after
+drain. These counters do not measure audible distortion.
