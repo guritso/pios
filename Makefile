@@ -354,6 +354,7 @@ $(VITA_OUT)/ab_public.inc: FORCE_PUBLIC | $(VITA_OUT)
 	@cmp -s $@.new $@ || mv $@.new $@
 $(VITA_OUT)/stage.o: $(VITA_OUT)/ab_public.inc
 $(VITA_OUT)/nor.o: boot/vita/sfc_command.h boot/vita/sfc_poll.h boot/vita/sr_volatile.h vendor/fpdoom/fpdoom/sfc.h
+$(VITA_OUT)/cold.o $(VITA_OUT)/splash.o: boot/vita/early_adi.h
 $(VITA_OUT)/cold.o: vendor/fpdoom/fpdoom/init_sc6531e.h
 $(VITA_OUT)/splash.o: boot/vita/splash.h drivers/video/boot-logo-render.h drivers/video/boot-logo.h vendor/fpdoom/fpdoom/lcd_vita_iv.h
 $(VITA_OUT)/stage.o: boot/vita/splash.h

@@ -29,6 +29,9 @@ class Board:
         self.panel_id=panel_id
         self.panel_bytes=[]
         self.lcm_cmds=[]
+        self.display_on=[]
+        self.windows=[]
+        self.row_addr=[]
         self.in_window=False
         self.timer_reads=0
         self.panel_read=0
@@ -77,10 +80,15 @@ class Board:
     def lcm(self,cpu,access,addr,size,val,ctx):
         if addr==0x60000000:
             self.lcm_cmds.append(val)
+            if val==0x29:self.display_on.append(len(self.panel_bytes))
+            if val==0x2b:self.row_addr=[]
+            if val==0x2c:self.windows.append((bytes(self.row_addr),len(self.panel_bytes)))
             if val==0x04:self.panel_read=0
             self.in_window=val==0x2c
         elif self.in_window:
             self.panel_bytes.append(val&255)
+        elif self.lcm_cmds[-1:]==[0x2b]:
+            self.row_addr.append(val&255)
 
     def panel(self,cpu,access,addr,size,val,ctx):
         response=self.panel_id.to_bytes(4,"big")
@@ -168,7 +176,7 @@ class Reset(unittest.TestCase):
         cls.seed=bytes(range(32))
         cls.loader=(ROOT/'test/loader.bin').read_bytes()
         assert ab.keys(cls.seed)[1] in cls.loader
-        cls.stock=Path('backup/leitura1.bin').read_bytes()
+        cls.stock=(Path(os.getenv('VITA_BACKUP','backup'))/'leitura1.bin').read_bytes()
         cls.kernel=(ROOT/'pios.bin').read_bytes()
         cls.packed=(ROOT/'zImage').read_bytes()
         syms=subprocess.check_output(['llvm-nm',ROOT/'packed.elf'],text=True)
@@ -218,7 +226,9 @@ class Reset(unittest.TestCase):
                 expected[pos:pos+2]=pixel.to_bytes(2,"big")
         self.assertEqual(bytes(board.panel_bytes),expected)
         self.assertIn(0x11,board.lcm_cmds)
-        self.assertIn(0x29,board.lcm_cmds)
+        self.assertEqual(board.display_on,[len(expected)])
+        self.assertEqual(board.windows,[(struct.pack(">HH",y,y),256*y) for y in range(160)]
+                         +[(struct.pack(">HH",0,159),len(expected))])
 
     def test_failed_banks_show_recovery_without_flash_writes(self):
         image=compose(self.stock,self.loader,ab.EMPTY,ab.EMPTY)

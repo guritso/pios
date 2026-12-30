@@ -78,6 +78,27 @@ class Layout(unittest.TestCase):
         self.assertEqual(cpu.reg_read(UC_ARM_REG_PC),done,name)
         return cpu.reg_read(UC_ARM_REG_R0)
 
+    def test_early_power_and_splash(self):
+        stage=symbols("test/loader.elf")["stage"]
+        image=self.fixture()
+        for flags in (1, 3, 0, 0x10, 0x20, 0x40, 0x80, 0x8001):
+            with self.subTest(flags=flags):
+                board=Model(image)
+                board.cpu.mem_write(0x82001574,pack(flags))
+                if flags==1:
+                    board.panel_id=0x7c89f0
+                    self.assertEqual(board.boot(),(0x56414230,1))
+                else:
+                    # Source selection is complete before the stage runs.
+                    board.cpu.emu_start(0,stage,count=2000000)
+                    self.assertEqual(board.cpu.reg_read(UC_ARM_REG_PC),stage)
+                writes=[v for reg,v in board.writes if reg==0x82001574]
+                self.assertEqual(writes,[0x8000] if flags==1 else [])
+                if flags==1:
+                    self.assertEqual(board.writes[0],(0x82001574,0x8000))
+                    self.assertEqual(board.display_on,[40960])
+                    self.assertEqual(board.splash_at_first_sfc,(40960,0))
+
     def test_profile(self):
         image=self.fixture()
         self.assertEqual(len(image),layout.TOTAL)

@@ -1,10 +1,25 @@
 #include "board.h"
+#include "early_adi.h"
 #define MEM4 REG32
 #define MEM_REMAP 1u
 #define DELAY(n) do { for (unsigned i=0;i<(n);i++) __asm__ volatile("nop"); } while(0);
 /* Use the individual SDK stages in stock boot order. */
 static void init_sc6531e(void) __attribute__((unused));
 #include "vendor/fpdoom/fpdoom/init_sc6531e.h"
+
+/* SC6531E §13.1.1.94. ARM starts before PBINT completes its one-second
+ * qualification. Take over only a debounced, still unqualified power key.
+ * The lower 15 bits are read-only. Leave charger, RTC and long reset alone.
+ * An ADI failure leaves hardware qualification in effect. */
+static void accept_power_key(void)
+{
+    const uint32_t source=0x82001574u;
+    enum { PBINT=1u, KEY_LATCHED=2u, FORCE_ON=1u<<15 };
+    uint32_t flags;
+    if(!adi_read16(source,&flags) &&
+       (flags & (FORCE_ON|KEY_LATCHED|PBINT))==PBINT)
+        adi_write16(source,FORCE_ON);
+}
 
 extern uint32_t __stage[], __stage_end[], __stage_src[], __zero[], __zero_end[];
 extern void stage(void);
@@ -19,6 +34,7 @@ void cold(void)
        configured the analog bus or the first NOR chip's end address.
        SFC_CS1_START is write-only on the observed hardware. */
     sc6531e_init_adi();
+    accept_power_key();
     REG32(0x20a00200)=4;
     REG32(0x205000e0)|=1;
     __asm__ volatile("mov r0,#0; mcr p15,0,r0,c7,c10,4" ::: "r0","memory");

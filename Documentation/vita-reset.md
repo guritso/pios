@@ -7,6 +7,21 @@ The following instructions apply to the installed layout 1. The separate
 Its offline images require a different loader and cannot be installed by
 updating an existing slot.
 
+## Power key and first frame (both layouts)
+
+The ARM can start before the one-second power-key qualification finishes.
+Immediately after ADI setup, the loader checks POR_SRC_FLAG (SC6531E
+§13.1.1.94, 0x82001574). If PBINT is debounced and the key has not yet
+latched, it requests POR_SW_FORCE_ON before starting the display. An ADI
+timeout leaves the original hardware timing in effect. This path does
+not change the long-press reset threshold.
+
+The loader writes each native row in its own window with display output
+disabled, then issues DISPON and restores the full window for recovery.
+The ARM tests check register writes, GRAM data and command order. Only
+a battery-powered cold boot can validate key release and visible artifacts.
+Updating a kernel slot alone leaves the installed loader unchanged.
+
 ## Reset path and storage map
 
 1. The [reset stub](../boot/vita/reset.s) enters internal RAM. [Cold setup](../boot/vita/cold.c) configures the board's remap, clocks and static-memory controller, checks that the two halves of pSRAM are distinct, then moves the boot stage to `0x14280000`.

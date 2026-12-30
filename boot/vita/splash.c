@@ -9,9 +9,9 @@
 #define LCM_END 0
 #include "vendor/fpdoom/fpdoom/lcd_vita_iv.h"
 #define LCM(o) REG32(0x20800000u+(o))
-#define ADI_FIFO 0x82000004u
+#include "early_adi.h"
 #define WHTLED 0x8200153cu
-#define WAIT_POLLS 100000u
+
 
 uint32_t vita_boot_ms(void)
 {
@@ -30,32 +30,6 @@ static int delay_ms(unsigned ms)
     for (unsigned count=0; count<ms*200000u; count++)
         if ((uint32_t)(vita_boot_ms()-start)>=ms) return 0;
     return -1;
-}
-static int wait_mask(uint32_t reg,uint32_t mask,uint32_t wanted)
-{
-    for (unsigned i=0; i<WAIT_POLLS; i++)
-        if ((REG32(reg)&mask)==wanted) return 0;
-    return -1;
-}
-static int adi_read16(uint32_t reg,uint32_t *out)
-{
-    if(wait_mask(ADI_FIFO,1u<<21,1u<<21))return -1;
-    uint32_t offset=reg&0xfff;
-    REG32(0x82000008u)=offset;
-    for(unsigned i=0;i<WAIT_POLLS;i++){
-        uint32_t r=REG32(0x8200000cu);
-        if(!(r>>31)){
-            if((r>>16)!=offset)return -1;
-            *out=r&0xffff;return 0;
-        }
-    }
-    return -1;
-}
-static int adi_write16(uint32_t reg,uint32_t value)
-{
-    if(wait_mask(ADI_FIFO,1u<<22,0))return -1;
-    REG32(reg)=value&0xffff;
-    return wait_mask(ADI_FIFO,1u<<21,1u<<21);
 }
 static int lcm_idle(void){return wait_mask(0x20800000u,2,0);}
 static int send(unsigned idx,unsigned val)
@@ -86,7 +60,8 @@ static int panel_init(void)
         if((a>>5)==4){
             if(p>=end || len>(unsigned)(end-p-1))return -1;
             unsigned cmd=*p++;
-            if(cmd_data(cmd,p,len))return -1;
+            /* Defer DISPON from the shared SDK table until GRAM is complete. */
+            if(cmd!=0x29 && cmd_data(cmd,p,len))return -1;
             p+=len;
         }else if((a>>5)==2){
             if(p>=end || delay_ms((len<<8)|*p++))return -1;
@@ -94,9 +69,10 @@ static int panel_init(void)
     }
     return -1;
 }
-static int window(void)
+static int window(uint8_t first,uint8_t last)
 {
-    static const uint8_t col[]={0,0,0,127},row[]={0,0,0,159};
+    static const uint8_t col[]={0,0,0,127};
+    const uint8_t row[]={0,first,0,last};
     return cmd_data(0x2a,col,sizeof col)||cmd_data(0x2b,row,sizeof row)||send(0,0x2c);
 }
 int vita_early_splash(void)
@@ -137,16 +113,19 @@ int vita_early_splash(void)
     if(lcm_idle())return -4;
     /* clk_rate=104 MHz with CPU 208 MHz, profile 150 ns (SDK formula). */
     if((REG32(0x8b00004cu)&3)==3)LCM(0x14)=0x037e0ee6u;
-    if(panel_init())return -6;
+    if(send(0,0x28)||panel_init())return -6;
     static const uint8_t mac[]={0};
-    if(cmd_data(0x36,mac,1)||window())return -6;
+    if(cmd_data(0x36,mac,1))return -6;
     for(unsigned y=0;y<160;y++){
+        /* Native rows are landscape columns. Restart RAMWR per row as in
+         * the kernel so a lost byte cannot shift the entire right side. */
+        if(window(y,y))return -7;
         for(unsigned x=0;x<128;x++){
             uint16_t pixel=pios_logo_native(x,y);
             if(send(1,pixel>>8)||send(1,pixel&255))return -7;
         }
     }
-    if(window()||lcm_idle())return -7;
+    if(send(0,0x29)||window(0,159)||lcm_idle())return -7;
     LCM(0x10)=0x28; /* same final mode as vita_update_rows */
     if(adi_read16(WHTLED,&wled))return -2;
     /* Identical 55% default to kernel sys_brightness(), light only after frame. */
