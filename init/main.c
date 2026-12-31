@@ -5,6 +5,8 @@
 #define PIOS_AUDIO_DRIVER
 #include "pios/audio.h"
 #include "pios/mic.h"
+#define PIOS_VIDEO_DRIVER
+#include "pios/video.h"
 #endif
 #include <stdio.h>
 #include <stdlib.h>
@@ -289,6 +291,7 @@ int main(void)
 #endif
     }
 #ifdef PIOS_PAN
+    video_shutdown();
     mic_shutdown();
     audio_shutdown();
 #endif

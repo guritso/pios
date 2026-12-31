@@ -17,6 +17,8 @@ unsigned kernel_release;
 #define PIOS_AUDIO_DRIVER
 #include "pios/audio.h"
 #include "pios/mic.h"
+#define PIOS_VIDEO_DRIVER
+#include "pios/video.h"
 #include "drivers/media/radio.h"
 #endif
 #include <limits.h>
@@ -411,6 +413,28 @@ static struct ttybuf *find_tty(int tty)
     if (number) return vts[number - 2] ? &vts[number - 2]->buf : NULL;
     struct tab *tab = find_tab(tty);
     return tab ? &tab->buf : NULL;
+}
+
+int tty_camera_visible(const struct proc *p)
+{
+    int target=0;
+    int tty=console_camera_target(&target);
+    if(tty<0||!tty_vt_number(tty)||tty_session_origin(p)!=tty)return 0;
+    if(target==p->pid)return 1;
+    if(p->background)return 0;
+    struct ttybuf *t=find_tty(p->tty);
+    if(!t)return 0;
+    if(target){
+        /* A foreground job in the focused Terminal's own PTY is local.
+           Merely inheriting its VT or process group does not grant access. */
+        if(!t->pty||t->pty->foreground!=p->pgid)return 0;
+        for(unsigned i=0;p&&i<proc_count;i++,p=proc_by_pid(p->ppid))
+            if(p->pid==target)return 1;
+        return 0;
+    }
+    if(p->tty!=tty)return 0;
+    struct pty *kp=find_keypad(tty);
+    return (kp&&kp->foreground==p->pgid)||(t->job_live&&t->foreground_pgid==p->pgid);
 }
 
 static struct cpu_sample *tty_sample(int tty)
@@ -2703,7 +2727,7 @@ __attribute__((noinline)) static void handle_io_syscall(struct trapframe *tf)
             current->fds[fd].type == FD_CONSOLE) console_boot_handoff();
         long rc = fd_read(current, fd, (void *)(uintptr_t)buf, len);
         if (current->state == PROC_STOPPED) return;
-        if (rc == -EAGAIN_ && fd>=0 && fd<MAX_FDS && current->fds[fd].type != FD_PTM && current->fds[fd].type != FD_AUDIOIN && current->fds[fd].type != FD_RADIO) {
+        if (rc == -EAGAIN_ && fd>=0 && fd<MAX_FDS && current->fds[fd].type != FD_PTM && current->fds[fd].type != FD_AUDIOIN && current->fds[fd].type != FD_RADIO && current->fds[fd].type != FD_VIDEO) {
             if (current->fds[fd].type == FD_INPUT) capture_sliced_child(current);
             block_current();
             return;
@@ -2761,6 +2785,16 @@ __attribute__((noinline)) static void handle_io_syscall(struct trapframe *tf)
             break;
         }
 #ifdef PIOS_PAN
+        if(fd<MAX_FDS && current->fds[fd].type==FD_VIDEO){
+            int rc;
+            if(!tty_local_control(current))rc=-EACCES_;
+            else if(op==VIDEOIO_GET){
+                struct pios_video_info info={0};
+                rc=video_control(current->pid,op,0,&info);
+                if(!rc&&copy_to_user(current,arg,&info,sizeof info))rc=-EFAULT_;
+            }else rc=video_control(current->pid,op,arg,NULL);
+            tf->r[0]=rc;break;
+        }
         if(fd<MAX_FDS && current->fds[fd].type==FD_RADIO){
             if(op==RADIO_STREAM){
                 struct radio_stream stream={0};

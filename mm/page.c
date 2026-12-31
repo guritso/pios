@@ -67,3 +67,37 @@ void page_usage(unsigned *bytes)
     for (unsigned i = 0; i < pool_total; ++i)
         if (bitmap[i >> 3] & (1u << (i & 7))) bytes[owners[i]] += PAGE_SIZE;
 }
+
+uintptr_t page_alloc_run(enum mem_owner owner,unsigned pages,unsigned reserve,uintptr_t max_end)
+{
+    if((unsigned)owner>=MEM_COUNT||!pages||pages>pool_free||pool_free-pages<reserve)return 0;
+    unsigned run=0;
+    for(unsigned i=0;i<pool_total;i++){
+        uintptr_t end=pool_base+(uintptr_t)(i+1u)*PAGE_SIZE;
+        if(end>max_end)break;
+        if(bitmap[i>>3]&(1u<<(i&7)))run=0;
+        else if(++run==pages){
+            unsigned first=i+1u-pages;
+            for(unsigned j=first;j<=i;j++){
+                bitmap[j>>3]|=(uint8_t)(1u<<(j&7)); owners[j]=owner;
+            }
+            pool_free-=pages;
+            uintptr_t pa=pool_base+(uintptr_t)first*PAGE_SIZE;
+            memset((void *)pa,0,(size_t)pages*PAGE_SIZE);
+            return pa;
+        }
+    }
+    return 0;
+}
+int page_free_run(enum mem_owner owner,uintptr_t start,unsigned pages)
+{
+    if(!pages||start<pool_base||(start-pool_base)%PAGE_SIZE)return -1;
+    unsigned first=(unsigned)((start-pool_base)/PAGE_SIZE);
+    if(first>=pool_total||pages>pool_total-first)return -1;
+    for(unsigned i=first;i<first+pages;i++)
+        if(!(bitmap[i>>3]&(1u<<(i&7)))||owners[i]!=owner)return -1;
+    memset((void *)start,0,(size_t)pages*PAGE_SIZE);
+    for(unsigned i=first;i<first+pages;i++)bitmap[i>>3]&=(uint8_t)~(1u<<(i&7));
+    pool_free+=pages;
+    return 0;
+}

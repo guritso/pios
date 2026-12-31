@@ -18,6 +18,8 @@
 #define PIOS_AUDIO_DRIVER
 #include "pios/audio.h"
 #include "pios/mic.h"
+#define PIOS_VIDEO_DRIVER
+#include "pios/video.h"
 #include "pan.h"
 #endif
 
@@ -112,6 +114,7 @@ __attribute__((noinline, used)) void schedule(unsigned now)
     crash_mark(TRACE_DISK,0);
     audio_poll();
     mic_poll();
+    video_poll();
     services_poll();
 #endif
     #ifdef __arm__

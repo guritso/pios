@@ -492,7 +492,7 @@ V2_OUT := build-reclaim
 $(V2_OUT)/profile.inc: tools/vita_profile.py $(VITA_BACKUP)/leitura1.bin $(VITA_BACKUP)/leitura2.bin
 	mkdir -p $(V2_OUT)
 	python3 -B tools/vita_profile.py $@ "$(VITA_BACKUP)"
-nor-v2: pan-deps build/pack_reloc $(V2_OUT)/profile.inc boot-ab
+nor-v2: pan-deps build/pack_reloc $(V2_OUT)/profile.inc $(V2_OUT)/camera.inc boot-ab
 	$(MAKE) VITA_OUT=$(V2_OUT) $(V2_OUT)/board_data.c
 	install -D build/pack_reloc $(V2_OUT)/pack_reloc
 	$(MAKE) -C $(V2_OUT) $(ARM_FLAGS) PAN=1 VITA_NOR=1 VITA_V2=1 all
@@ -538,11 +538,11 @@ check-pios-usb: check-vita-recovery-readonly build/libpios-ab.so
 build-usb-v2/profile.inc build-probe-v2/profile.inc: tools/vita_profile.py $(VITA_BACKUP)/leitura1.bin $(VITA_BACKUP)/leitura2.bin
 	mkdir -p $(@D)
 	python3 -B tools/vita_profile.py $@ "$(VITA_BACKUP)"
-usb-v2: pan-deps build/pack_reloc build-usb-v2/profile.inc
+usb-v2: pan-deps build/pack_reloc build-usb-v2/profile.inc build-usb-v2/camera.inc
 	install -D build/pack_reloc build-usb-v2/pack_reloc
 	$(MAKE) -C build-usb-v2 $(ARM_FLAGS) PAN=1 VITA_V2=1 all
 	python3 tools/check_ram.py build-usb-v2/pios.bin build-usb-v2/arm/pios.elf
-build-probe-v2/camera.inc: tools/vita_camera_profile.py $(VITA_BACKUP)/leitura1.bin $(VITA_BACKUP)/leitura2.bin
+build-usb-v2/camera.inc build-probe-v2/camera.inc $(V2_OUT)/camera.inc: tools/vita_camera_profile.py $(VITA_BACKUP)/leitura1.bin $(VITA_BACKUP)/leitura2.bin
 	mkdir -p $(@D)
 	python3 -B tools/vita_camera_profile.py $@ "$(VITA_BACKUP)"
 usb-probe-v2: build/pack_reloc build-probe-v2/profile.inc build-probe-v2/camera.inc
@@ -555,7 +555,7 @@ check-fm: | build
 	$(PY) tests/fm_console.py
 
 .PHONY: check-media
-check-media: check-fm check-camera-probe
+check-media: check-fm check-camera-probe check-video
 	$(CC) -std=c99 -Wall -Werror tests/vita_sensor.c drivers/media/vita_sensor.c -o build/test-sensor
 	build/test-sensor
 
@@ -564,3 +564,12 @@ check-camera-probe: | build
 	$(CC) -std=c99 -Wall -Wextra -Werror tests/vita_camera_probe.c drivers/media/vita_camera_probe.c drivers/media/vita_camera_capture.c drivers/media/vita_sensor.c -o build/test-camera-probe
 	build/test-camera-probe
 	$(PY) tests/vita_camera_console.py
+
+.PHONY: check-video
+check-video: | build
+	$(CC) -std=c99 -Wall -Wextra -Werror -Iinclude tests/video_memory.c mm/page.c -o build/test-video-memory
+	build/test-video-memory
+
+.PHONY: check-video-arm
+check-video-arm: arm
+	$(PY) tests/video_device_arm.py

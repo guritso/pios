@@ -18,7 +18,7 @@ struct model {
     unsigned started,addr,reg,writes,time,attempts;
     uint32_t dcam[0x140/4],ahb,rst,route[5];
     uint8_t *buffer;
-    unsigned table_writes,capture,behavior,syncs,fail_write,capture_calls;
+    unsigned table_writes,capture,behavior,syncs,fail_write,capture_calls,skip;
 
 };
 static const uint32_t rails[]={0x82001438u,0x8200143cu,0x82001484u,0x82001488u};
@@ -66,7 +66,7 @@ static void wr(void *ctx,uint32_t a,uint32_t v)
             assert((m->syncs&1u)&&m->table_writes==GC6153_PAIRS);
             ++m->capture_calls;
             assert(m->dcam[0x40/4]==DMA+CAMERA_Y_OFFSET&&m->dcam[0x44/4]==DMA+CAMERA_UV_OFFSET);
-            assert(m->dcam[0x100/4]==0x701&&m->dcam[0x104/4]==6&&m->dcam[0x10c/4]==0x013f01df);
+            assert(m->dcam[0x100/4]==0x701&&m->dcam[0x104/4]==m->skip&&m->dcam[0x10c/4]==0x013f01df);
             assert(m->route[0]==0x2020&&m->route[1]==0x2020&&m->route[2]==0x2020);
             if(m->behavior!=1){
                 for(unsigned j=0;j<CAMERA_PIXELS;j++){
@@ -186,7 +186,7 @@ static void capture_test(unsigned behavior,int expected)
     for(unsigned i=0;i<GC6153_PAIRS;i++){pairs[i][0]=i;pairs[i][1]=i^0x55u;}
     struct model m={.apb=0x800080u,.mclk=0x240054,.en=0x20,.gpio={0x220,0x101,0x220,0,0,0,0x410},
                     .i2c={0x1800,0x40,0x00400040,0,0,0,0},.rail={0x101,0x13c,0x401,0x23c},
-                    .sensor=GC6153,.sf=1,.capture=1,.behavior=behavior,.buffer=buffer,
+                    .sensor=GC6153,.sf=1,.capture=1,.behavior=behavior,.buffer=buffer,.skip=6,
                     .route={0x2000,0x2000,0x2000,0x12340,0x45670},.ahb=1};
     if(behavior==5)m.fail_write=1;
     if(behavior==6)m.sensor=SP0821;
@@ -207,6 +207,50 @@ static void capture_test(unsigned behavior,int expected)
     assert(!memcmp(m.gpio,before.gpio,sizeof m.gpio)&&!memcmp(m.rail,before.rail,sizeof m.rail));
     assert(m.time<8000);
 }
+static void async_test(unsigned stop_phase)
+{
+    static uint8_t buffer[CAMERA_DMA_BYTES] __attribute__((aligned(32)));
+    uint8_t pairs[GC6153_PAIRS][2];
+    for(unsigned i=0;i<GC6153_PAIRS;i++){pairs[i][0]=i;pairs[i][1]=i^0x55u;}
+    struct model m={.apb=0x800080u,.mclk=0x240054,.en=0x20,.gpio={0x220,0x101,0x220,0,0,0,0x410},
+                    .i2c={0x1800,0x40,0x00400040,0,0,0,0},.rail={0x101,0x13c,0x401,0x23c},
+                    .sensor=GC6153,.sf=1,.capture=1,.buffer=buffer,.skip=6,
+                    .route={0x2000,0x2000,0x2000,0x12340,0x45670},.ahb=1};
+    struct model before=m;struct camera_io io={rd,wr,ar,aw,delay,&m};
+    struct camera_board_session board={0};struct camera_probe_result r;
+    struct camera_dcam_job dcam={0};struct camera_capture_result c={0};
+    struct camera_capture_config cfg={pairs,GC6153_PAIRS,buffer,DMA,syncbuf};
+    uint32_t now=0xffffff00u;
+    assert(vita_camera_board_begin(&board,&io,&r,pairs,GC6153_PAIRS,now)==1);
+    int rc=1;
+    if(stop_phase!=1){
+        for(unsigned i=0;i<500&&rc==1;i++){
+            unsigned writes=m.table_writes;
+            rc=vita_camera_board_poll(&board,now+=5);
+            assert(m.table_writes-writes<=1);
+        }
+        assert(!rc&&m.table_writes==GC6153_PAIRS&&r.matched==2);
+        if(stop_phase!=2){
+            assert(vita_camera_frame_begin(&dcam,&io,&cfg,&c,now,6)==1);
+            if(stop_phase==3)assert(vita_camera_frame_cancel(&dcam)==-29);
+            else{
+                assert(!vita_camera_frame_poll(&dcam,now+5)&&c.yrows==CAMERA_H&&c.uvrows==CAMERA_H);
+                assert(!c.guard&&!c.restore&&m.syncs==2);
+                /* Warm repeated frame reuses the sensor without rewriting
+                   registers; DCAM still restores between frames. */
+                memset(&c,0,sizeof c);m.skip=0;
+                assert(vita_camera_frame_begin(&dcam,&io,&cfg,&c,now+10,0)==1);
+                assert(!vita_camera_frame_poll(&dcam,now+15)&&c.yrows==CAMERA_H);
+                assert(m.syncs==4&&m.capture_calls==2);
+            }
+        }
+    }
+    assert(!dcam.active&&!vita_camera_board_stop(&board)&&!board.active);
+    assert(!r.restore&&!c.restore);
+    assert(m.apb==before.apb&&m.en==before.en&&m.mclk==before.mclk);
+    assert(!memcmp(m.gpio,before.gpio,sizeof m.gpio)&&!memcmp(m.rail,before.rail,sizeof m.rail));
+    assert(m.ahb==before.ahb&&m.rst==before.rst&&!memcmp(m.route,before.route,sizeof m.route));
+}
 int main(void)
 {
     test(SP0821,0,0,0);
@@ -218,6 +262,8 @@ int main(void)
     capture_test(0,0);capture_test(1,-24);capture_test(2,-27);
     capture_test(3,-28);capture_test(4,-25);capture_test(5,-12);
     capture_test(6,-13);capture_test(7,-21);capture_test(8,-22);capture_test(9,0);
+    for(unsigned i=0;i<4;i++)async_test(i);
+    puts("Async GC6153: time wrap, power/settle/DMA cancellation, one bounded transfer per step, repeated frame and restoration PASS");
     puts("GC6153 capture model: full/timeout/guard/partial/error/write-failure/no-ID/busy/pad/settle-retry PASS");
     puts("Camera model: SP0821/GC6153, NACK, timeout, busy and rail failure; masked restoration/no sensor writes PASS");
 }

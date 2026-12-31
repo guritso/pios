@@ -30,6 +30,18 @@ struct camera_capture_result {
     uint32_t route_before[5],route_after[5],control,mode,size,source,sampling;
     int result;
 };
+/* Asynchronous form for resident kernel: begin/poll return 1 pending,
+ * 0 complete, negative failure. Cancel restores owned hardware. */
+struct camera_dcam_job {
+    const struct camera_io *io;
+    const struct camera_capture_config *cfg;
+    struct camera_capture_result *r;
+    uint32_t deadline, started_ms;
+    unsigned active, started;
+};
+int vita_camera_frame_begin(struct camera_dcam_job *,const struct camera_io *,const struct camera_capture_config *,struct camera_capture_result *,uint32_t now,unsigned skip);
+int vita_camera_frame_poll(struct camera_dcam_job *,uint32_t now);
+int vita_camera_frame_cancel(struct camera_dcam_job *);
 /* Board-specific setup while GC6153 powered on and identified. */
 int vita_camera_frame(const struct camera_io *,const struct camera_capture_config *,struct camera_capture_result *);
 int vita_camera_capture(const struct camera_io *,struct camera_probe_result *,const struct camera_capture_config *,struct camera_capture_result *);

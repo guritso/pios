@@ -2,8 +2,8 @@
 #include <stdint.h>
 #include "vita_sensor.h"
 
-/* Isolated VITA board diagnostic. Never call from the normal kernel.
- * All callbacks use the physical board addresses; failures are explicit. */
+/* Exclusive VITA camera board control. The diagnostic and resident driver
+ * share the same allowlisted physical addresses and restoration. */
 struct camera_io {
     uint32_t (*read)(void *,uint32_t);
     void (*write)(void *,uint32_t,uint32_t);
@@ -27,3 +27,19 @@ struct camera_probe_result {
     int restore;
 };
 int vita_camera_probe(const struct camera_io *,struct camera_probe_result *);
+
+/* A persistent, exclusive GC6153 board session. One step per scheduler
+ * pass: timed power delays and at most one sensor register transaction. */
+struct camera_board_session {
+    const struct camera_io *io;
+    struct camera_candidate *report;
+    uint32_t gate,clock,en,gpio[4],ctrl,div0,div1,buf,rail[4];
+    unsigned bus_saved,gpio_saved,rails_saved;
+    unsigned active,phase,index,retries;
+    uint32_t deadline;
+    struct camera_probe_result *all;
+    const uint8_t (*pairs)[2];
+};
+int vita_camera_board_begin(struct camera_board_session *,const struct camera_io *,struct camera_probe_result *,const uint8_t (*)[2],unsigned count,uint32_t now);
+int vita_camera_board_poll(struct camera_board_session *,uint32_t now);
+int vita_camera_board_stop(struct camera_board_session *);

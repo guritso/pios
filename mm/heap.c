@@ -121,7 +121,7 @@ __attribute__((noinline)) int memory_report(char *out, unsigned cap)
 {
     static const char *const names[MEM_COUNT] = {
         "other", "process", "user", "pagetable", "kstack", "fs", "swap",
-        "display", "tty", "net", "ssh", "tls", "pkg", "audio"
+        "display", "tty", "net", "ssh", "tls", "pkg", "audio", "camera"
     };
     unsigned heap[MEM_COUNT] = {0}, pages[MEM_COUNT] = {0}, available;
     if (!heap_scan(&available, NULL, heap)) return -EIO_;

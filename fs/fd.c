@@ -24,6 +24,8 @@
 #define PIOS_AUDIO_DRIVER
 #include "pios/audio.h"
 #include "pios/mic.h"
+#define PIOS_VIDEO_DRIVER
+#include "pios/video.h"
 #include "drivers/media/radio.h"
 #endif
 
@@ -141,7 +143,7 @@ static void log_device(const struct proc *p, unsigned type, const char *event)
 static int fd_exclusive(unsigned type)
 {
     return type == FD_FB || type == FD_INPUT || type == FD_OVERLAY || type == FD_PTM ||
-           type == FD_WM || type == FD_WFB || type == FD_WINPUT || type == FD_WLOST || type == FD_UINPUT || type == FD_AUDIO || type == FD_AUDIOIN || type == FD_RADIO;
+           type == FD_WM || type == FD_WFB || type == FD_WINPUT || type == FD_WLOST || type == FD_UINPUT || type == FD_AUDIO || type == FD_AUDIOIN || type == FD_RADIO || type == FD_VIDEO;
 }
 
 static int alloc_fd(struct proc *p)
@@ -234,8 +236,8 @@ int fd_fcntl(struct proc *p, int fd, unsigned op, unsigned arg)
     case PIOS_F_SETFD:
         if (arg & ~PIOS_FD_CLOEXEC) return -EINVAL_;
         /* Capture permission must be explicitly reopened by the next
-           executable; a microphone descriptor cannot survive exec. */
-        if((e->type==FD_AUDIOIN || e->type==FD_RADIO) && !(arg&PIOS_FD_CLOEXEC))return -EACCES_;
+           executable; a microphone/radio/camera descriptor cannot survive exec. */
+        if((e->type==FD_AUDIOIN || e->type==FD_RADIO || e->type==FD_VIDEO) && !(arg&PIOS_FD_CLOEXEC))return -EACCES_;
         e->flags=(e->flags & ~FD_CLOEXEC) | (arg ? FD_CLOEXEC : 0);
         return 0;
     case PIOS_F_GETFL:
@@ -387,6 +389,8 @@ int fd_close(struct proc *p, int fd)
     } else if (e->type == FD_WLOST) {
         /* The display server already revoked and released this session. */
 #ifdef PIOS_PAN
+    } else if (e->type == FD_VIDEO) {
+        video_close(p->pid);
     } else if (e->type == FD_RADIO) {
         radio_close(p->pid);
     } else if (e->type == FD_AUDIOIN) {
@@ -544,6 +548,10 @@ int fd_stat(struct proc *p,const char *path,struct pios_stat *out)
         out->dev=102;out->ino=9;return 0;
     }
 #ifdef PIOS_PAN
+    if (!strcmp(rooted,VIDEO_DEVICE)) {
+        out->mode=PIOS_S_IFCHR|(tty_local_control(p)?0444:0);
+        out->dev=102;out->ino=13;return 0;
+    }
     if (!strcmp(rooted,RADIO_DEVICE)) {
         out->mode=PIOS_S_IFCHR|(tty_local_control(p)?0444:0);
         out->dev=102;out->ino=12;return 0;
@@ -638,6 +646,7 @@ int fd_fstat(struct proc *p,int fd,struct pios_stat *out)
         return 0;
     case FD_PIPE:out->mode=PIOS_S_IFIFO|0666;out->dev=105;out->ino=e->index+1;return 0;
     case FD_NULL:out->mode=PIOS_S_IFCHR|0666;out->dev=102;out->ino=1;return 0;
+    case FD_VIDEO:out->mode=PIOS_S_IFCHR|0444;out->dev=102;out->ino=13;return 0;
     case FD_CONSOLE:out->mode=PIOS_S_IFCHR|0666;out->dev=106;out->ino=(uint32_t)p->tty;return 0;
     default:out->mode=PIOS_S_IFCHR|(fd_readable(e)?0444:0)|(fd_writable(e)?0222:0);return 0;
     }
@@ -715,6 +724,14 @@ int fd_open(struct proc *p, const char *path, int flags)
         return fd;
     }
 #ifdef PIOS_PAN
+    if (!strcmp(rooted,VIDEO_DEVICE)) {
+        if(flags!=O_RDONLY && flags!=(O_RDONLY|FD_CLOEXEC))return -EINVAL_;
+        if(!tty_local_control(p))return -EACCES_;
+        int fd=alloc_fd(p);if(fd<0)return fd;
+        int rc=video_open(p->pid);if(rc<0)return rc;
+        p->fds[fd]=(struct pfd){FD_VIDEO,O_RDONLY|FD_CLOEXEC,0};
+        return fd;
+    }
     if (!strcmp(rooted,RADIO_DEVICE)) {
         if(flags!=O_RDONLY && flags!=(O_RDONLY|FD_CLOEXEC))return -EINVAL_;
         if(!tty_local_control(p))return -EACCES_;
@@ -1076,6 +1093,8 @@ long fd_read(struct proc *p, int fd, void *buf, uint32_t len)
         return 0;
     if (e->type == FD_NULL) return 0;
 #ifdef PIOS_PAN
+    if (e->type == FD_VIDEO)
+        return tty_local_control(p)?video_read(p->pid,buf,len):-EACCES_;
     if (e->type == FD_RADIO)
         return tty_local_control(p)?radio_read(p->pid,buf,len):-EACCES_;
     if (e->type == FD_AUDIOIN)
@@ -1277,7 +1296,7 @@ static int fd_getdents_meta(struct proc *p, int fd, char *name, uint32_t cap, in
         } else if (d->kind == KDIR_DEV) {
             static const char *const names[] = {"fb0", "input0", "null", "overlay0", "ptmx", "wm0", "tty", "uinput"
 #ifdef PIOS_PAN
-                , "audio0", "audioin0", "radio0"
+                , "audio0", "audioin0", "radio0", "video0"
 #endif
             };
             if (d->pos >= sizeof names / sizeof *names) return 0;

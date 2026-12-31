@@ -51,11 +51,41 @@ static void inspect(const uint8_t *b,struct camera_capture_result *r)
     for(unsigned p=0;p<2;p++)for(unsigned i=0;i<CAMERA_PIXELS;i++)
         r->checksum=(r->checksum^b[(p?CAMERA_UV_OFFSET:CAMERA_Y_OFFSET)+i])*16777619u;
 }
-int vita_camera_frame(const struct camera_io *io,const struct camera_capture_config *cfg,struct camera_capture_result *r)
+static int finish(struct camera_dcam_job *job,int rc,int opened)
 {
-    if(!io||!cfg||!r||!cfg->buffer||!cfg->sync||(cfg->dma&31u)||
+    const struct camera_io *io=job->io;
+    const struct camera_capture_config *cfg=job->cfg;
+    struct camera_capture_result *r=job->r;
+    if(opened){
+    r->control=RD(D(0));r->mode=RD(D(0x100));r->size=RD(D(0x0c));r->source=RD(D(0x10c));
+    /* Stop even on errors. Do not inspect RAM until DCAM has been reset
+       and its AHB gate is off. Gate ownership was verified above. */
+    WR(D(0),RD(D(0))&~0x20u); WR(D(4),RD(D(4))&~2u);
+    WR(D(0x28),0);WR(D(0x24),0xffffu);WAIT(1);
+    WR(RST+0x1000,6);WR(RST+0x2000,6);
+    }
+    WR(AHB+0x2000,2);
+    for(unsigned i=0;i<5;i++){
+        uint32_t mask=i<3?0x30u:i==3?3u:7u;
+        if(masked(io,route[i],mask,r->route_before[i]))r->restore|=1u<<i;
+        r->route_after[i]=RD(route[i]);
+    }
+    if((RD(AHB)&2u)||(RD(RST)&6u))r->restore|=32u;
+    job->active=job->started=0;
+    if(r->restore)return -26;
+    cfg->sync(io->ctx,cfg->buffer,CAMERA_DMA_BYTES,1);
+    inspect(cfg->buffer,r);
+    if(r->guard)return -27;
+    if(!rc&&(r->yrows!=CAMERA_H||r->uvrows!=CAMERA_H))rc=-28;
+    return rc;
+}
+
+int vita_camera_frame_begin(struct camera_dcam_job *job,const struct camera_io *io,const struct camera_capture_config *cfg,struct camera_capture_result *r,uint32_t now,unsigned skip)
+{
+    if(!job||job->active||skip>6u||!io||!cfg||!r||!cfg->buffer||!cfg->sync||(cfg->dma&31u)||
        cfg->dma<0x14000000u||cfg->dma>0x14300000u-CAMERA_DMA_BYTES||
        ((uintptr_t)cfg->buffer&31u))return -20;
+    job->io=io;job->cfg=cfg;job->r=r;job->started=0;
     r->stage=20;
     /* Exclusivity: USB probe, camera/JPEG gate must be OFF initially. */
     r->gate=RD(AHB);r->reset=RD(RST);r->irq_enable=RD(0x80001008u);
@@ -64,7 +94,7 @@ int vita_camera_frame(const struct camera_io *io,const struct camera_capture_con
     /* Three board signal pads assigned by stock mode 7. Fourth pad MTMS
      * is not changed: the stock route-2 branch leaves it alone. */
     if(r->route_before[0]!=0x2000u||r->route_before[1]!=0x2000u||r->route_before[2]!=0x2000u)return -22;
-    int rc=-23;
+    job->active=1;
     seed(cfg->buffer);
     cfg->sync(io->ctx,cfg->buffer,CAMERA_DMA_BYTES,0);
     WR(AHB+0x1000,2);
@@ -85,7 +115,7 @@ int vita_camera_frame(const struct camera_io *io,const struct camera_capture_con
        component order 2, skips 6 startup frames. 04010a94 commands
        0,4,5,6,7 reproduced offline against stock ARM code. */
     WR(D(0x100),0x701);
-    WR(D(0x104),6u);
+    WR(D(0x104),skip);
     WR(D(0x104),RD(D(0x104))|0x00400000u);
     WR(D(0x124),CAMERA_W*2u-1u); WR(D(0x108),0);
     WR(D(0x10c),((CAMERA_H-1u)<<16)|(CAMERA_W*2u-1u));
@@ -104,38 +134,47 @@ int vita_camera_frame(const struct camera_io *io,const struct camera_capture_con
        controls RAM addresses. If the requested skip/decimation fields
        do not read back, use a bounded additional settled-sensor delay
        (6+ frames at the observed ~70ms frame cadence), and record it. */
-    if((r->sampling&0x3fu)!=6u){WAIT(500);r->extra_warmup=500;}
-    r->stage=22;
-    /* Stock copy pulse; no CPU IRQ unmask. Poll local raw flags. */
-    WR(D(0x24),0xffffu);WR(D(0x28),IRQ_ALL);
-    WR(D(4),1);WR(D(4),0);WR(D(4),2);WR(D(0),0x24);
-    rc=-24;
-    for(unsigned i=0;i<5000;i++){
-        uint32_t status=RD(D(0x20));
-        r->status|=status;r->irq|=RD(0x80001004u)&(1u<<6);r->elapsed=i;
-        if(status&IRQ_ERRORS){rc=-25;break;}
-        if(status&IRQ_DONE){rc=0;break;}
-        WAIT(1);
-    }
+    if((r->sampling&0x3fu)!=skip)r->extra_warmup=500;
+    job->deadline=now+r->extra_warmup;
+    return 1;
 stop:
-    r->control=RD(D(0));r->mode=RD(D(0x100));r->size=RD(D(0x0c));r->source=RD(D(0x10c));
-    /* Stop even on errors. Do not inspect RAM until DCAM has been reset
-       and its AHB gate is off. Gate ownership was verified above. */
-    WR(D(0),RD(D(0))&~0x20u); WR(D(4),RD(D(4))&~2u);
-    WR(D(0x28),0);WR(D(0x24),0xffffu);WAIT(1);
-    WR(RST+0x1000,6);WR(RST+0x2000,6);
+    return finish(job,-23,1);
 restore:
-    WR(AHB+0x2000,2);
-    for(unsigned i=0;i<5;i++){
-        uint32_t mask=i<3?0x30u:i==3?3u:7u;
-        if(masked(io,route[i],mask,r->route_before[i]))r->restore|=1u<<i;
-        r->route_after[i]=RD(route[i]);
+    return finish(job,-23,0);
+}
+
+int vita_camera_frame_poll(struct camera_dcam_job *job,uint32_t now)
+{
+    if(!job||!job->active)return -20;
+    const struct camera_io *io=job->io;
+    struct camera_capture_result *r=job->r;
+    if(!job->started){
+        if((int32_t)(now-job->deadline)<0)return 1;
+        r->stage=22;
+        /* Stock copy pulse; no CPU IRQ unmask. Poll local raw flags. */
+        WR(D(0x24),0xffffu);WR(D(0x28),IRQ_ALL);
+        WR(D(4),1);WR(D(4),0);WR(D(4),2);WR(D(0),0x24);
+        job->started=1;job->started_ms=now;
     }
-    if((RD(AHB)&2u)||(RD(RST)&6u))r->restore|=32u;
-    if(r->restore)return -26;
-    cfg->sync(io->ctx,cfg->buffer,CAMERA_DMA_BYTES,1);
-    inspect(cfg->buffer,r);
-    if(r->guard)return -27;
-    if(!rc&&(r->yrows!=CAMERA_H||r->uvrows!=CAMERA_H))rc=-28;
+    uint32_t status=RD(D(0x20));
+    r->status|=status;r->irq|=RD(0x80001004u)&(1u<<6);r->elapsed=now-job->started_ms;
+    if(status&IRQ_ERRORS)return finish(job,-25,1);
+    if(status&IRQ_DONE)return finish(job,0,1);
+    if(r->elapsed>=5000u)return finish(job,-24,1);
+    return 1;
+}
+int vita_camera_frame_cancel(struct camera_dcam_job *job)
+{
+    return job&&job->active?finish(job,-29,1):0;
+}
+int vita_camera_frame(const struct camera_io *io,const struct camera_capture_config *cfg,struct camera_capture_result *r)
+{
+    struct camera_dcam_job job={0};
+    int rc=vita_camera_frame_begin(&job,io,cfg,r,0,6);
+    for(unsigned i=0;rc==1&&i<5502u;i++){
+        rc=vita_camera_frame_poll(&job,i);
+        if(rc==1)WAIT(1);
+    }
+    if(rc==1){vita_camera_frame_cancel(&job);return -24;}
     return rc;
 }

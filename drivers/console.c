@@ -284,6 +284,15 @@ static int paused_owner(int pid)
     return p && p->state == PROC_STOPPED;
 }
 
+/* Match the visible VT and input routing; an inactive VT, lock, or
+ * console modal must never leave the camera acquiring in the background. */
+int console_camera_target(int *target)
+{
+    if(locked||power_menu||pc_media)return -1;
+    *target=input_owner && !paused_owner(input_owner) ? wm_input_target_pid() : 0;
+    return vt->tty;
+}
+
 /* A hold is effective only on the actually visible display owner. The
  * compositor cannot hold the screen on behalf of a different focused app.
  * Modal power/lock controls and stopped graphical jobs take precedence. */

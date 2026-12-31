@@ -37,7 +37,8 @@ arm/app/main.o arm/app/charger_trim.o: ../include/pios/charger.h
 include ../net/pan/sources.mk
 APP_CFLAGS += -DPIOS_PAN -I../net/pan
 vpath %.c ../net/pan ../net/ssh ../drivers/audio ../drivers/media
-APP_OBJS1 += arm/app/radio.o arm/app/sc6531e_fm.o
+APP_OBJS1 += arm/app/radio.o arm/app/sc6531e_fm.o arm/app/video.o
+arm/app/video.o arm/app/fd.o arm/app/proc.o arm/app/sched.o arm/app/main.o: ../include/pios/video.h
 arm/app/radio.o arm/app/sc6531e_fm.o: ../drivers/media/sc6531e_fm.h
 arm/app/radio.o arm/app/sc6531e_fm.o arm/app/fd.o arm/app/proc.o arm/app/pan.o: ../drivers/media/radio.h ../include/pios/radio.h
 ifeq ($(PAN_TEST),1)
@@ -100,6 +101,13 @@ override EXTRA_CFLAGS += -DPIOS_NOR_V2
 APP_OBJS1 += arm/app/profile.o
 arm/app/profile.o: APP_CFLAGS += -I.
 arm/app/profile.o: profile.inc
+ifeq ($(PAN),1)
+APP_OBJS1 += arm/app/vita_camera_probe.o arm/app/vita_camera_capture.o arm/app/vita_sensor.o
+arm/app/video.o: APP_CFLAGS += -I.
+arm/app/video.o: camera.inc
+arm/app/video.o arm/app/vita_camera_probe.o arm/app/vita_camera_capture.o: ../drivers/media/vita_camera_probe.h ../drivers/media/vita_camera_capture.h ../drivers/media/video_stream.h
+arm/app/vita_sensor.o: ../drivers/media/vita_sensor.h
+endif
 endif
 ifeq ($(VITA_NOR),1)
 vpath %.c ../boot/vita
