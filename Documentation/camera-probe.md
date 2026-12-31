@@ -417,3 +417,21 @@ to distinguish framing from DMA issues. No new register writes or
 foreign address ranges are introduced. The model verifies the snapshot
 survives reset and all previous restoration checks. Physical
 validation of this revised mode-2 policy is pending.
+
+### Fourth physical test of mode-2 recovery
+
+RAM boot of `58da1de` was confirmed on 2026-12-31. The local Camera
+1.1.0 session produced 149 complete frames and stayed open until the
+owner exited after approximately 32 seconds. It recovered six frame
+requests from eight genuine DCAM bit-6 errors (two requests required
+a second retry with full sensor restart). Every logged fault had
+zero guard or restoration errors, stage 22 rc -25, raw 0x47 and
+interrupt 0x40. The observed input-size register remained zero on
+these faults, so it did not identify an actual wrong geometry.
+No unrecoverable error occurred in that session. The final timing
+counters were: first frame 1913 ms, last inter-frame gap 209 ms,
+DCAM 130 ms, preparation 10 ms, finalization 12 ms, RGB565 preview
+21 ms. This confirms bounded recovery on hardware; it is not proof
+that the underlying framing error has disappeared, nor that every
+future session will be uninterrupted. The steady preview remains
+approximately five frames per second.
