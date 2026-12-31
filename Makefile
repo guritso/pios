@@ -544,3 +544,14 @@ usb-v2: pan-deps build/pack_reloc build-usb-v2/profile.inc
 	python3 tools/check_ram.py build-usb-v2/pios.bin build-usb-v2/arm/pios.elf
 usb-probe-v2: build/pack_reloc build-probe-v2/profile.inc
 	$(MAKE) -C build-probe-v2 $(filter-out -f ../arch/arm/Makefile,$(ARM_FLAGS)) VITA_V2=1 -f ../boot/vita/diagnostic.mk all
+
+.PHONY: check-fm
+check-fm: | build
+	$(CC) -std=c99 -Wall -Werror tests/fm_survey.c -o build/test-fm
+	build/test-fm
+	$(PY) tests/fm_console.py
+
+.PHONY: check-media
+check-media: check-fm
+	$(CC) -std=c99 -Wall -Werror tests/vita_sensor.c drivers/media/vita_sensor.c -o build/test-sensor
+	build/test-sensor

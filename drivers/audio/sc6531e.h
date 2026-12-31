@@ -448,6 +448,7 @@ static void clear_banks(void)
 
 static void hw_stop(void)
 {
+    local_fm_stop();
     if(vbc_owned) {
         if(phase==PLAY) WRITE32(DAC+0x0c,READ32(DAC+0x0c)|0xc000);
         WRITE32(VBC+0x18,READ32(VBC+0x18)&~(VB_ON|VB_DA_DMA));

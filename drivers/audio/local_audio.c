@@ -237,6 +237,7 @@ __attribute__((noinline,used)) void local_pcm_abort(void)
 }
 void local_pcm_close(void)
 {
+    local_fm_stop();
     if (!owner) return;
     if (fault || muted || !diag.accepted) {
         local_pcm_abort();
@@ -307,6 +308,7 @@ __attribute__((noinline,used)) void local_pcm_poll(void)
 
 void local_pcm_mute(int on)
 {
+    local_fm_stop();
     muted=!!on;
     diag.discarded += count;
     rd = count = 0;
@@ -316,3 +318,54 @@ void local_pcm_mute(int on)
 
 #include "sc6531e.h"
 #include "mic_hw.h"
+
+/* The ADC0 DMA channel is shared with the microphone, but the mux selects
+ * digital FM only. No mic power, sidetone or analog gain changes. */
+static unsigned fm_dma;
+static uint32_t fm_saved[5];
+static const uint32_t fm_regs[]={VBC+0x10,VBC+0x3c,VBC+0x80,VBC+0x84,APB+0x1c4};
+static const uint32_t fm_masks[]={255,3,63,65535,24};
+void local_fm_stop(void)
+{
+    if(!fm_dma) return;
+    WRITE32(VBC+0x18,READ32(VBC+0x18)&~MIC_VB_DMA);
+    if(!mic_dma_release()) mic_bad=1;
+    for(unsigned i=5;i--;)
+        WRITE32(fm_regs[i],(READ32(fm_regs[i])&~fm_masks[i])|fm_saved[i]);
+    fm_dma=0;
+}
+__attribute__((noinline,used)) int local_fm_period(int pid,void *out)
+{
+    if(!owner || pid!=owner) return -EBADF_;
+    if(fault || mic_bad) return -EIO_;
+    if(phase!=PLAY || muted) return -EAGAIN_;
+    unsigned now=HW_TIME();
+    if(!fm_dma){
+        if(READ32(VBC+0x18)&MIC_VB_DMA) return -EBUSY_;
+        int rc=mic_dma_acquire();
+        if(rc<0){ if(mic_channel)mic_dma_release(); return rc; }
+        fm_dma=1;
+        static const uint32_t values[]={MIC_BLOCK-1,1,0,0x1818,24};
+        for(unsigned i=0;i<5;i++) fm_saved[i]=READ32(fm_regs[i])&fm_masks[i];
+        for(unsigned i=0;i<5;i++){
+            WRITE32(fm_regs[i],(READ32(fm_regs[i])&~fm_masks[i])|values[i]);
+            if((READ32(fm_regs[i])&fm_masks[i])!=values[i]) goto fail;
+        }
+        if(!mic_dma_arm(now)) goto fail;
+        WRITE32(VBC+0x18,READ32(VBC+0x18)|MIC_VB_DMA);
+        return -EAGAIN_;
+    }
+    unsigned status=READ32(MIC_DMA_BASE+12);
+    if((status&DMA_RAW_ERR) || (READ32(VBC+0x3c)&3)!=1) goto fail;
+    if(!(status&DMA_RAW_DONE) || (READ32(MIC_DMA_BASE+8)&1)){
+        if(now-mic_dma_armed_ms>250) goto fail;
+        return -EAGAIN_;
+    }
+    clean_invalidate_dcache_range(mic_dma_samples,mic_dma_samples+MIC_BLOCK);
+    memcpy(out,mic_dma_samples,sizeof mic_dma_samples);
+    if(!mic_dma_arm(now)) goto fail;
+    return sizeof mic_dma_samples;
+fail:
+    local_fm_stop();
+    return -EIO_;
+}

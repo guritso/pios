@@ -275,7 +275,9 @@ def main(argv):
         if name in ('probe','image'):
             p.add_argument('--stock', action='store_true', help='handset still has factory firmware')
         if name == 'probe':
-            p.add_argument('--watchdog', action='store_true', help='run 60-second reset test')
+            mode=p.add_mutually_exclusive_group()
+            mode.add_argument('--fm', action='store_true', help='survey FM in RAM, muted with receiver calibration')
+            mode.add_argument('--watchdog', action='store_true', help='run 60-second reset test')
         if name in RAM:
             p.add_argument('image', type=Path, nargs='?')
         elif name in IMAGES:
@@ -328,7 +330,7 @@ def main(argv):
     if op == 'probe':
         run('make', '-s', 'vita-probe' if a.stock else 'usb-probe-v2', f'VITA_BACKUP={stock()}')
         os.chdir(ROOT)
-        return vita_probe.probe(BIN, a.watchdog, ROOT/('build-probe' if a.stock else 'build-probe-v2'))
+        return vita_probe.probe(BIN, a.watchdog, ROOT/('build-probe' if a.stock else 'build-probe-v2'), fm=a.fm)
 
     data = a.image.read_bytes() if op in IMAGES else None
     if op in ('verify','install','restore'):

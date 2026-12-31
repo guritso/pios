@@ -1023,8 +1023,10 @@ static enum service_state bluetooth_state(void)
     }
 }
 
+#include "drivers/media/radio.h"
 static int bluetooth_power(int on)
 {
+    if(on && radio_busy()) return 0;
     if (!on) {
         pending_op = 0;
         if (scanning) scan_stop("scan stopped");

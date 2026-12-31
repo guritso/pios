@@ -352,6 +352,26 @@ try:
     assert v.call('page_free_count')==free
     print('PASS ARM: allocation failure, retry and release under pressure.')
 
+    # FM uses ADC0 DMA alongside the existing playback channels. Inject a
+    # complete signed period and ensure the FM mux is restored on close.
+    start();poll(5);poll(10)
+    rx=DMAC+0x1100
+    old_mux=word(VBC+0x3c)
+    assert v.call('local_fm_period',9,v.buffer)==2**32-9
+    assert v.call('local_fm_period',7,v.buffer)==2**32-11
+    assert word(VBC+0x3c)&3==1 and word(VBC+0x18)&0xe800==0xe800
+    assert word(rx+16)==VBC+8 and word(rx+28)==320
+    block=struct.pack('<160h',*range(-80,80))
+    v.cpu.mem_write(word(rx+20),block)
+    v.put(rx+8,0);v.put(rx+12,512)
+    assert v.call('local_fm_period',7,v.buffer)==320
+    assert bytes(v.cpu.mem_read(v.buffer,320))==block
+    v.put(rx+8,0);v.put(rx+12,512)
+    abort_stream()
+    assert word(VBC+0x3c)==old_mux and not word(VBC+0x18)&0x800
+    assert not word(DMAC+0x2020)
+    print('PASS ARM: FM ADC0 period, exclusive PCM owner and mux restoration')
+
     # Close drains queued PCM, plus two zero banks for the hardware tail.
     start();poll(5);poll(10)
     v.cpu.mem_write(v.buffer,struct.pack('<160h',*([800]*160)))

@@ -17,6 +17,7 @@ unsigned kernel_release;
 #define PIOS_AUDIO_DRIVER
 #include "pios/audio.h"
 #include "pios/mic.h"
+#include "drivers/media/radio.h"
 #endif
 #include <limits.h>
 #include <stdio.h>
@@ -2702,7 +2703,7 @@ __attribute__((noinline)) static void handle_io_syscall(struct trapframe *tf)
             current->fds[fd].type == FD_CONSOLE) console_boot_handoff();
         long rc = fd_read(current, fd, (void *)(uintptr_t)buf, len);
         if (current->state == PROC_STOPPED) return;
-        if (rc == -EAGAIN_ && fd>=0 && fd<MAX_FDS && current->fds[fd].type != FD_PTM && current->fds[fd].type != FD_AUDIOIN) {
+        if (rc == -EAGAIN_ && fd>=0 && fd<MAX_FDS && current->fds[fd].type != FD_PTM && current->fds[fd].type != FD_AUDIOIN && current->fds[fd].type != FD_RADIO) {
             if (current->fds[fd].type == FD_INPUT) capture_sliced_child(current);
             block_current();
             return;
@@ -2760,6 +2761,14 @@ __attribute__((noinline)) static void handle_io_syscall(struct trapframe *tf)
             break;
         }
 #ifdef PIOS_PAN
+        if(fd<MAX_FDS && current->fds[fd].type==FD_RADIO){
+            struct fm_sample sample={0};
+            int rc=!tty_local_control(current)?-EACCES_:
+                   radio_command(current->pid,op,arg,&sample);
+            if(rc>=0 && op==RADIO_STATUS && copy_to_user(current,arg,&sample,sizeof sample))
+                rc=-EFAULT_;
+            tf->r[0]=rc;break;
+        }
         if(fd<MAX_FDS && current->fds[fd].type==FD_AUDIOIN){
             int rc=!tty_local_control(current)?-EACCES_:
                    op==MICIO_SET_LANE?mic_set_lane(current->pid,arg):

@@ -36,7 +36,10 @@ APP_OBJS1 += arm/app/charger_trim.o
 arm/app/main.o arm/app/charger_trim.o: ../include/pios/charger.h
 include ../net/pan/sources.mk
 APP_CFLAGS += -DPIOS_PAN -I../net/pan
-vpath %.c ../net/pan ../net/ssh ../drivers/audio
+vpath %.c ../net/pan ../net/ssh ../drivers/audio ../drivers/media
+APP_OBJS1 += arm/app/radio.o arm/app/sc6531e_fm.o
+arm/app/radio.o arm/app/sc6531e_fm.o: ../drivers/media/sc6531e_fm.h
+arm/app/radio.o arm/app/sc6531e_fm.o arm/app/fd.o arm/app/proc.o arm/app/pan.o: ../drivers/media/radio.h ../include/pios/radio.h
 ifeq ($(PAN_TEST),1)
 vpath %.c ../tests
 APP_OBJS1 += arm/app/pan_loop.o

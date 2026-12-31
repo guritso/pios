@@ -1,8 +1,9 @@
 NAME = probe
 OBJDIR = arm
 TWO_STAGE = 0
+vpath sc6531e_fm.c ../drivers/media
 vpath %.c ../boot/vita
-APP_OBJS1 = arm/app/probe.o arm/app/watchdog.o
+APP_OBJS1 = arm/app/probe.o arm/app/watchdog.o arm/app/sc6531e_fm.o
 override EXTRA_CFLAGS = -idirafter $(SDK)/newlib
 ifeq ($(VITA_V2),1)
 override EXTRA_CFLAGS += -DPIOS_NOR_V2
@@ -15,3 +16,4 @@ APP_CFLAGS += -I. -I.. -I$(SYSDIR) -std=c99
 PACK_RELOC = ../build/pack_reloc
 LDSCRIPT = ../arch/arm/vita.ld
 arm/app/probe.o: ../boot/vita/sfc_poll.h ../boot/vita/board.h
+arm/app/sc6531e_fm.o arm/app/probe.o: ../drivers/media/sc6531e_fm.h

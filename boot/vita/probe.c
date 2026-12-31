@@ -124,9 +124,111 @@ void vita_probe(void)
 #ifndef PIOS_NOR_DIAGNOSTIC
 #include "drivers/power/power.h"
 #include "drivers/power/battery_internal.h"
+#include "drivers/media/sc6531e_fm.h"
+/* RAM diagnostic only. Sample the digital FM mux with both analog
+ * outputs off. No speaker, microphone bias or headphone enables. */
+static void digital_level(unsigned khz)
+{
+    static const struct { unsigned addr,mask,value; } gates[]={
+        {0x8d2000b8,3,2},{0x8d2000bc,7,2},{0x8b0002d8,1u<<18,1u<<18},
+        {0x8b0001c4,0x77c,0x764},{0x8b0000a8,1u<<28,1u<<28}
+    };
+    enum { N=sizeof gates/sizeof gates[0] };
+    unsigned saved[N];
+    for(unsigned i=0;i<N;i++){
+        unsigned a=gates[i].addr;
+        saved[i]=REG32(a);
+        REG32(a)=(saved[i]&~gates[i].mask)|gates[i].value;
+    }
+#define VB(off) REG32(0x82003000u+(off))
+    if(!(VB(0x18)&0xfe00) && !(REG32(0x8a002000)&15)){
+        unsigned size=VB(0x10),mux=VB(0x3c),path=VB(0x80),gain=VB(0x84);
+        unsigned sw=VB(0x18),mute=REG32(0x88002170);
+        VB(0x10)=0x9f9f;
+        VB(0x3c)=(mux&~3u)|1;
+        VB(0x80)=path&~63u;
+        VB(0x84)=0x1818;
+        if((VB(0x3c)&3)==1){
+            REG32(0x8b0001c4)|=24;
+            REG32(0x88002170)=mute&~(1u<<21);
+            sys_wait_ms(80);
+            VB(0x18)=1u<<15;
+            sys_wait_ms(40);
+            VB(0x18)=0;
+            int low=32767,high=-32768;
+            unsigned changes=0;
+            int last=0;
+            for(unsigned bank=0;bank<2;bank++){
+                VB(0x18)=1024|(bank<<9);
+                for(unsigned i=0;i<160;i++){
+                    int sample=(int16_t)VB(8);
+                    (void)VB(12);
+                    if(sample<low) low=sample;
+                    if(sample>high) high=sample;
+                    if((bank||i) && last!=sample) changes++;
+                    last=sample;
+                }
+            }
+            VB(0x18)=0;
+            REG32(0x88002170)=mute;
+            REG32(0x8b0001c4)&=~24u;
+            printf("FM digital khz=%u min=%d max=%d changes=%u\n",khz,low,high,changes);
+        } else puts("FM digital mux unavailable");
+        VB(0x10)=size;
+        VB(0x3c)=mux;
+        VB(0x80)=path;
+        VB(0x84)=gain;
+        VB(0x18)=sw;
+    } else puts("FM digital busy");
+    for(unsigned i=N;i--;) REG32(gates[i].addr)=saved[i];
+#undef VB
+    fflush(stdout);
+}
+
+static void survey(void)
+{
+    struct fm_cal cal={0};
+    int rc=sys_data.chip_id==0x65620001?fm_survey_open(&cal):-5;
+    printf("FM open=%d RC=%d DC=%04x,%04x,%04x,%04x,%04x IQ=%08x\n",rc,cal.rc,
+           cal.dc[0],cal.dc[1],cal.dc[2],cal.dc[3],cal.dc[4],cal.iq);
+    fflush(stdout);
+    if(!rc){
+        printf("FM reference=%d target=%d final=%d\n",cal.reference,cal.reference-8,cal.final);
+        for(unsigned i=0;i<64;i+=8){
+            printf("FM RC %u:",i);
+            for(unsigned j=i;j<i+8;j++) printf(" %u",cal.curve[j]);
+            puts("");
+        }
+        fflush(stdout);
+    }
+    for(unsigned f=87500;!rc && f<=108000;f+=100){
+        struct fm_sample s={0};
+        rc=fm_measure(f,&s);
+        printf("FM request=%u actual=%u status=%08x input=%u pilot=%08x offset=%08x rc=%d\n",
+               f,s.khz,s.rssi_status,s.input,s.pilot,s.offset,rc);
+        fflush(stdout);
+    }
+    if(!rc){
+        struct fm_sample s={0};
+        int found=fm_seek(87500,1,&s);
+        printf("FM seek rc=%d khz=%u status=%08x\n",found,s.khz,s.rssi_status);
+        fflush(stdout);
+        if(!found) digital_level(s.khz);
+        static const unsigned compare[]={91700,95000,107900};
+        for(unsigned i=0;i<3 && !rc;i++){
+            rc=fm_measure(compare[i],&s);
+            if(!rc) digital_level(s.khz);
+        }
+        if(!rc && found<0) rc=found;
+    }
+    fm_survey_close();
+    printf("PROBE FM end rc=%d\n",rc);
+    fflush(stdout);
+}
 int main(int argc,char **argv)
 {
-    vita_probe();
+    if(argc==1 && !strcmp(argv[0],"fm")) survey();
+    else vita_probe();
     if(argc==1 && !strcmp(argv[0],"wdg60")){
         puts("PROBE starting watchdog");
         fflush(stdout);
