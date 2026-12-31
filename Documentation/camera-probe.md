@@ -71,3 +71,36 @@ The host test uses a simulated controller with either candidate, missing
 device, permanent timeout, already-owned bus and failed PMU write. It
 checks the fixed address/register transactions and restoration of
 owned bits. These are model tests, not a physical sensor result.
+
+## Physical sensor result (2026-12-31)
+
+The VITA module is **GC6153**, confirmed on two independent isolated RAM
+boots: SP0821 address 0x43 NACKed, GC6153 at 0x40 matched both ID
+registers (f0=61, f1=53). A diagnostic guard first stopped before
+touching power because the SDK applied its documented SF-LDO pad bit.
+After accounting for that bit, both physical probes identified the sensor.
+
+The final rollback trace showed all relevant power, GPIO, gate and
+clock readbacks identical:
+
+    initial/final CAMA 0001/00a0, CAMD 0001/003c (both off)
+    initial/final APB 01288240, MCLK 00000000, enable 00800000
+    GPIO52 data/mask/dir/IE before 10,0,0,0 after 10,0,0,0
+    I2C CTRL before 07000062 after 07000060
+    I2C DIV0/DIV1 before 00400040/0 after 00400040/0
+    I2C BUF before 0 after 20
+
+The conservative initial validation returned error -5 because it
+compared the I2C command buffer *state* bit 5, not a configuration
+bit. The control register difference is the read-only ACK bit.
+No persistent I2C mode or rail remained changed. SC6531E specification
+6.5.5.2.7 describes the state machine in BUF[7:5], and mode/execute/endian
+in BUF[2:0]; the diagram marks the state and pointers read-only even
+though the detailed table labels them R/W. The updated validation restores
+only configuration bits, checks idle separately, and the host regression
+now models the observed volatile state change. The corrected validator
+has not needed another physical USB cycle for sensor identity.
+
+Frame capture and sensor initialization are still separate, unverified
+tasks. The stock GC6153 descriptor specifies a nominal 240x320 mode;
+this is not proof of a captured frame or JPEG resolution.

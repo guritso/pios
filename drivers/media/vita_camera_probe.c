@@ -25,6 +25,7 @@
 #define BUSY 0x80u
 #define NOT_ACK 0x40u
 #define CTRL_MASK 0x7c98u
+#define BUF_CONFIG 7u /* endian, execute, enable; not state/pointers */
 static const uint32_t rails[]={0x82001438u,0x8200143cu,0x82001484u,0x82001488u};
 /* These pad values come from the verified stock pin table and are
  * deliberately never rewritten. In particular, CCIRRST is absent there. */
@@ -118,7 +119,7 @@ static int cmd(struct probe *p,unsigned flags,uint8_t val,uint8_t *out)
 static void init_bus(struct probe *p)
 {
     WR(RESET,1);
-    WR(BUF,RD(BUF)&~1u);
+    WR(BUF,RD(BUF)&4u);
     WR(CTRL,0x1000u);
     WR(CTRL,0x1800u);
     WR(DIV0,0x004a0032u);
@@ -154,37 +155,65 @@ static int reg_read(void *ctx,uint8_t addr,uint8_t reg,uint8_t *out)
     }
     return rc;
 }
-static int restore(struct probe *p)
+static int restore(struct probe *p,struct camera_probe_result *r)
 {
-    int rc=0;
+    unsigned bad=0;
     if(p->rails_saved){
         int shut=off(p);
-        if(shut)rc=-1;
+        if(shut)bad|=1u;
         /* Never restore an active supply's voltage: both were OFF before
            the probe. Restore the voltage selectors after power removal. */
         if(!shut){
-            if(analog(p,1,255,p->rail[1]))rc=-1;
-            if(analog(p,3,255,p->rail[3]))rc=-1;
+            if(analog(p,1,255,p->rail[1]))bad|=2u;
+            if(analog(p,3,255,p->rail[3]))bad|=4u;
         }
+        for(unsigned i=0;i<4;i++)
+            if(p->io->adi_read(p->io->ctx,rails[i],&r->final_rails[i]))bad|=8u;
+        if(!(r->final_rails[0]&1u)||!(r->final_rails[2]&1u))bad|=8u;
     }
     if(p->gpio_saved){
-        if(change(p,GPIO+8,PD,p->gpio[2])||pd(p,!!(p->gpio[0]&PD))||
-           change(p,GPIO+0x18,PD,p->gpio[3])||change(p,GPIO+4,PD,p->gpio[1]))rc=-1;
+        for(unsigned i=0;i<4;i++)r->gpio_before[i]=p->gpio[i];
+        /* On an initially input pad GPIODATA reports the external level,
+           not the output latch. Restore input direction first and write
+           the saved level as the latch; don't demand the external level
+           match when the camera is powered down. */
+        if(p->gpio[2]&PD){
+            if(pd(p,!!(p->gpio[0]&PD)))bad|=16u;
+            if(change(p,GPIO+8,PD,PD))bad|=32u;
+        }else{
+            if(change(p,GPIO+8,PD,0))bad|=32u;
+            WR(GPIO,(RD(GPIO)&~PD)|(p->gpio[0]&PD));
+        }
+        if(change(p,GPIO+0x18,PD,p->gpio[3]))bad|=64u;
+        r->gpio_after[0]=RD(GPIO);
+        if(change(p,GPIO+4,PD,p->gpio[1]))bad|=128u;
+        r->gpio_after[1]=RD(GPIO+4);r->gpio_after[2]=RD(GPIO+8);
+        r->gpio_after[3]=RD(GPIO+0x18);
     }
     if(p->rails_saved){
-        if(change(p,MCLK,0x707u,p->clock))rc=-1;
-        if(change(p,CLK_EN,1u<<12,p->en))rc=-1;
+        if(change(p,MCLK,0x707u,p->clock))bad|=256u;
+        if(change(p,CLK_EN,1u<<12,p->en))bad|=512u;
     }
+    r->final_clock=RD(MCLK);r->final_enable=RD(CLK_EN);
     if(p->bus_saved){
+        r->bus_before[0]=p->ctrl;r->bus_before[1]=p->div0;
+        r->bus_before[2]=p->div1;r->bus_before[3]=p->buf;
         WR(CTRL,0);
-        WR(DIV0,p->div0);WR(DIV1,p->div1);WR(BUF,p->buf);
+        WR(DIV0,p->div0);WR(DIV1,p->div1);WR(BUF,p->buf&BUF_CONFIG);
         WR(CTRL,p->ctrl&CTRL_MASK);
-        if(RD(DIV0)!=p->div0||RD(DIV1)!=p->div1||RD(BUF)!=p->buf||
-           (RD(CTRL)&CTRL_MASK)!=(p->ctrl&CTRL_MASK))rc=-1;
+        r->bus_after[0]=RD(CTRL);r->bus_after[1]=RD(DIV0);
+        r->bus_after[2]=RD(DIV1);r->bus_after[3]=RD(BUF);
+        if(r->bus_after[1]!=p->div0||r->bus_after[2]!=p->div1||
+           ((r->bus_after[3]^p->buf)&BUF_CONFIG))
+            bad|=1024u;
+        if((r->bus_after[0]&CTRL_MASK)!=(p->ctrl&CTRL_MASK) ||
+           (r->bus_after[0]&4u) || (RD(CMD)&BUSY))bad|=2048u;
     }
     WR(APB+0x2000,APB_GATES&~p->gate);
-    if((RD(APB)&APB_GATES)!=(p->gate&APB_GATES))rc=-1;
-    return rc;
+    r->final_apb=RD(APB);
+    if((r->final_apb&APB_GATES)!=(p->gate&APB_GATES))bad|=4096u;
+    r->restore_bits=bad;
+    return bad?-1:0;
 }
 int vita_camera_probe(const struct camera_io *io,struct camera_probe_result *r)
 {
@@ -222,7 +251,9 @@ int vita_camera_probe(const struct camera_io *io,struct camera_probe_result *r)
     r->stage=5;
     p->ctrl=RD(CTRL);r->initial_ctrl=p->ctrl;
     if((p->ctrl>>16)!=0x0700u||(p->ctrl&0x14u)||(RD(CMD)&BUSY))goto done;
-    p->div0=RD(DIV0);p->div1=RD(DIV1);p->buf=RD(BUF);p->bus_saved=1;
+    p->div0=RD(DIV0);p->div1=RD(DIV1);p->buf=RD(BUF);
+    if(p->buf&3u)goto done;
+    p->bus_saved=1;
     r->stage=6;
     p->gpio[1]=RD(GPIO+4);p->gpio[2]=RD(GPIO+8);p->gpio[3]=RD(GPIO+0x18);
     if(change(p,GPIO+4,PD,PD)){
@@ -244,6 +275,6 @@ int vita_camera_probe(const struct camera_io *io,struct camera_probe_result *r)
     }
     rc=0;r->stage=0;
 done:
-    if(restore(p))r->restore=-1;
+    if(restore(p,r))r->restore=-1;
     return r->restore?-5:rc;
 }

@@ -274,6 +274,15 @@ static void camera_survey(void)
         printf("CAMERA candidate=%s result=%d reads=%u last=%02x:%02x\n",
             i?"GC6153":"SP0821",c->result,c->reads,c->last_reg,c->last_value);
     }
+    printf("CAMERA restore bits=%04x rails=%04x/%04x/%04x/%04x apb=%08x clk=%08x en=%08x\n",
+        report.restore_bits,report.final_rails[0],report.final_rails[1],report.final_rails[2],report.final_rails[3],
+        report.final_apb,report.final_clock,report.final_enable);
+    printf("CAMERA gpio before=%x,%x,%x,%x after=%x,%x,%x,%x\n",
+        report.gpio_before[0],report.gpio_before[1],report.gpio_before[2],report.gpio_before[3],
+        report.gpio_after[0],report.gpio_after[1],report.gpio_after[2],report.gpio_after[3]);
+    printf("CAMERA bus before=%x,%x,%x,%x after=%x,%x,%x,%x\n",
+        report.bus_before[0],report.bus_before[1],report.bus_before[2],report.bus_before[3],
+        report.bus_after[0],report.bus_after[1],report.bus_after[2],report.bus_after[3]);
     printf("PROBE CAMERA end rc=%d match=%d restore=%d\n",rc,report.matched,report.restore);
     fflush(stdout);
 }

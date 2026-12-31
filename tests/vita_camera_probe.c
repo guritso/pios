@@ -51,6 +51,7 @@ static void wr(void *ctx,uint32_t a,uint32_t v)
         assert(v==1);m->i2c[0]=0;m->i2c[1]=0x40;
         m->started=0;return;
     }
+    if(i==6){m->i2c[i]=(m->i2c[i]&~7u)|(v&7u);return;}
     if(i!=1){m->i2c[i]=v;return;}
     if(v&1u){m->i2c[0]&=~1u;return;}
     unsigned flags=v&63u,b=v>>8;
@@ -63,7 +64,7 @@ static void wr(void *ctx,uint32_t a,uint32_t v)
     if(m->timeout){m->i2c[0]&=~1u;m->i2c[1]=0x80;return;}
     m->i2c[0]|=1u;m->i2c[1]=0;
     if(flags==0x20u){m->started=1;return;}
-    if(flags==0x10u){m->started=0;return;}
+    if(flags==0x10u){m->started=0;m->i2c[6]|=0x20u;return;}
     if(flags==4u && m->started==1){
         assert(b==0x86||b==0x87||b==0x80||b==0x81);
         ++m->attempts;m->addr=b>>1;m->started=(b&1u)?3:2;
@@ -120,7 +121,7 @@ static void test(int sensor,int timeout,int busy,int fail)
     assert(!memcmp(m.gpio,before.gpio,sizeof m.gpio));
     assert(!memcmp(m.rail,before.rail,sizeof m.rail));
     assert((m.i2c[0]&0x7c98u)==(before.i2c[0]&0x7c98u));
-    assert(m.i2c[2]==before.i2c[2]&&m.i2c[3]==before.i2c[3]&&m.i2c[6]==before.i2c[6]);
+    assert(m.i2c[2]==before.i2c[2]&&m.i2c[3]==before.i2c[3]&&((m.i2c[6]^before.i2c[6])&7u)==0);
 }
 int main(void)
 {
