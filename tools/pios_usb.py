@@ -268,6 +268,7 @@ def main(argv):
             p.add_argument('--port', default=os.getenv('PIOS_USB_PORT'))
             p.add_argument('--out', type=Path, help='new private directory outside checkout')
         if name in ('backup','verify'):
+            p.add_argument('--connected', help='exact current device ID from status (read only)')
             p.add_argument('--agent-sha256', help='pin a previously reviewed recovery build')
         if name in (*FULL, 'kernel'):
             p.add_argument('--check', type=Path, metavar='NOR', help='offline preflight with a saved NOR')
@@ -361,7 +362,8 @@ def main(argv):
             out = out/'verification'
             print('Transfer ended. Verification only. Wait for the reconnect prompt.')
         expected = getattr(a, 'agent_sha256', None) or digest(binary)
-        reader.physical(out, agent, expected, port, reference=reference, install=trial)
+        reader.physical(out, agent, expected, port, reference=reference, install=trial,
+                        connected=getattr(a, "connected", None))
 
 
 if __name__ == '__main__':

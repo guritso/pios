@@ -108,7 +108,7 @@ def sealed_agent(binary, expected):
         os.close(fd)
 
 
-def physical(out,image,expected,port,*,reference=None,install=None):
+def physical(out,image,expected,port,*,reference=None,install=None,connected=None):
     import usb.core,usb.util
     root=Path(__file__).resolve().parents[1]
     sys.path.insert(0,str(root/'tools'))
@@ -143,18 +143,34 @@ def physical(out,image,expected,port,*,reference=None,install=None):
         nodes=devices()
         if len(nodes)>1:raise RuntimeError('multiple devices')
         old=device_id(nodes[0]) if nodes else None
+        if connected is not None:
+            if install is not None or not connected or connected != old:
+                raise ValueError('expected the selected read-only USB connection')
+            old=None
         if reference is not None and old:
             print('Unplug, reseat battery, then reconnect for verification only.')
-        print('Signed kernel trial' if install else 'Read only', '- hold 1 and connect USB within 150s; old',old,flush=True)
+        if connected:
+            print('Read only - checking selected device',connected,flush=True)
+        else:
+            print('Signed kernel trial' if install else 'Read only', '- hold 1 and connect USB within 150s; old',old,flush=True)
         till=time.monotonic()+150
+        candidate=None
         while time.monotonic()<till:
             nodes=devices()
             if len(nodes)>1:raise RuntimeError('multiple devices')
             if nodes and device_id(nodes[0])!=old:
                 chosen=device_id(nodes[0])
+                if connected and chosen!=connected:raise RuntimeError('selected USB device changed')
                 if port is None:port=chosen.split(':',1)[0]
                 if chosen.split(':',1)[0]!=port:raise RuntimeError('unexpected USB port')
-                break
+                if chosen!=candidate:
+                    candidate=chosen
+                    since=time.monotonic()
+                elif time.monotonic()-since>=.7:
+                    break
+            else:
+                if connected:raise RuntimeError('selected device disconnected')
+                candidate=None
             time.sleep(.08)
         else:raise RuntimeError('fresh USB connection timeout')
         upload_ram(tools,pinned,expected=chosen,pass_fds=(fd,))

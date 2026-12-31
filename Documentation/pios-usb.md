@@ -60,3 +60,9 @@ The launcher resolves PyUSB, PyNaCl and Unicorn. Configure these paths as needed
 Run `make check-pios-usb` for offline host and ARM tests. The optional
 `tools/pios-usb.service` uses the same console with an offline uv cache.
 Run the console once before using the service. Queue an image first.
+
+For a handset already waiting in BootROM, only backup and verification support
+reusing the exact current device ID via `--connected BUS-PORT:BUS:DEVICE`.
+Check `status` first. If the BootROM handshake has expired, start a fresh
+session without this option. The reader waits for a stable USB identity
+before starting FDL1.
