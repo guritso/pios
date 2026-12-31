@@ -73,3 +73,45 @@ seek hit therefore did not predict an audible station in this test.
 This confirms reception and speaker playback at one frequency. It does
 not establish stereo separation, continuous sample rate, BT coexistence
 or headphone playback. No NOR image was installed.
+
+## Capture continuity experiment
+
+The first listening run delivered 144,000 samples to the playback queue,
+equivalent to three seconds at the selected 48 kHz. The DAC's independently
+observed cadence covered 4,513 ms and 1,354 bank wraps. Equal accepted and
+submitted sample counters are not proof of capture continuity. A 32 kHz
+source is also consistent with the effective rate in that run; it remains
+unmeasured.
+
+The new capture path groups four 160-sample ADC requests per DMA block.
+IRQ31 retires a completed 640-sample block and immediately arms the next
+slot. Scheduler polling handles missed interrupts. Three slots occupy
+one demand-allocated pinned 4 KiB page; if the reader falls behind, the
+oldest unread samples are dropped and counted. Only completed blocks are
+exposed to the local owner. ADC gain, clocks, mux and the DMA route are
+restored on stop; a page is quarantined if DMA cannot be stopped safely.
+The microphone and the existing speaker path retain ownership rules.
+
+`RADIO_STREAM` returns a versioned snapshot: completion and delivered
+sample counts, exact dropped ring samples, IRQ/poll completion counts,
+elapsed time from the first completed block, fastest/slowest block times,
+possible gaps (an unusually long interval, not an exact hardware loss
+count) and error. The `audio status` report also shows known PCM padding
+frames, including initial silence and the normal drain tail. Neither
+counter proves that the ADC itself did not overwrite a bank.
+
+Radio CLI 0.1.1 has a quiet capture-only measurement, an explicit output
+rate, a conservative adjustable input gain and a three-block startup
+prefill before software playback. System mixer gain remains applied on
+the output path. The provisional output rate is 48 kHz until a physical
+probe establishes the actual source cadence.
+
+    radio --probe 91.7
+    radio --rate 48000 --gain 25 91.7
+
+After a probe, choose the matching supported rate only if the measured
+effective rate, block intervals and gap counters support it; do not mistake
+a slow consumer or late IRQ service for the hardware sampling clock.
+Physical A/B NOR state must remain untouched: use a USB RAM boot for
+validation. No claim of continuous capture, output or Bluetooth
+coexistence is made solely from the simulated regression tests.

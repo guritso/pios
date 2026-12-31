@@ -352,25 +352,67 @@ try:
     assert v.call('page_free_count')==free
     print('PASS ARM: allocation failure, retry and release under pressure.')
 
-    # FM uses ADC0 DMA alongside the existing playback channels. Inject a
-    # complete signed period and ensure the FM mux is restored on close.
+    # FM capture uses a three-slot IRQ-driven ring of 4 hardware fragments.
+    # Verify that no app read is required to rearm; model real completion,
+    # partial reads, overrun accounting, poll fallback and restoration.
+    fm_buffer=v.call('malloc',1280);assert fm_buffer
+    free=v.call('page_free_count')
     start();poll(5);poll(10)
     rx=DMAC+0x1100
     old_mux=word(VBC+0x3c)
-    assert v.call('local_fm_period',9,v.buffer)==2**32-9
-    assert v.call('local_fm_period',7,v.buffer)==2**32-11
+    assert v.call('local_fm_period',9,fm_buffer,1280)==2**32-9
+    assert v.call('local_fm_period',7,fm_buffer,1280)==2**32-11
     assert word(VBC+0x3c)&3==1 and word(VBC+0x18)&0xe800==0xe800
-    assert word(rx+16)==VBC+8 and word(rx+28)==320
-    block=struct.pack('<160h',*range(-80,80))
-    v.cpu.mem_write(word(rx+20),block)
-    v.put(rx+8,0);v.put(rx+12,512)
-    assert v.call('local_fm_period',7,v.buffer)==320
-    assert bytes(v.cpu.mem_read(v.buffer,320))==block
+    assert word(rx+16)==VBC+8 and word(rx+24)==0x50100140 and word(rx+28)==1280
+    ring_base=word(rx+20)
+    def capture(value,ms,irq=True):
+        addr=word(rx+20)
+        assert addr in (ring_base,ring_base+1280,ring_base+2560)
+        v.cpu.mem_write(addr,struct.pack('<640h',*([value]*640)))
+        now[0]=ms
+        v.put(rx+8,0);v.put(rx+12,512)
+        if irq:
+            v.put(0x80000000,1<<31)
+            assert v.call('audio_dma_irq')==1
+            v.put(0x80000000,0)
+            assert word(rx+20)!=addr and word(rx+8)&1
+    def fm_read(n,value):
+        assert v.call('local_fm_period',7,fm_buffer,n*2)==n*2
+        assert bytes(v.cpu.mem_read(fm_buffer,n*2))==struct.pack('<%dh'%n,*([value]*n))
+    def fm_stats():
+        v.call('local_fm_status',v.buffer)
+        return struct.unpack('<12Ii',v.cpu.mem_read(v.buffer,52))
+    capture(123,24)
+    fm_read(160,123)
+    capture(234,37)
+    capture(345,50)  # drop the unread 480 samples from first slot
+    fm_read(640,234)
+    fm_read(640,345)
+    assert v.call('local_fm_period',7,fm_buffer,1280)==2**32-11
+    capture(456,64,False)
+    fm_read(640,456)
+    stats=fm_stats()
+    assert stats[:8]==(1,1,4,2560,2080,480,3,1),stats
+    assert stats[8:12]==(40,13,14,0),stats
     v.put(rx+8,0);v.put(rx+12,512)
     abort_stream()
     assert word(VBC+0x3c)==old_mux and not word(VBC+0x18)&0x800
     assert not word(DMAC+0x2020)
-    print('PASS ARM: FM ADC0 period, exclusive PCM owner and mux restoration')
+    assert v.call('page_free_count')==free
+    print('PASS ARM: FM IRQ/poll capture, bounded ring and exact overrun accounting, mux restoration')
+    start();poll(5);poll(10)
+    assert v.call('local_fm_period',7,fm_buffer,1280)==2**32-11
+    # Hardware idle with no completion: bounded timeout and full cleanup.
+    v.put(rx+8,0);v.put(rx+12,0)
+    now[0]=271
+    assert v.call('local_fm_period',7,fm_buffer,1280)==2**32-110
+    assert fm_stats()[-1]==-110 and not word(VBC+0x18)&0x800
+    assert not word(DMAC+0x2020)
+    abort_stream()
+    assert v.call('page_free_count')==free
+    print('PASS ARM: FM timeout cleanup')
+
+    v.call('free',fm_buffer)
 
     # Close drains queued PCM, plus two zero banks for the hardware tail.
     start();poll(5);poll(10)

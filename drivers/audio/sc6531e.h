@@ -393,6 +393,7 @@ static void arm_period(uint32_t now)
     ++pathdiag.armed;
     ++diag.blocks;
     diag.sent+=p->samples;
+    diag.pad+=p->frames-p->samples;
     WRITE32(channel(0)+8,0x30001);
     WRITE32(channel(1)+8,0x30001);
 }
@@ -432,8 +433,10 @@ static int retire_period(uint32_t now,int irq)
 
 __attribute__((noinline,used)) int audio_dma_irq(void)
 {
-    if(!dmap.busy || !(READ32(0x80000000u)&DMA_IRQ)) return 0;
-    return retire_period(HW_TIME(),1);
+    if(!(READ32(0x80000000u)&DMA_IRQ)) return 0;
+    uint32_t now=HW_TIME();
+    int capture=fm_dma_retire(now,1);
+    return retire_period(now,1)|capture;
 }
 
 static void clear_banks(void)

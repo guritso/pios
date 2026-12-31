@@ -9,6 +9,7 @@
 #define PIOS_AUDIO_DRIVER 1
 #include "pios/audio.h"
 #include "local_audio.h"
+#include "pios/radio.h"
 
 #define BLOCK_SAMPLES 160u
 #include "pios/memory.h"
@@ -20,6 +21,8 @@ static int hw_ready(void);
 static void pump_periods(void);
 static void hw_mute(int on);
 static void hw_stop(void);
+static int fm_dma_retire(uint32_t now,int irq);
+static void fm_dma_poll(void);
 static const char *hw_stage(void);
 static int owner, muted, fault, draining;
 static unsigned drain_zeros;
@@ -44,6 +47,7 @@ static int audio_pmu_boot_report(char *out, unsigned cap)
        audio_pmu_boot.after[0],audio_pmu_boot.after[1],audio_pmu_boot.after[2],audio_pmu_boot.after[3],audio_pmu_boot.after[4],audio_pmu_boot.after[5],audio_pmu_boot.after[6]);
 }
 
+static struct radio_stream fm_stats;
 static unsigned rd, count;
 static unsigned stream_channels=1, stream_rate=AUDIO_RATE;
 /* Pinned kernel pages, never user mappings or swap. Allocate the queue
@@ -79,7 +83,7 @@ static unsigned dma_irqs, dma_polled, period_frames, short_periods;
 /* Last stream remains inspectable after close or remote hangup. These
    counters never imply acoustic output; sent means submitted to the DAC. */
 static struct audio_diag {
-    unsigned polls, blocks, accepted, sent, full, discarded, last_pid;
+    unsigned polls, blocks, accepted, sent, full, discarded, last_pid, pad;
     const char *stage;
 } diag;
 /* Persists after close/fault. Counter is the READ position of the DAC,
@@ -157,7 +161,15 @@ unsigned local_pcm_snapshot(char *out, unsigned cap)
         if((unsigned)n>=cap-used) return cap-1;
         used+=(unsigned)n;
     }
-    return used;
+    n=snprintf(out+used,cap-used,
+        "pcm padded_frames=%u\n"
+        "fm blocks=%u samples=%u delivered=%u dropped=%u irq=%u poll=%u elapsed_ms=%u min_ms=%u max_ms=%u possible_gaps=%u error=%d\n",
+        diag.pad,fm_stats.blocks,fm_stats.samples,fm_stats.delivered,fm_stats.dropped,
+        fm_stats.irq,fm_stats.polled,fm_stats.elapsed_ms,fm_stats.min_block_ms,
+        fm_stats.max_block_ms,fm_stats.stalls,fm_stats.error);
+    if(n<0)return used;
+    if((unsigned)n>=cap-used)return cap-1;
+    return used+(unsigned)n;
 }
 
 /* Datasheet DAC_SRC_CTL §11.5.2.4, modes 10/6/5/3/2/1.
@@ -290,6 +302,7 @@ __attribute__((noinline,used)) void local_pcm_poll(void)
         return;
     }
     ++diag.polls;
+    fm_dma_poll();
     int ready = hw_ready();
     if (!ready) return;
     if (ready < 0) {
@@ -319,53 +332,170 @@ void local_pcm_mute(int on)
 #include "sc6531e.h"
 #include "mic_hw.h"
 
-/* The ADC0 DMA channel is shared with the microphone, but the mux selects
- * digital FM only. No mic power, sidetone or analog gain changes. */
-static unsigned fm_dma;
-static uint32_t fm_saved[5];
+/* ADC0 is shared with the microphone. Keep the stock-verified FM mux
+ * and analog playback path unchanged; never route microphone bias here.
+ * One pinned page holds three DMA slots. The IRQ re-arms the next slot
+ * before a consumer syscall runs; only completed blocks are exposed.
+ * A standard DMA channel supports several fragments per block, not
+ * linked lists. The 160-frame hardware request size is unchanged. */
+#define FM_SLOTS 3u
+struct fm_page { int16_t pcm[FM_SLOTS][RADIO_DMA_PERIOD]; };
+_Static_assert(sizeof(struct fm_page)<=PAGE_SIZE,"FM ring fits one kernel page");
+static struct fm_page *fm_page;
+static unsigned fm_dma,fm_slot,fm_head,fm_ready,fm_pos,fm_started;
+static uint32_t fm_saved[5],fm_first_ms,fm_arm_ms;
 static const uint32_t fm_regs[]={VBC+0x10,VBC+0x3c,VBC+0x80,VBC+0x84,APB+0x1c4};
 static const uint32_t fm_masks[]={255,3,63,65535,24};
+static int fm_dma_arm(uint32_t now)
+{
+    if(!fm_dma || mic_bad || READ32(MIC_DMA_BASE+8)&1u)return 0;
+    int16_t *p=fm_page->pcm[fm_slot];
+    clean_invalidate_dcache_range(p,p+RADIO_DMA_PERIOD);
+    WRITE32(MIC_DMA_BASE+8,0x30000u);
+    WRITE32(MIC_DMA_BASE+12,DMA_W1C|DMA_ENABLE);
+    WRITE32(MIC_DMA_BASE+16,VBC+8u);
+    WRITE32(MIC_DMA_BASE+20,(uint32_t)(uintptr_t)p);
+    WRITE32(MIC_DMA_BASE+24,0x50100000u|RADIO_PERIOD*2u);
+    WRITE32(MIC_DMA_BASE+28,RADIO_DMA_PERIOD*2u);
+    if(READ32(MIC_DMA_BASE+16)!=VBC+8u ||
+       READ32(MIC_DMA_BASE+20)!=(uintptr_t)p ||
+       READ32(MIC_DMA_BASE+24)!=(0x50100000u|RADIO_PERIOD*2u) ||
+       READ32(MIC_DMA_BASE+28)!=RADIO_DMA_PERIOD*2u)return 0;
+    if(!(READ32(0x80000008u)&DMA_IRQ))
+        WRITE32(0x80000008u,READ32(0x80000008u)|DMA_IRQ);
+    fm_arm_ms=now;
+    WRITE32(MIC_DMA_BASE+8,0x20001u);
+    return 1;
+}
+static void fm_dma_fault(int error)
+{
+    fm_stats.error=error;
+    /* Fault retirement is IRQ-safe. Leave stop/release to the scheduler
+       or owner and mask this channel's interrupt until then. */
+    WRITE32(MIC_DMA_BASE+12,0x00u);
+}
+static int fm_dma_retire(uint32_t now,int irq)
+{
+    if(!fm_dma || fm_stats.error)return 0;
+    unsigned status=READ32(MIC_DMA_BASE+12);
+    if(status&DMA_RAW_ERR){fm_dma_fault(-EIO_);return 1;}
+    if(!(status&DMA_RAW_DONE))return 0;
+    if(READ32(MIC_DMA_BASE+8)&1u){
+        WRITE32(MIC_DMA_BASE+12,0x10u);
+        return 1;
+    }
+    unsigned elapsed=now-fm_arm_ms;
+    /* The first block may have occupied a partly filled hardware bank.
+       Compare completion-to-completion after that initial block. */
+    if(fm_started){
+        fm_stats.elapsed_ms=now-fm_first_ms;
+        if(!fm_stats.min_block_ms || elapsed<fm_stats.min_block_ms)
+            fm_stats.min_block_ms=elapsed;
+        if(elapsed>fm_stats.max_block_ms)fm_stats.max_block_ms=elapsed;
+        /* A long gap is evidence of a potential discontinuity only.
+           Do not translate it to a made-up number of lost samples. */
+        if(elapsed>2u*fm_stats.min_block_ms+4u)++fm_stats.stalls;
+    }else{fm_first_ms=now;fm_started=1;}
+    ++fm_stats.blocks;
+    fm_stats.samples+=RADIO_DMA_PERIOD;
+    if(irq)++fm_stats.irq;else ++fm_stats.polled;
+    ++fm_ready;
+    fm_slot=(fm_slot+1u)%FM_SLOTS;
+    if(fm_ready==FM_SLOTS){
+        fm_stats.dropped+=RADIO_DMA_PERIOD-fm_pos;
+        fm_pos=0;
+        fm_head=(fm_head+1u)%FM_SLOTS;
+        --fm_ready;
+    }
+    if(!fm_dma_arm(now))fm_dma_fault(-EIO_);
+    return 1;
+}
+static void fm_dma_poll(void)
+{
+    if(!fm_dma || fm_stats.error)return;
+    unsigned now=HW_TIME();
+    fm_dma_retire(now,0);
+    if((READ32(VBC+0x3c)&3)!=1)fm_dma_fault(-EIO_);
+    else if(now-fm_arm_ms>250u)fm_dma_fault(-ETIMEDOUT_);
+}
+__attribute__((noinline,used)) void local_fm_status(struct radio_stream *out)
+{
+    *out=fm_stats;
+    out->version=RADIO_STREAM_VERSION;
+    out->active=fm_dma;
+}
 void local_fm_stop(void)
 {
-    if(!fm_dma) return;
+    if(!fm_dma)return;
     WRITE32(VBC+0x18,READ32(VBC+0x18)&~MIC_VB_DMA);
-    if(!mic_dma_release()) mic_bad=1;
+    int ok=mic_dma_release();
+    if(!ok)mic_bad=1;
     for(unsigned i=5;i--;)
         WRITE32(fm_regs[i],(READ32(fm_regs[i])&~fm_masks[i])|fm_saved[i]);
-    fm_dma=0;
+    /* DMA that cannot be stopped quarantines its destination page. */
+    if(ok){
+        clean_invalidate_dcache_range(fm_page,(uint8_t *)fm_page+sizeof *fm_page);
+        memset(fm_page,0,sizeof *fm_page);
+        clean_invalidate_dcache_range(fm_page,(uint8_t *)fm_page+sizeof *fm_page);
+        page_free((uintptr_t)fm_page);
+    }
+    fm_page=0;
+    fm_dma=fm_ready=0;
 }
-__attribute__((noinline,used)) int local_fm_period(int pid,void *out)
+__attribute__((noinline,used)) int local_fm_period(int pid,void *out,unsigned bytes)
 {
     if(!owner || pid!=owner) return -EBADF_;
+    if(!out || bytes<RADIO_PERIOD*2u || (bytes&1u))return -EINVAL_;
     if(fault || mic_bad) return -EIO_;
     if(phase!=PLAY || muted) return -EAGAIN_;
-    unsigned now=HW_TIME();
     if(!fm_dma){
         if(READ32(VBC+0x18)&MIC_VB_DMA) return -EBUSY_;
+        fm_page=(struct fm_page *)page_alloc_for(MEM_AUDIO);
+        if(!fm_page)return -ENOMEM_;
+        uintptr_t p=(uintptr_t)fm_page;
+        if(p<0x14000000u || p+sizeof *fm_page>0x14374000u || (p&31u)){
+            page_free(p);fm_page=0;return -EIO_;
+        }
         int rc=mic_dma_acquire();
-        if(rc<0){ if(mic_channel)mic_dma_release(); return rc; }
-        fm_dma=1;
+        if(rc<0){
+            if(mic_channel)mic_dma_release();
+            page_free(p);fm_page=0;return rc;
+        }
+        fm_dma=1;fm_slot=fm_head=fm_ready=fm_pos=fm_started=0;
+        fm_stats=(struct radio_stream){.version=RADIO_STREAM_VERSION};
         static const uint32_t values[]={MIC_BLOCK-1,1,0,0x1818,24};
         for(unsigned i=0;i<5;i++) fm_saved[i]=READ32(fm_regs[i])&fm_masks[i];
         for(unsigned i=0;i<5;i++){
             WRITE32(fm_regs[i],(READ32(fm_regs[i])&~fm_masks[i])|values[i]);
-            if((READ32(fm_regs[i])&fm_masks[i])!=values[i]) goto fail;
+            if((READ32(fm_regs[i])&fm_masks[i])!=values[i])goto fail;
         }
-        if(!mic_dma_arm(now)) goto fail;
+        if(!fm_dma_arm(HW_TIME()))goto fail;
         WRITE32(VBC+0x18,READ32(VBC+0x18)|MIC_VB_DMA);
         return -EAGAIN_;
     }
-    unsigned status=READ32(MIC_DMA_BASE+12);
-    if((status&DMA_RAW_ERR) || (READ32(VBC+0x3c)&3)!=1) goto fail;
-    if(!(status&DMA_RAW_DONE) || (READ32(MIC_DMA_BASE+8)&1)){
-        if(now-mic_dma_armed_ms>250) goto fail;
-        return -EAGAIN_;
+    fm_dma_poll();
+    if(fm_stats.error){
+        int rc=fm_stats.error;
+        local_fm_stop();
+        return rc;
     }
-    clean_invalidate_dcache_range(mic_dma_samples,mic_dma_samples+MIC_BLOCK);
-    memcpy(out,mic_dma_samples,sizeof mic_dma_samples);
-    if(!mic_dma_arm(now)) goto fail;
-    return sizeof mic_dma_samples;
+    if(!fm_ready)return -EAGAIN_;
+    int16_t *p=fm_page->pcm[fm_head];
+    unsigned n=RADIO_DMA_PERIOD-fm_pos;
+    if(n>bytes/2u)n=bytes/2u;
+    /* Only this completed slot, never the active DMA destination. */
+    if(!fm_pos)clean_invalidate_dcache_range(p,p+RADIO_DMA_PERIOD);
+    memcpy(out,p+fm_pos,n*2u);
+    fm_stats.delivered+=n;
+    fm_pos+=n;
+    if(fm_pos==RADIO_DMA_PERIOD){
+        fm_pos=0;
+        fm_head=(fm_head+1u)%FM_SLOTS;
+        --fm_ready;
+    }
+    return n*2u;
 fail:
+    fm_stats.error=-EIO_;
     local_fm_stop();
     return -EIO_;
 }

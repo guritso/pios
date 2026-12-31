@@ -2762,6 +2762,13 @@ __attribute__((noinline)) static void handle_io_syscall(struct trapframe *tf)
         }
 #ifdef PIOS_PAN
         if(fd<MAX_FDS && current->fds[fd].type==FD_RADIO){
+            if(op==RADIO_STREAM){
+                struct radio_stream stream={0};
+                int rc=!tty_local_control(current)?-EACCES_:
+                       radio_stream_status(current->pid,&stream);
+                if(rc>=0 && copy_to_user(current,arg,&stream,sizeof stream))rc=-EFAULT_;
+                tf->r[0]=rc;break;
+            }
             struct fm_sample sample={0};
             int rc=!tty_local_control(current)?-EACCES_:
                    radio_command(current->pid,op,arg,&sample);

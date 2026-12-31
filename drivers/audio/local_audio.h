@@ -10,5 +10,7 @@ void local_pcm_mute(int on);
 int local_pcm_busy(void);
 void local_pcm_poll(void);
 unsigned local_pcm_snapshot(char *out, unsigned cap);
-int local_fm_period(int pid,void *out);
+struct radio_stream;
+int local_fm_period(int pid,void *out,unsigned bytes);
+void local_fm_status(struct radio_stream *out);
 void local_fm_stop(void);

@@ -47,7 +47,14 @@ int radio_read(int pid,void *buf,unsigned size)
     if(pid!=owner || !owner) return -EBADF_;
     if(!tuned) return -EAGAIN_;
     if(size<RADIO_PERIOD*2) return -EINVAL_;
-    int rc=local_fm_period(pid,buf);
+    int rc=local_fm_period(pid,buf,size);
     if(rc==-EAGAIN_) fm_mute(0);
     return rc;
+}
+
+int radio_stream_status(int pid,struct radio_stream *out)
+{
+    if(!owner || owner!=pid)return -EBADF_;
+    local_fm_status(out);
+    return 0;
 }
