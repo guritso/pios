@@ -160,3 +160,8 @@ Bluetooth was restored and PAN/SSH reconnected after the test. The test
 kernel remained RAM-only. Radio CLI 0.1.3 adds an explicit `--wait`
 option for a bounded acquisition retry while cooperative Bluetooth
 shutdown completes; it does not change radio or Bluetooth policy.
+
+The operator subsequently confirmed the speaker reproduction sounded good,
+but the station had weak reception. The wired headset did not reproduce
+audio; it was useful only as an antenna in this test. This is a reception
+and separate output-route issue, not evidence of a DMA timing failure.
