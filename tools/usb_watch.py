@@ -7,7 +7,7 @@ import sys
 import time
 from pathlib import Path
 
-from boot import device_id, devices
+from boot import BOOT_KEY, device_id, devices
 
 
 class Gate:
@@ -68,7 +68,7 @@ def stop(proc):
 def loop(args):
     gate = Gate()
     child, loaded, pending = None, False, b""
-    print("USB watcher ready. Power off, then plug in holding 1.", flush=True)
+    print("USB watcher ready. Power off. " + BOOT_KEY + " and connect USB.", flush=True)
     with selectors.DefaultSelector() as sel:
         try:
             while True:

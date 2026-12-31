@@ -218,7 +218,9 @@ def flash(port, *args):
     module, cmd, stages = adapter(UF/'loader.py', UF)
     with boot.usb_lock():
         require(not boot.devices(), 'Disconnect before starting')
-        print('Hold 1 and connect USB now')
+        print('FDL2 - the phone screen stays black. Follow progress here.')
+        print('Keep USB and battery connected until the numbered verification steps.')
+        print('Phone OFF, battery installed. ' + boot.BOOT_KEY + ' and connect USB now.')
         for i, (address, payload) in enumerate(stages):
             deadline = time.monotonic()+150
             while time.monotonic() < deadline:
@@ -379,10 +381,10 @@ def main(argv):
             flash(port, out, op, data, key, original, a.base_sha256)
             reference = (out/'expected.bin').read_bytes()
             out = out/'verification'
-            print('Transfer ended. Verification only. Wait for the reconnect prompt.')
+            print('Preparing verification. Keep USB connected until prompted.')
         expected = getattr(a, 'agent_sha256', None) or digest(binary)
         reader.physical(out, agent, expected, port, reference=reference, install=trial,
-                        connected=getattr(a, "connected", None))
+                        connected=getattr(a, "connected", None), after_flash=op in FULL)
 
 
 if __name__ == '__main__':

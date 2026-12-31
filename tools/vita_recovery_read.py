@@ -108,11 +108,11 @@ def sealed_agent(binary, expected):
         os.close(fd)
 
 
-def physical(out,image,expected,port,*,reference=None,install=None,connected=None):
+def physical(out,image,expected,port,*,reference=None,install=None,connected=None,after_flash=False):
     import usb.core,usb.util
     root=Path(__file__).resolve().parents[1]
     sys.path.insert(0,str(root/'tools'))
-    from boot import devices,device_id,usb_lock,upload_ram
+    from boot import BOOT_KEY,devices,device_id,usb_lock,upload_ram
     import re,subprocess,tempfile
     if port is None and install is not None:
         raise ValueError('explicit port required to install')
@@ -147,12 +147,17 @@ def physical(out,image,expected,port,*,reference=None,install=None,connected=Non
             if install is not None or not connected or connected != old:
                 raise ValueError('expected the selected read-only USB connection')
             old=None
-        if reference is not None and old:
-            print('Unplug, reseat battery, then reconnect for verification only.')
-        if connected:
+        if after_flash or (reference is not None and old and not connected):
+            print('\nVERIFY ONLY - the flash transfer has ended. Do not repeat the write.')
+            print('1. Disconnect the USB cable.')
+            print('2. Remove the battery from the phone.')
+            print('3. Put the battery back in with USB still disconnected.')
+            print('4. ' + BOOT_KEY + ' and reconnect to the same USB port.')
+            print('5. Wait for the blue screen to say "Safe to disconnect".', flush=True)
+        elif connected:
             print('Read only - checking selected device',connected,flush=True)
         else:
-            print('Signed kernel trial' if install else 'Read only', '- hold 1 and connect USB within 150s; old',old,flush=True)
+            print('Signed kernel trial' if install else 'Read only', '-',BOOT_KEY,'and connect within 150s.',flush=True)
         till=time.monotonic()+150
         candidate=None
         while time.monotonic()<till:

@@ -44,8 +44,12 @@ def device_id(node):
     return f"{node.name}:{(node / 'busnum').read_text().strip()}:{(node / 'devnum').read_text().strip()}"
 
 
+BOOT_KEY = "Hold the USB boot key (1 on VITA IV, other models may use a different key)"
+
+
 def upload_ram(tools, image, expected=None, *, pass_fds=()):
-    print("With the VITA powered off, hold 1 and connect USB", flush=True)
+    if not expected:
+        print(BOOT_KEY + " and connect the powered-off phone.", flush=True)
     while not (nodes := devices()):
         if expected:
             raise SystemExit("The selected USB device disconnected before loading")
@@ -140,7 +144,7 @@ def run(args):
         if not args.connected:
             if devices():
                 raise SystemExit("Disconnect the VITA before starting the boot loader")
-            print("With the VITA powered off, hold 1 and connect USB", flush=True)
+            print(BOOT_KEY + " and connect the powered-off phone.", flush=True)
             while not (nodes := devices()):
                 time.sleep(0.2)
             if len(nodes) != 1:
