@@ -277,14 +277,20 @@ static void camera_sync(void *ctx,void *buf,size_t n,int after)
 }
 static int camera_save(void)
 {
-    /* This build's LIBC_SDIO is 0: fopen/fwrite are host USB protocol
-       requests, not a filesystem on the handset. */
-    FILE *f=fopen("camera-frame.yuv","wb");
-    if(!f)return -30;
-    size_t y=fwrite(camera_dma+CAMERA_Y_OFFSET,1,CAMERA_PIXELS,f);
-    size_t uv=fwrite(camera_dma+CAMERA_UV_OFFSET,1,CAMERA_PIXELS,f);
-    int rc=fclose(f);
-    return y==CAMERA_PIXELS&&uv==CAMERA_PIXELS&&!rc?0:-31;
+    /* The host file server may reject fopen; only stdout USB transport is
+       required. Chunks are offset-ordered and validated by the host before
+       any image is saved. Never print raw payload in the operator log. */
+    static const char hex[]="0123456789abcdef";
+    char line[2*256+1];
+    for(unsigned off=0;off<2u*CAMERA_PIXELS;off+=256u){
+        const uint8_t *b=camera_dma+(off<CAMERA_PIXELS?CAMERA_Y_OFFSET+off:CAMERA_UV_OFFSET+off-CAMERA_PIXELS);
+        for(unsigned i=0;i<256;i++){
+            line[2*i]=hex[b[i]>>4];line[2*i+1]=hex[b[i]&15u];
+        }
+        line[512]=0;
+        if(printf("CAMERA chunk %u %s\n",off,line)<0 || fflush(stdout))return -31;
+    }
+    return 0;
 }
 #endif
 static void camera_survey(int frame)
@@ -306,7 +312,7 @@ static void camera_survey(int frame)
             cap.control,cap.mode,cap.size,cap.source);
         if(!rc){
             rc=camera_save();
-            if(!rc)printf("CAMERA file bytes=%u sum=%08x\n",2u*CAMERA_PIXELS,cap.checksum);
+            if(!rc)printf("CAMERA stream bytes=%u sum=%08x\n",2u*CAMERA_PIXELS,cap.checksum);
         }
     }else
 #endif

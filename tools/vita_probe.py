@@ -33,11 +33,29 @@ class Survey:
             print(f'{87.5+i/10:5.1f} MHz |{bars}|')
 
 
-def capture_result(folder,build,fields):
+class CaptureStream:
+    """Receive private hex chunks, reject wrong size/order before persistence."""
+    SIZE=240*320*2
+    def __init__(self):
+        self.data=bytearray()
+
+    def accept(self,line):
+        items=line.split()
+        if len(items)!=4 or items[:2]!=[b'CAMERA',b'chunk']:
+            raise RuntimeError('Malformed camera chunk')
+        try:
+            offset=int(items[2]); chunk=bytes.fromhex(items[3].decode('ascii'))
+        except (ValueError,UnicodeError) as exc:
+            raise RuntimeError('Invalid camera chunk') from exc
+        if offset!=len(self.data) or len(chunk)!=256 or offset+256>self.SIZE:
+            raise RuntimeError('Incomplete/out-of-order camera chunk')
+        self.data.extend(chunk)
+
+
+def capture_result(data,build,fields):
     n=int(fields[b'bytes'])
     if n != 240*320*2:
         raise RuntimeError('Unexpected capture size')
-    data=(Path(folder)/'camera-frame.yuv').read_bytes()
     value=2166136261
     for byte in data:
         value=((value^byte)*16777619)&0xffffffff
@@ -54,6 +72,7 @@ def capture_result(folder,build,fields):
 
 def probe(tools, watchdog, build, *, fm=False, camera=False, capture_camera=False):
     survey = Survey() if fm else None
+    frame=CaptureStream() if capture_camera else None
     image=(build/'probe.bin').resolve(strict=True)
     with usb_lock(), tempfile.TemporaryDirectory(dir='/dev/shm') as folder:
         if devices():
@@ -66,6 +85,10 @@ def probe(tools, watchdog, build, *, fm=False, camera=False, capture_camera=Fals
         with subprocess.Popen(cmd,cwd=folder,env=dict(os.environ,VITA_CAPTURAS=folder),
                               stdout=subprocess.PIPE,stderr=subprocess.STDOUT) as server:
             for line in server.stdout:
+                if capture_camera and b'CAMERA chunk ' in line:
+                    # Do not disclose bytes to logs; keep in host memory.
+                    frame.accept(line[line.index(b'CAMERA chunk '):])
+                    continue
                 print(f'{time.monotonic()-start:.3f}',line.decode(errors='replace').rstrip(),flush=True)
                 if fm and b'FM request=' in line:
                     survey.accept(line)
@@ -75,7 +98,7 @@ def probe(tools, watchdog, build, *, fm=False, camera=False, capture_camera=Fals
                         raise RuntimeError('FM survey failed')
                     survey.report()
                     return
-                if capture_camera and b'CAMERA file bytes=' in line:
+                if capture_camera and b'CAMERA stream bytes=' in line:
                     capture_fields=dict(item.split(b'=',1) for item in line.split() if b'=' in item)
                 if (camera or capture_camera) and b'PROBE CAMERA end rc=' in line:
                     server.terminate()
@@ -85,7 +108,7 @@ def probe(tools, watchdog, build, *, fm=False, camera=False, capture_camera=Fals
                     if capture_camera:
                         if not capture_fields:
                             raise RuntimeError('No capture file confirmation')
-                        capture_result(folder,build,capture_fields)
+                        capture_result(frame.data,build,capture_fields)
                     return
                 if not camera and not capture_camera and not fm and not watchdog and b'PROBE read complete' in line:
                     server.terminate()

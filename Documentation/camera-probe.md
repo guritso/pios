@@ -147,9 +147,9 @@ the identification path. Inspect the reported status, changed rows,
 min/max, fences and rollback; a completion bit alone is not a valid
 image. The host accepts only complete changed rows in both planes,
 valid fences, successful sensor/DCAM restoration and matching 153,600
-bytes and FNV-1a checksum. The file transfer is through the SDK USB
-host-file protocol (`LIBC_SDIO=0` enforced); output stays in a private
-ignored capture directory on Arch. A PGM of the luma plane is emitted
+bytes and FNV-1a checksum. The file transfer uses ordered 256-byte
+chunks through USB stdout (`LIBC_SDIO=0` enforced), suppressed in host
+logs; output stays in a private ignored capture directory on Arch. A PGM of the luma plane is emitted
 without prematurely assuming color-plane byte order.
 
 `make check-media` tests the synthetic controller and DMA model for full
@@ -158,3 +158,17 @@ sensor write failure, wrong ID, occupied DCAM and mismatched pad plus
 host file length/checksum/privacy permissions. `make usb-probe-v2` and
 `tools/check_ram.py` verify the ARM probe image. These tests are not
 proof of sensor output; only a physical captured frame can establish it.
+
+### First physical DCAM frame (2026-12-31)
+
+The initial RAM capture successfully reidentified GC6153 and wrote all
+132 register pairs with acknowledgement. DCAM reported completion after
+215 ms, external interrupt 38, status `0x1f`, dimensions `0x014000f0`,
+mode `0x601`, crop `0x013f01df`. Both Y and UV planes had 320/320 rows
+changed, ranges 64–184 and 6–254 respectively; no spare-plane/fence
+corruption and no restoration discrepancy. The sensor GPIO, rails,
+APB and clock snapshots matched their initial values; the I2C status
+only changed as expected. This is a physically acquired complete DMA
+frame (FNV-1a `43f42907`), not an emulator result. The initial USB
+host-file transfer was rejected by the server's `fopen` path, so that
+first frame was not retrieved. Ordered console chunks replace that path.
