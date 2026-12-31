@@ -19,7 +19,7 @@ struct camera_candidate {
 };
 struct camera_probe_result {
     struct camera_candidate candidate[2];
-    uint32_t initial_ctrl, initial_rails[4], gpio52, pads[4], apb, clock, enable;
+    uint32_t initial_ctrl, initial_rails[4], gpio52, pads[4], apb, clock, enable, sf;
     unsigned stage;
     int matched; /* 0 = no ID; SP0821+1 / GC6153+1 = match */
     int restore;

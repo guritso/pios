@@ -264,8 +264,8 @@ static void camera_survey(void)
     struct camera_probe_result report={0};
     struct camera_io io={cam_rd,cam_wr,cam_adi_read,cam_adi_write,cam_delay,0};
     int rc=sys_data.chip_id==0x65620001u?vita_camera_probe(&io,&report):-4;
-    printf("CAMERA pad mclk=%08x pd=%08x scl=%08x sda=%08x apb=%08x clock=%08x enable=%08x stage=%u\n",
-        report.pads[0],report.pads[1],report.pads[2],report.pads[3],report.apb,report.clock,report.enable,report.stage);
+    printf("CAMERA pad mclk=%08x pd=%08x scl=%08x sda=%08x apb=%08x clock=%08x enable=%08x sf=%04x stage=%u\n",
+        report.pads[0],report.pads[1],report.pads[2],report.pads[3],report.apb,report.clock,report.enable,report.sf,report.stage);
     printf("CAMERA initial ctrl=%08x cama=%04x/%04x camd=%04x/%04x gpio52=%u\n",
         report.initial_ctrl,report.initial_rails[0],report.initial_rails[1],
         report.initial_rails[2],report.initial_rails[3],report.gpio52);

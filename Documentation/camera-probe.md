@@ -27,7 +27,10 @@ no firmware executable bytes or proprietary camera tables are distributed.
   callback. Do not drive it. Stock CCIRRST pad is also absent from
   the pinmux table. Do not switch it to GPIO.
 - The four required stock pad values at 0x8c000124/130/134/138 are
-  0x2008, 0x2074, 0x2000, and 0x2014. Probe checks these and refuses
+  0x2008, 0x2074, 0x2000, and 0x2014. SDK pin_init additionally sets
+  bit 21 on MCLK when ANA_LDO_SF_REG0 bit 9 is set. The first physical
+  guard stopped safely on that expected readback. Probe now checks this
+  condition independently in the ADI register. Probe checks these and refuses
   mismatches; it never changes pad mux. The sensor clocks requested are
   24 MHz SP0821 and 12 MHz GC6153. The stock source table at USER
   0x0836f2d8 and routine 0x66524 give the 48 MHz source selector 2,

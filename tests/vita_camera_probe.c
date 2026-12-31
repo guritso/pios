@@ -13,7 +13,7 @@
 #define REV 0x07000000u
 struct model {
     uint32_t apb,mclk,en,gpio[7],i2c[8],rail[4];
-    int sensor,timeout,busy,fail_rail;
+    int sensor,timeout,busy,fail_rail,sf;
     unsigned started,addr,reg,writes,time,attempts;
 };
 static const uint32_t rails[]={0x82001438u,0x8200143cu,0x82001484u,0x82001488u};
@@ -23,7 +23,7 @@ static uint32_t rd(void *ctx,uint32_t a)
     if(a==APB)return m->apb;
     if(a==MCLK)return m->mclk;
     if(a==CLK_EN)return m->en;
-    if(a==0x8c000124u)return 0x2008;
+    if(a==0x8c000124u)return 0x2008u|(m->sf?0x200000u:0u);
     if(a==0x8c000130u)return 0x2074;
     if(a==0x8c000134u)return 0x2000;
     if(a==0x8c000138u)return 0x2014;
@@ -82,6 +82,7 @@ static void wr(void *ctx,uint32_t a,uint32_t v)
 static int ar(void *ctx,uint32_t a,uint32_t *v)
 {
     struct model *m=ctx;
+    if(a==0x8200148cu){*v=m->sf?0x200u:0u;return 0;}
     for(unsigned i=0;i<4;i++)if(a==rails[i]){*v=m->rail[i];return 0;}
     assert(!"unexpected ADI read");return -1;
 }
@@ -102,7 +103,7 @@ static void test(int sensor,int timeout,int busy,int fail)
 {
     struct model m={.apb=0x800080u,.mclk=0x240054,.en=0x20,.gpio={0x220,0x101,0x220,0,0,0,0x410},
                     .i2c={0x1800,0x40,0x00400040,0,0,0,0},.rail={0x101,0x13c,0x401,0x23c},
-                    .sensor=sensor,.timeout=timeout,.busy=busy,.fail_rail=fail};
+                    .sensor=sensor,.timeout=timeout,.busy=busy,.fail_rail=fail,.sf=sensor!=SP0821};
     if(busy)m.i2c[0]|=16;
     struct model before=m;
     struct camera_io io={rd,wr,ar,aw,delay,&m};struct camera_probe_result result;

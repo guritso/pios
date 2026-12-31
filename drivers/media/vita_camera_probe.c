@@ -193,10 +193,14 @@ int vita_camera_probe(const struct camera_io *io,struct camera_probe_result *r)
     r->candidate[0].result=r->candidate[1].result=-99;
     struct probe state={.io=io};struct probe *p=&state;
     r->stage=1;
-    int bad=0;
+    int bad=io->adi_read(io->ctx,0x8200148cu,&r->sf)!=0 || r->sf==0xffffu;
     for(unsigned i=0;i<sizeof pins/sizeof *pins;i++){
         r->pads[i]=RD(pins[i].addr);
-        if(r->pads[i]!=pins[i].value)bad=1;
+        /* SDK pin_init applies this board SF LDO-dependent bit to
+           pads in 0x8c000114..12c, including MCLK. Never rewrite it. */
+        uint32_t want=pins[i].value;
+        if(i==0 && (r->sf&(1u<<9)))want|=0x200000u;
+        if(r->pads[i]!=want)bad=1;
     }
     if(bad)return -4;
     r->stage=2;
