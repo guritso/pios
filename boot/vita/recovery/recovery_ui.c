@@ -63,7 +63,10 @@ const uint16_t *recovery_progress(enum rec_state state,uint32_t count,uint32_t s
     case REC_DONE:label="Backup verified";break;
     case REC_ERROR:label="Backup failed";break;
     case REC_RX:label="Receiving kernel";break;
-    case REC_WRITE:label="Installing kernel";break;
+    case REC_AUTH:label="Checking signature";break;
+    case REC_ERASE:label="Erasing slot";break;
+    case REC_WRITE:label="Writing kernel";break;
+    case REC_CHECK:label="Verifying kernel";break;
     case REC_PENDING:label="Ready for trial";break;
     case REC_STOP:label="Install stopped";break;
     default:break;

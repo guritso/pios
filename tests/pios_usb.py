@@ -6,7 +6,7 @@ import subprocess
 import sys
 import tempfile
 from unicorn import UC_HOOK_CODE
-from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_SP
+from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_SP
 
 Model = runpy.run_path('tests/nor_v2.py')['Model']
 import pios_usb as ui
@@ -59,7 +59,16 @@ with tempfile.TemporaryDirectory() as tmp:
         cpu.mem_write(0x14000000,code)
         cpu.reg_write(UC_ARM_REG_SP,0x143c0000)
         cpu.reg_write(UC_ARM_REG_LR,0x143ff000)
-        cpu.reg_write(UC_ARM_REG_R0,1)
+        cpu.reg_write(UC_ARM_REG_R0,0)
+        frames = []
+        def screen(c,pc,size,user):
+            if pc == sym['recovery_progress']:
+                frames.append(tuple(c.reg_read(r) for r in
+                                    (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2)))
+            c.reg_write(UC_ARM_REG_R0,0)
+            c.reg_write(UC_ARM_REG_PC,c.reg_read(UC_ARM_REG_LR))
+        for name in ('recovery_progress','recovery_lcd_present'):
+            cpu.hook_add(UC_HOOK_CODE,screen,begin=sym[name],end=sym[name])
         rx = wire.rx.copy()
         if outcome == 'cancel':
             rx[-1] ^= 1
@@ -87,7 +96,12 @@ with tempfile.TemporaryDirectory() as tmp:
         if outcome == 'commit':
             expected[v.BASE+v.BANK:v.STAGE] = v.slot(bundle,key,False)
             assert replies == wire.sent, replies
+            assert [n for state,n,total in frames if state==8] == list(range(0,v.BANK+1,32768))
+            assert [n for state,n,total in frames if state==9] == [0,len(bundle)]
+            assert [frame[0] for frame in frames[-2:]] == [10,11]
+
         else:
+            assert not any(state in (8,9,10,11) for state,n,total in frames)
             assert replies[-1]==0xffffffff and not board.write_requests
         assert board.flash == expected and board.sr1==0x38
         print('ARM USB', outcome, 'OK')

@@ -30,6 +30,27 @@ static void show(int lcd,enum rec_state state,unsigned n,unsigned size,const cha
 {
     if(!lcd) recovery_lcd_present(recovery_progress(state,n,size,detail));
 }
+/* Draw only after completed SFC transactions. Throttle full LCD redraws
+ * without changing the commit/verification sequence or waiting on USB. */
+static unsigned package_size, next_update;
+static int panel;
+static void progress(enum rec_state state,unsigned bank,unsigned n,unsigned total)
+{
+    if(panel || (n && n<total && n<next_update))return;
+    show(panel,state,n,total,bank?"Slot B":"Slot A");
+    next_update=n+32768;
+}
+void recovery_erased(unsigned bank,unsigned n)
+{
+    progress(REC_ERASE,bank,n,SLOT_SIZE);
+    if(n==SLOT_SIZE)progress(REC_WRITE,bank,0,package_size);
+}
+void recovery_programmed(unsigned bank,unsigned n)
+{
+    if(n>package_size)return; /* Commit marker is outside the payload. */
+    progress(REC_WRITE,bank,n,package_size);
+    if(n==package_size)show(panel,REC_CHECK,0,0,bank?"Slot B":"Slot A");
+}
 void receive_kernel(int lcd)
 {
     uint32_t h[2];
@@ -46,7 +67,9 @@ void receive_kernel(int lcd)
     /* Require an explicit commit after the last acknowledged byte. */
     uint32_t commit;
     if(receive(&commit,sizeof commit)||commit!=0x54494d43u)goto fail;
-    show(lcd,REC_WRITE,0,0,"Check / write / verify");
+    package_size=h[1];
+    panel=lcd;
+    show(lcd,REC_AUTH,0,0,"Validating A/B slots");
     int bank=vita_install(read_bundle,bundle,h[1]);
     if(bank!=0&&bank!=1)goto fail;
     show(lcd,REC_PENDING,0,0,bank?"Slot B pending":"Slot A pending");

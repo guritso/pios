@@ -1,6 +1,9 @@
 /* SC6531E SFC0, CS0, 1-1-1 transactions. See fpdoom/sfc.c for controller
  * command packing. Run entirely in RAM with IRQ/FIQ masked and no XIP peers. */
 #include "board.h"
+#ifdef PIOS_USB_INSTALL
+#include "recovery/recovery_ui.h"
+#endif
 #include "vendor/fpdoom/fpdoom/sfc.h"
 
 #include "sfc_poll.h"
@@ -167,19 +170,29 @@ int nor_program(unsigned bank,uint32_t off,const uint8_t *data,uint32_t size)
         data+=n;addr+=n;size-=n;
     }
     invalidate(start,addr-start+size);
-    return finish(bank,rc);
+    rc=finish(bank,rc);
+#ifdef PIOS_USB_INSTALL
+    if(!rc) recovery_programmed(bank,addr-start+off);
+#endif
+    return rc;
 }
 
 int nor_erase(unsigned bank)
 {
     if (!enabled || bank>1 || begin(bank)) return -1;
     int rc=0;
+#ifdef PIOS_USB_INSTALL
+    recovery_erased(bank,0);
+#endif
     /* Invalidate the commit sector first. */
     for(unsigned end=SLOT_SIZE; end; end-=4096){
         if(mutate(0x20,SLOT_BASE+bank*SLOT_SIZE+end-4096,0,0)){
             rc=-1;
             break;
         }
+#ifdef PIOS_USB_INSTALL
+        recovery_erased(bank,SLOT_SIZE-end+4096);
+#endif
     }
     invalidate(SLOT_BASE+bank*SLOT_SIZE,SLOT_SIZE);
     return finish(bank,rc);
