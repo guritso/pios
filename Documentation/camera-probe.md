@@ -227,3 +227,60 @@ interval in the same RAM session. It logs the first range and never
 claims a flat image is usable. The synthetic regression includes a
 self-clearing pulsed bit and a flat first frame followed by a richer
 second frame.
+
+### Illuminated physical frame
+
+A dark-pointed run gave uniform luma 33 and chroma 125–130; the
+owner confirmed the sensor had been aimed into darkness. Repeating
+the *same* corrected probe while illuminated recovered 213 distinct
+luma levels, range 6–254 (mean 107.83, SD 76.11); chroma range
+67–173, 102 distinct values. Each plane had 320 distinct changed
+rows. The 615 ms capture with six discarded frames completed at IRQ
+38, status 0x1f, mode 0x701, sampling 6, 132/132 sensor writes,
+guard and restoration 0. The USB transfer verified 153,600 bytes,
+FNV-1a 6989fd2a and SHA-256
+`6bf753a3fd0b151af27532fe5d174a3f39bf996d2a17b146172254e03b8cab05`.
+Luma spatial differences and entropy (7.23 bits) establish nonuniform
+physical image data. No personal scene contents are included here;
+color orientation and actual interactive preview still require the
+native app's physical test.
+
+## Resident camera device (ABI version 1)
+
+`include/pios/video.h` is the user ABI. `/dev/video0` is exclusive,
+read only, close-on-exec, not duplicable or inherited. Only the local
+physical VT and its controlling foreground graphical or terminal
+process can capture; SSH sessions cannot. Open reserves a descriptor
+without powering the sensor. VIDEOIO_CAPTURE starts acquisition;
+VIDEOIO_GET returns geometry, state, sequence, elapsed DCAM time,
+error and luma range. Nonblocking read returns EAGAIN while preparing,
+then 153,600 packed UYVY bytes (U,Y0,V,Y1) with arbitrary short reads;
+EOF is zero and VIDEOIO_REWIND rewinds the same complete frame.
+VIDEOIO_STOP or close restores the board and clears frame memory.
+Lock, VT switch, backgrounding, process exit and loss of input focus
+revoke a live capture. The next session must reopen explicitly; the
+driver never exposes a frame after revocation.
+
+Initial acquisition advances the verified sensor initialization and
+DCAM capture through scheduler steps, using timed power transitions,
+at most one I2C transaction per step, six discarded startup frames,
+and only bounded local MMIO waits. An already-powered sensor may
+serve another single shot without repeating its initialization (skip
+zero); its physical cadence needs verification. A paused preview
+powers the sensor down after 2.5 seconds but retains the complete
+frame until read/stop. The 76 contiguous 4 KiB camera DMA pages are
+allocated and pinned dynamically, below 0x14300000, with at least
+16 pages reserved for other kernel operations; the request fails
+cleanly if memory is fragmented. This includes two oversize planes
+and three fences; UYVY packing needs no extra frame buffer.
+If stopping DMA cannot be verified, its pages are quarantined and
+future capture refused until reboot.
+
+The mode table is generated locally from the same two verified
+factory reads as the USB diagnostic, never added to Git. Ordinary
+stock-less emulator builds expose a noncapturing ENODEV stub rather
+than fabricated camera images. Model tests cover split byte reads,
+EOF, reserve/fragmentation, owner/wipe, clock wrap, cancellation in
+power/settling/DMA phases, repeated shots and restoration. The
+resident API and app have not yet been physically validated; no NOR
+was written to reach this stage.
