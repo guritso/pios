@@ -64,7 +64,7 @@ static void wr(void *ctx,uint32_t a,uint32_t v)
         if(i==0&&(v&0x20u)){
             assert(m->syncs==1&&m->table_writes==GC6153_PAIRS);
             assert(m->dcam[0x40/4]==DMA+CAMERA_Y_OFFSET&&m->dcam[0x44/4]==DMA+CAMERA_UV_OFFSET);
-            assert(m->dcam[0x100/4]==0x601&&m->dcam[0x10c/4]==0x013f01df);
+            assert(m->dcam[0x100/4]==0x701&&m->dcam[0x104/4]==0x400006&&m->dcam[0x10c/4]==0x013f01df);
             assert(m->route[0]==0x2020&&m->route[1]==0x2020&&m->route[2]==0x2020);
             if(m->behavior!=1){
                 for(unsigned j=0;j<CAMERA_PIXELS;j++){

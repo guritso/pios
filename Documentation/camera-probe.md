@@ -124,7 +124,7 @@ aborts initialization. No arbitrary writes or general scan.
 The capture uses the stock interface selection 7 from the GC6153
 descriptor at `0x042bb244` and the output dimensions 240 × 320. The
 VITA firmware's capture configuration calls USER `0x0800524e` and
-`0x08005394`, with ARM handlers `0x04010aec` (interface 7: `0x601`),
+`0x08005394`, with ARM handlers `0x04010aec` (interface 7, then stock component order 2: `0x701`),
 `0x04010e54` (2 bytes/pixel line length), `0x04010e84` (crop),
 `0x0401119c` and `0x04011218` (dimensions), `0x040105c8` (two
 DMA planes) and `0x040106ac` (copy pulse and start). The pad route
@@ -186,3 +186,29 @@ the second was constant 6. This is not a visually validated scene.
 Exposure/lighting and the input YUV component order need verification
 before declaring a usable camera driver. No frame contents are put in
 Git; only the integrity and technical capture results are retained.
+
+### Exact GC6153 YUV input order and warm-up
+
+The low-contrast second frame revealed a likely swapped Y/chroma pair;
+that inference prompted a direct trace of the VITA stock configuration,
+not a guessed swap of the preview pixels:
+
+- GC6153 descriptor `0x042bb244`: `+0x38 = 2` (component order),
+  `+0x54 = 6` (skip). USER `0x082aa18c` exports these via `info+0xc`
+  and `info+0x14c`.
+- `0x08030e70` writes those into the capture config at `+4` and `+0x14`.
+  `0x08007816` copies them into DCAM context bytes `+7` and `+0x14`.
+- `0x080052f4..0x080052fe` dispatches command 4, and
+  `0x080052a2..0x080052ac` dispatches command 5 (normal capture mode).
+  The ARM command handlers at `0x04010da0` and `0x04010dd4` program
+  DCAM +0x100 bits 8:7 and +0x104 bits 3:0 respectively.
+- Executed those stock ARM handlers in isolated Unicorn MMIO memory,
+  with commands 0=7, 4=2, 5=6, 6=0 and 7. Confirmed +0x100 = 0x701,
+  +0x104 = 0x00400006. The initial diagnostic used order 0 and two
+  discarded startup frames; these values were correct neither for
+  the GC6153 order nor for its stock warm-up. The corrected diagnostic
+  now checks the two exact register readbacks before DMA start.
+
+A bright textured target (e.g. text on paper) is required to assess
+scene detail. The PGM remains a luma-only preview. No usable image or
+validated color ordering is claimed until the next physical capture.
