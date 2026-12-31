@@ -303,8 +303,9 @@ writable user mapping receives the scaled/rotated READY frame directly
 from the two immutable DMA planes. This does not consume the full-frame
 read cursor or disturb the sequence. The app can still read the complete
 UYVY frame to save a picture; old drivers fall back to streaming preview.
-The app no longer delays 300 ms after each displayed frame and can request
-the next shot before presenting the prior preview. No continuous DMA
+The app no longer delays 300 ms after each displayed frame and requests
+the next shot as soon as the prior preview is submitted and a queued
+shutter has been handled. No continuous DMA
 mode or unverified frame address switching is used.
 
 The capture model still seeds the entire oversize DMA buffer and checks
