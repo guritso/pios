@@ -172,3 +172,17 @@ only changed as expected. This is a physically acquired complete DMA
 frame (FNV-1a `43f42907`), not an emulator result. The initial USB
 host-file transfer was rejected by the server's `fopen` path, so that
 first frame was not retrieved. Ordered console chunks replace that path.
+
+### Verified USB retrieval
+
+The second physical run also completed in 215 ms with DCAM status
+`0x1f` and no rollback/guard discrepancies. USB received all 600
+chunks, verified 153,600 B and FNV-1a `f68eb915`, then saved the
+owner-only frame (SHA-256
+`e8b126fc20dd9c15cccf4a1c6d16a39e2503a2d8db3f276e1ee601cd2876047e`).
+The two planes each contained 320 changed rows. The first plane had
+only five values (125–129, mean 126.97, standard deviation 0.53),
+the second was constant 6. This is not a visually validated scene.
+Exposure/lighting and the input YUV component order need verification
+before declaring a usable camera driver. No frame contents are put in
+Git; only the integrity and technical capture results are retained.
