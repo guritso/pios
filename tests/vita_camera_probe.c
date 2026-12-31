@@ -18,7 +18,7 @@ struct model {
     unsigned started,addr,reg,writes,time,attempts;
     uint32_t dcam[0x140/4],ahb,rst,route[5];
     uint8_t *buffer;
-    unsigned table_writes,capture,behavior,syncs,fail_write,capture_calls,skip;
+    unsigned table_writes,capture,behavior,syncs,fail_write,capture_calls,skip,control;
 
 };
 static const uint32_t rails[]={0x82001438u,0x8200143cu,0x82001484u,0x82001488u};
@@ -63,6 +63,7 @@ static void wr(void *ctx,uint32_t a,uint32_t v)
         if(i==0x104/4)m->dcam[i]&=~0x400000u; /* pulse may self-clear */
         if(i==9)m->dcam[8]&=~v;
         if(i==0&&(v&0x20u)){
+            assert(v==(0x20u|m->control));
             assert((m->syncs&1u)&&m->table_writes==GC6153_PAIRS);
             ++m->capture_calls;
             assert(m->dcam[0x40/4]==DMA+CAMERA_Y_OFFSET&&m->dcam[0x44/4]==DMA+CAMERA_UV_OFFSET);
@@ -186,7 +187,7 @@ static void capture_test(unsigned behavior,int expected)
     for(unsigned i=0;i<GC6153_PAIRS;i++){pairs[i][0]=i;pairs[i][1]=i^0x55u;}
     struct model m={.apb=0x800080u,.mclk=0x240054,.en=0x20,.gpio={0x220,0x101,0x220,0,0,0,0x410},
                     .i2c={0x1800,0x40,0x00400040,0,0,0,0},.rail={0x101,0x13c,0x401,0x23c},
-                    .sensor=GC6153,.sf=1,.capture=1,.behavior=behavior,.buffer=buffer,.skip=6,
+                    .sensor=GC6153,.sf=1,.capture=1,.behavior=behavior,.buffer=buffer,.skip=6,.control=4,
                     .route={0x2000,0x2000,0x2000,0x12340,0x45670},.ahb=1};
     if(behavior==5)m.fail_write=1;
     if(behavior==6)m.sensor=SP0821;

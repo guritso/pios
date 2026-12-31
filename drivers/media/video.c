@@ -18,6 +18,7 @@
 #define VIDEO_RESERVE 16u /* preserve page fault/console and recovery reserve */
 #define IDLE_POWEROFF_MS 2500u
 #define BOARD_DEADLINE_MS 6000u
+#define REQUEST_DEADLINE_MS 8000u
 static struct camera_board_session board;
 static struct camera_dcam_job dcam;
 static struct camera_probe_result sensor;
@@ -194,15 +195,23 @@ void video_poll(void)
     if(!owner||revoked||state==VIDEO_STATE_IDLE||state==VIDEO_STATE_ERROR)return;
     if(!active_local(owner)){revoked=1;stop(-EACCES_);return;}
     uint32_t now=uptime_ms;
+    if((state==VIDEO_STATE_STARTING||state==VIDEO_STATE_CAPTURING)&&
+       sys_timer_ms()-request_wall>REQUEST_DEADLINE_MS){
+        report_frame_error(-24,0);stop(-ETIMEDOUT_);return;
+    }
     if(state==VIDEO_STATE_STARTING){
         if(now-request_ms>BOARD_DEADLINE_MS){stop(-ETIMEDOUT_);return;}
+        if(retries&&(int32_t)(now-retry_after)<0)return;
         if(!initialized){
             int rc=board.active?vita_camera_board_poll(&board,now):vita_camera_board_begin(&board,&io,&sensor,gc6153_mode0,GC6153_PAIRS,now);
-            if(rc<0){if(sensor.restore)faulted=1;stop(-EIO_);return;}
+            if(rc<0){
+                char msg[64];snprintf(msg,sizeof msg,"rc=%d stage=%u restore=%d",rc,sensor.stage,sensor.restore);
+                klog("video","sensor-error",msg);
+                if(sensor.restore)faulted=1;stop(-EIO_);return;
+            }
             if(rc>0)return;
             initialized=1;
         }
-        if(retries&&(int32_t)(now-retry_after)<0)return;
         memset(&frame,0,sizeof frame);
         unsigned start=sys_timer_ms();
         int rc=vita_camera_frame_begin(&dcam,&io,&config,&frame,now,warm?(retries?1u:0u):6u);
@@ -218,13 +227,18 @@ void video_poll(void)
         if(rc<0){
             int retry=video_retry_allowed(rc,warm,retries,frame.guard,frame.restore,
                                           sensor.restore,board.active,dcam.active);
-            report_frame_error(rc,retry);
+            report_frame_error(rc,retry?(int)retries+1:0);
             if(retry){
-                /* DCAM is confirmed quiescent and its full spare region
-                   intact. Keep the powered sensor, discard one frame,
-                   and retry once; no stale/partial data becomes READY. */
-                retries=1;retry_after=now+20u;request_ms=now;
-                state=VIDEO_STATE_STARTING;return;
+                /* First retry keeps the powered sensor and discards one
+                   frame. Repeated failure requires a full verified power
+                   down and initial six-frame warm-up before trying again.
+                   A global request deadline and three retries bound it. */
+                retries++;
+                if(retries>1u){
+                    if(powerdown()){stop(-EIO_);return;}
+                    retry_after=now+30u;
+                }else retry_after=now+20u;
+                request_ms=now;state=VIDEO_STATE_STARTING;return;
             }
             if(frame.guard)faulted=1;
             stop(rc==-24?-ETIMEDOUT_:-EIO_);return;

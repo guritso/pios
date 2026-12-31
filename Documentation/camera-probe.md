@@ -349,3 +349,48 @@ policy and an injected warm IRQ error/recovery sequence pass the
 synthetic model. Physical validation of the new retry candidate is
 pending; the diagnostic timeout remains five seconds, while the
 resident classifier uses bounded 2.5 s initial / 1.2 s warm DMA waits.
+
+### Second physical test and stock error handling
+
+The first warm-recovery candidate (`e670389`) was physically tested
+after RAM boot. Sessions delivered 47, 27 and 80 complete frames, with
+two, one and two recovered faults respectively. All observed failures
+were `rc=-25`, stage 22, raw DCAM status `0x47`, IRQ `0x40`, on
+warm skip 0 and sometimes the skip-1 retry. Guards and both DCAM/sensor
+restorations were consistently zero; the failure happened before the
+completion bit, in 27–104 ms. The reported RGB565 conversion took 21 ms,
+DCAM 112–122 ms, preparation 10–11 ms and finalization 12 ms.
+This establishes the failing hardware status, not a corrupted
+user framebuffer or a DMA overwrite.
+
+The VITA's own stock IMAG ARM IRQ path at `0x04015570` tests raw
+status against `0x460`, including bit 6. Its table at `0x04033cd8`
+maps index 6 to `0x0401173c`; the handler calls the actual capture
+stop routine at `0x04010890`, then invokes its registered callback.
+USER registration at `0x080054d6` selects callback index 6 and
+`0x080051bc` sends event 5 while limiting its error counter to three.
+This proves it is a real error, not a completion notification that
+may safely be ignored. It does not establish the register vendor's
+symbolic name or the exact electrical cause.
+
+The stock mode selector at `0x0401098c` differs between mode 1 and
+mode 2: mode 1 clears bits 1/2 in controller control, mode 2 clears
+bit 1 and sets bit 2. The mode-1 DONE callback clears the run bit;
+the mode-2 CAP_SOF handler at `0x0401165c` advances an address
+list and updates the two DMA addresses. The original PiOS probe
+used mode 2 successfully for its isolated single frame, but the
+resident implementation repeatedly reset it instead of being a
+continuous DMA address-list producer. The next resident candidate
+uses stock mode 1 for its bounded single shots. The previously
+validated synchronous USB diagnostic retains its original mode 2.
+
+Recovery keeps the sensor powered on the first transient retry and
+uses one discarded frame. After a consecutive transient error,
+the next retry first performs a verified full sensor power-down
+then the six-frame cold warm-up; recovery is limited to three
+attempts and an eight-second request deadline, and never proceeds
+on guard/configuration/restore failure. Synthetic tests confirm
+the distinct mode control bits, complete/error recovery and
+strict fences. Hardware validation of this candidate is pending;
+it does not claim that changing mode alone solves the electrical
+error.

@@ -135,7 +135,13 @@ int vita_camera_frame_begin(struct camera_dcam_job *job,const struct camera_io *
     if(masked(io,CAM_CLK,3u,2u)||masked(io,AUX,7u,3u))goto stop;
     WR(D(0),0); WR(D(0x28),0); WR(D(0x24),0xffffu);
     WR(D(0x14),0xffffu); WR(D(0x60),3); WR(D(0x64),CAMERA_PIXELS*4u);
-    WR(D(0),4); /* single-shot YUV capture */
+    /* Stock ARM 0x0401098c mode 1 clears bits 1/2; mode 2 sets
+       bit 2 and its CAP_SOF callback rotates an address list.
+       The resident interface is a bounded single-shot, not a continuous
+       address-list producer. Keep the physical diagnostic's original
+       mode 2 until mode 1 has been independently verified on hardware. */
+    uint32_t control=job->diagnostic?4u:0u;
+    WR(D(0),control);
     /* Exact VITA descriptor -> config -> stock DCAM dispatch:
        08030e70 + 08007816 + 0800524e. GC6153 uses interface 7,
        component order 2, skips 6 startup frames. 04010a94 commands
@@ -179,7 +185,7 @@ int vita_camera_frame_poll(struct camera_dcam_job *job,uint32_t now)
         r->stage=22;
         /* Stock copy pulse; no CPU IRQ unmask. Poll local raw flags. */
         WR(D(0x24),0xffffu);WR(D(0x28),IRQ_ALL);
-        WR(D(4),1);WR(D(4),0);WR(D(4),2);WR(D(0),0x24);
+        WR(D(4),1);WR(D(4),0);WR(D(4),2);WR(D(0),job->diagnostic?0x24u:0x20u);
         job->started=1;job->started_ms=now;
     }
     uint32_t status=RD(D(0x20));
