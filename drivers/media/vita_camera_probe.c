@@ -1,0 +1,245 @@
+#include "vita_camera_probe.h"
+#include <string.h>
+
+/* VITA stock board, not an assumed SC6531 reference design. See
+ * Documentation/camera-probe.md. Fixed two-sensor ID reads only. */
+#define APB 0x8b0000a8u
+#define APB_GATES 0x80800088u /* stock I2C0 0x80000008 + GPIO D 0x00800080 */
+#define MCLK 0x8d200038u
+#define CLK_EN 0x8b000040u
+#define GPIO 0x8a000180u
+#define PD (1u<<4) /* GPIO52 */
+#define I2C 0x86000000u
+#define CTRL (I2C+0u)
+#define CMD (I2C+4u)
+#define DIV0 (I2C+8u)
+#define DIV1 (I2C+12u)
+#define RESET (I2C+16u)
+#define BUF (I2C+24u)
+#define START 0x20u
+#define STOP 0x10u
+#define READ 8u
+#define WRITE 4u
+#define NACK 2u
+#define ACK 1u
+#define BUSY 0x80u
+#define NOT_ACK 0x40u
+#define CTRL_MASK 0x7c98u
+static const uint32_t rails[]={0x82001438u,0x8200143cu,0x82001484u,0x82001488u};
+/* These pad values come from the verified stock pin table and are
+ * deliberately never rewritten. In particular, CCIRRST is absent there. */
+static const struct {uint32_t addr,value;} pins[]={
+    {0x8c000124u,0x2008u},{0x8c000130u,0x2074u},
+    {0x8c000134u,0x2000u},{0x8c000138u,0x2014u}
+};
+struct probe {
+    const struct camera_io *io;
+    struct camera_candidate *report;
+    uint32_t gate,clock,en,gpio[4],ctrl,div0,div1,buf,rail[4];
+    unsigned bus_saved,gpio_saved,rails_saved;
+};
+#define RD(a) p->io->read(p->io->ctx,(a))
+#define WR(a,v) p->io->write(p->io->ctx,(a),(v))
+#define DELAY(ms) p->io->delay(p->io->ctx,(ms))
+static int change(struct probe *p,uint32_t a,uint32_t mask,uint32_t v)
+{
+    WR(a,(RD(a)&~mask)|(v&mask));
+    return (RD(a)&mask)==(v&mask)?0:-1;
+}
+static int analog(struct probe *p,unsigned i,uint32_t mask,uint32_t v)
+{
+    uint32_t old,actual;
+    if(p->io->adi_read(p->io->ctx,rails[i],&old) ||
+       p->io->adi_write(p->io->ctx,rails[i],(old&~mask)|(v&mask)) ||
+       p->io->adi_read(p->io->ctx,rails[i],&actual))return -1;
+    return (actual&mask)==(v&mask)?0:-1;
+}
+static int pd(struct probe *p,int high)
+{
+    return change(p,GPIO,PD,high?PD:0);
+}
+static int off(struct probe *p)
+{
+    int rc=0;
+    if(p->gpio_saved && pd(p,1))rc=-1;
+    if(change(p,CLK_EN,1u<<12,0))rc=-1;
+    if(p->rails_saved){
+        if(analog(p,0,1,1))rc=-1;
+        if(analog(p,2,1,1))rc=-1;
+    }
+    DELAY(20);
+    return rc;
+}
+static int on(struct probe *p,int sensor)
+{
+    /* Stock callbacks call the absent reset logical ID 0x17, and PD
+       GPIO52 only. Both descriptors request 2800 mV on CAMA and CAMD. */
+    if(pd(p,1))return -1;
+    if(sensor==SP0821)DELAY(10);
+    if(analog(p,1,255,0xa0)||analog(p,0,1,0)||
+       analog(p,3,255,0xa0)||analog(p,2,1,0))return -1;
+    if(sensor==SP0821)DELAY(10);
+    if(change(p,MCLK,0x707u,2u|((sensor==SP0821?1u:3u)<<8))||
+       change(p,CLK_EN,1u<<12,1u<<12))return -1;
+    if(sensor==SP0821){
+        DELAY(30);
+        if(pd(p,0))return -1;
+        DELAY(50);
+    }else{
+        DELAY(100);
+        if(pd(p,0))return -1;
+        DELAY(20);
+        if(pd(p,1))return -1;
+        DELAY(20);
+        if(pd(p,0))return -1;
+    }
+    return 0;
+}
+static int wait_bits(struct probe *p,uint32_t a,uint32_t mask,uint32_t want)
+{
+    /* Bounded even if the hardware timer fails: no endless I2C wait.
+       One millisecond between the five checks is conservative at 100k. */
+    for(unsigned i=0;i<5;i++){
+        if((RD(a)&mask)==want)return 0;
+        DELAY(1);
+    }
+    return -2;
+}
+static int cmd(struct probe *p,unsigned flags,uint8_t val,uint8_t *out)
+{
+    if(wait_bits(p,CMD,BUSY,0))return -2;
+    WR(CMD,((uint32_t)val<<8)|flags);
+    if(wait_bits(p,CTRL,1,1)||wait_bits(p,CMD,BUSY,0))return -2;
+    uint32_t x=RD(CMD);
+    WR(CMD,x|ACK);
+    if(out)*out=(uint8_t)(x>>8);
+    return (flags&WRITE)&&(x&NOT_ACK)?-3:0;
+}
+static void init_bus(struct probe *p)
+{
+    WR(RESET,1);
+    WR(BUF,RD(BUF)&~1u);
+    WR(CTRL,0x1000u);
+    WR(CTRL,0x1800u);
+    WR(DIV0,0x004a0032u);
+    WR(DIV1,0);
+    WR(CTRL,0x1810u); /* stock 0x1818 with CPU IRQ disabled */
+    WR(CMD,ACK);
+}
+static int reg_read(void *ctx,uint8_t addr,uint8_t reg,uint8_t *out)
+{
+    struct probe *p=ctx;
+    if(!((addr==0x43 && reg==2)||(addr==0x40 && (reg==0xf0||reg==0xf1))))return -1;
+    int rc=-2;
+    /* Match stock's bounded transport retries. No register value writes,
+       only address and register-index bytes. STOP even after a NACK. */
+    for(unsigned i=0;i<4;i++){
+        init_bus(p);
+        rc=cmd(p,START,0,0);
+        if(!rc)rc=cmd(p,WRITE,(uint8_t)(addr<<1),0);
+        if(!rc)rc=cmd(p,WRITE,reg,0);
+        int stop=cmd(p,STOP,0,0);
+        if(!rc)rc=stop;
+        if(!rc)rc=cmd(p,START,0,0);
+        if(!rc)rc=cmd(p,WRITE,(uint8_t)((addr<<1)|1),0);
+        if(!rc)rc=cmd(p,READ|NACK,0,out);
+        stop=cmd(p,STOP,0,0);
+        if(!rc)rc=stop;
+        if(!rc){
+            ++p->report->reads;
+            p->report->last_reg=reg;
+            p->report->last_value=*out;
+            return 0;
+        }
+    }
+    return rc;
+}
+static int restore(struct probe *p)
+{
+    int rc=0;
+    if(p->rails_saved){
+        int shut=off(p);
+        if(shut)rc=-1;
+        /* Never restore an active supply's voltage: both were OFF before
+           the probe. Restore the voltage selectors after power removal. */
+        if(!shut){
+            if(analog(p,1,255,p->rail[1]))rc=-1;
+            if(analog(p,3,255,p->rail[3]))rc=-1;
+        }
+    }
+    if(p->gpio_saved){
+        if(change(p,GPIO+8,PD,p->gpio[2])||pd(p,!!(p->gpio[0]&PD))||
+           change(p,GPIO+0x18,PD,p->gpio[3])||change(p,GPIO+4,PD,p->gpio[1]))rc=-1;
+    }
+    if(p->rails_saved){
+        if(change(p,MCLK,0x707u,p->clock))rc=-1;
+        if(change(p,CLK_EN,1u<<12,p->en))rc=-1;
+    }
+    if(p->bus_saved){
+        WR(CTRL,0);
+        WR(DIV0,p->div0);WR(DIV1,p->div1);WR(BUF,p->buf);
+        WR(CTRL,p->ctrl&CTRL_MASK);
+        if(RD(DIV0)!=p->div0||RD(DIV1)!=p->div1||RD(BUF)!=p->buf||
+           (RD(CTRL)&CTRL_MASK)!=(p->ctrl&CTRL_MASK))rc=-1;
+    }
+    WR(APB+0x2000,APB_GATES&~p->gate);
+    if((RD(APB)&APB_GATES)!=(p->gate&APB_GATES))rc=-1;
+    return rc;
+}
+int vita_camera_probe(const struct camera_io *io,struct camera_probe_result *r)
+{
+    if(!io||!r||!io->read||!io->write||!io->adi_read||!io->adi_write||!io->delay)return -1;
+    memset(r,0,sizeof *r);
+    r->candidate[0].result=r->candidate[1].result=-99;
+    struct probe state={.io=io};struct probe *p=&state;
+    r->stage=1;
+    int bad=0;
+    for(unsigned i=0;i<sizeof pins/sizeof *pins;i++){
+        r->pads[i]=RD(pins[i].addr);
+        if(r->pads[i]!=pins[i].value)bad=1;
+    }
+    if(bad)return -4;
+    r->stage=2;
+    p->gate=r->apb=RD(APB);p->clock=r->clock=RD(MCLK);p->en=r->enable=RD(CLK_EN);
+    /* Reject an already running camera. Don't commandeer a live bus or
+       change a rail voltage while a different owner is using it. */
+    if(p->en&(1u<<12))return -4;
+    r->stage=3;
+    for(unsigned i=0;i<4;i++){
+        if(io->adi_read(io->ctx,rails[i],&p->rail[i])||p->rail[i]==0xffffu)return -4;
+        r->initial_rails[i]=p->rail[i];
+    }
+    if(!(p->rail[0]&1u)||!(p->rail[2]&1u))return -4;
+    r->stage=4;
+    WR(APB+0x1000,APB_GATES&~p->gate);
+    DELAY(1);
+    int rc=-4;
+    if((RD(APB)&APB_GATES)!=APB_GATES)goto done;
+    r->stage=5;
+    p->ctrl=RD(CTRL);r->initial_ctrl=p->ctrl;
+    if((p->ctrl>>16)!=0x0700u||(p->ctrl&0x14u)||(RD(CMD)&BUSY))goto done;
+    p->div0=RD(DIV0);p->div1=RD(DIV1);p->buf=RD(BUF);p->bus_saved=1;
+    r->stage=6;
+    p->gpio[1]=RD(GPIO+4);p->gpio[2]=RD(GPIO+8);p->gpio[3]=RD(GPIO+0x18);
+    if(change(p,GPIO+4,PD,PD)){
+        if(change(p,GPIO+4,PD,p->gpio[1]))r->restore=-1;
+        goto done;
+    }
+    p->gpio[0]=RD(GPIO);r->gpio52=!!(p->gpio[0]&PD);p->gpio_saved=1;
+    if(pd(p,1)||change(p,GPIO+8,PD,PD)||change(p,GPIO+0x18,PD,0))goto done;
+    p->rails_saved=1;
+    for(unsigned i=0;i<2;i++){
+        r->stage=7+i*2;
+        if(on(p,(int)i))goto done;
+        p->report=&r->candidate[i];
+        p->report->result=vita_sensor_match((enum vita_sensor)i,reg_read,p);
+        r->stage=8+i*2;
+        if(off(p))goto done;
+        if(p->report->result==1){r->matched=(int)i+1;break;}
+        DELAY(100);
+    }
+    rc=0;r->stage=0;
+done:
+    if(restore(p))r->restore=-1;
+    return r->restore?-5:rc;
+}

@@ -552,6 +552,11 @@ check-fm: | build
 	$(PY) tests/fm_console.py
 
 .PHONY: check-media
-check-media: check-fm
+check-media: check-fm check-camera-probe
 	$(CC) -std=c99 -Wall -Werror tests/vita_sensor.c drivers/media/vita_sensor.c -o build/test-sensor
 	build/test-sensor
+
+.PHONY: check-camera-probe
+check-camera-probe: | build
+	$(CC) -std=c99 -Wall -Wextra -Werror tests/vita_camera_probe.c drivers/media/vita_camera_probe.c drivers/media/vita_sensor.c -o build/test-camera-probe
+	build/test-camera-probe

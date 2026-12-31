@@ -125,6 +125,7 @@ void vita_probe(void)
 #include "drivers/power/power.h"
 #include "drivers/power/battery_internal.h"
 #include "drivers/media/sc6531e_fm.h"
+#include "drivers/media/vita_camera_probe.h"
 /* RAM diagnostic only. Sample the digital FM mux with both analog
  * outputs off. No speaker, microphone bias or headphone enables. */
 static void digital_level(unsigned khz)
@@ -225,9 +226,61 @@ static void survey(void)
     printf("PROBE FM end rc=%d\n",rc);
     fflush(stdout);
 }
+static uint32_t cam_rd(void *ctx,uint32_t a)
+{
+    (void)ctx;return REG32(a);
+}
+static void cam_wr(void *ctx,uint32_t a,uint32_t v)
+{
+    (void)ctx;REG32(a)=v;
+}
+static int cam_adi_read(void *ctx,uint32_t a,uint32_t *v)
+{
+    (void)ctx;
+    unsigned n=4096;
+    while(!(REG32(0x82000004)&(1u<<21)) && --n){}
+    if(!n)return -1;
+    uint32_t off=a&0xfffu;
+    REG32(0x82000008)=off;
+    for(n=4096;n;n--){
+        uint32_t got=REG32(0x8200000c);
+        if((got>>16)==off){*v=got&0xffffu;return 0;}
+    }
+    return -1;
+}
+static int cam_adi_write(void *ctx,uint32_t a,uint32_t v)
+{
+    (void)ctx;
+    unsigned n=4096;
+    while((REG32(0x82000004)&(1u<<22)) && --n){}
+    if(!n)return -1;
+    REG32(a)=v&0xffffu;
+    for(n=4096;n;n--)if(REG32(0x82000004)&(1u<<21))return 0;
+    return -1;
+}
+static void cam_delay(void *ctx,unsigned ms){(void)ctx;sys_wait_ms(ms);}
+static void camera_survey(void)
+{
+    struct camera_probe_result report={0};
+    struct camera_io io={cam_rd,cam_wr,cam_adi_read,cam_adi_write,cam_delay,0};
+    int rc=sys_data.chip_id==0x65620001u?vita_camera_probe(&io,&report):-4;
+    printf("CAMERA pad mclk=%08x pd=%08x scl=%08x sda=%08x apb=%08x clock=%08x enable=%08x stage=%u\n",
+        report.pads[0],report.pads[1],report.pads[2],report.pads[3],report.apb,report.clock,report.enable,report.stage);
+    printf("CAMERA initial ctrl=%08x cama=%04x/%04x camd=%04x/%04x gpio52=%u\n",
+        report.initial_ctrl,report.initial_rails[0],report.initial_rails[1],
+        report.initial_rails[2],report.initial_rails[3],report.gpio52);
+    for(unsigned i=0;i<2;i++){
+        struct camera_candidate *c=report.candidate+i;
+        printf("CAMERA candidate=%s result=%d reads=%u last=%02x:%02x\n",
+            i?"GC6153":"SP0821",c->result,c->reads,c->last_reg,c->last_value);
+    }
+    printf("PROBE CAMERA end rc=%d match=%d restore=%d\n",rc,report.matched,report.restore);
+    fflush(stdout);
+}
 int main(int argc,char **argv)
 {
     if(argc==1 && !strcmp(argv[0],"fm")) survey();
+    else if(argc==1 && !strcmp(argv[0],"camera")) camera_survey();
     else vita_probe();
     if(argc==1 && !strcmp(argv[0],"wdg60")){
         puts("PROBE starting watchdog");

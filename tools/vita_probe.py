@@ -31,7 +31,7 @@ class Survey:
             print(f'{87.5+i/10:5.1f} MHz |{bars}|')
 
 
-def probe(tools, watchdog, build, *, fm=False):
+def probe(tools, watchdog, build, *, fm=False, camera=False):
     survey = Survey() if fm else None
     image=(build/'probe.bin').resolve(strict=True)
     with usb_lock(), tempfile.TemporaryDirectory(dir='/dev/shm') as folder:
@@ -40,7 +40,7 @@ def probe(tools, watchdog, build, *, fm=False):
         upload_ram(tools,image)
         start=time.monotonic()
         cmd=['timeout','-k','3','90','stdbuf','-oL',tools/'servidor',
-             '--wait','10','--','--bright','55','fm' if fm else 'wdg60' if watchdog else 'read']
+             '--wait','10','--','--bright','55','fm' if fm else 'camera' if camera else 'wdg60' if watchdog else 'read']
         with subprocess.Popen(cmd,cwd=folder,env=dict(os.environ,VITA_CAPTURAS=folder),
                               stdout=subprocess.PIPE,stderr=subprocess.STDOUT) as server:
             for line in server.stdout:
@@ -53,7 +53,13 @@ def probe(tools, watchdog, build, *, fm=False):
                         raise RuntimeError('FM survey failed')
                     survey.report()
                     return
-                if not fm and not watchdog and b'PROBE read complete' in line:
+                if camera and b'PROBE CAMERA end rc=' in line:
+                    server.terminate()
+                    fields=dict(item.split(b'=',1) for item in line.split() if b'=' in item)
+                    if int(fields[b'rc']) or int(fields[b'restore']):
+                        raise RuntimeError('Camera probe or restoration failed')
+                    return
+                if not camera and not fm and not watchdog and b'PROBE read complete' in line:
                     server.terminate()
                     return
         print(f'USB server exited after {time.monotonic()-start:.3f}s, status {server.returncode}')

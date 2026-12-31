@@ -1,0 +1,70 @@
+# VITA IV camera identification
+
+The stock camera stack has SP0821 and GC6153 descriptors, but the module
+in this handset is not yet identified. The isolated USB RAM diagnostic
+checks only the fixed documented identification registers. No sensor
+configuration table, image capture, arbitrary bus scan, NOR writes or SD
+writes are performed. It is deliberately not a normal kernel driver.
+
+## VITA-specific evidence
+
+The factory PS and reconstructed USER/RW images identify the following
+control path. These are local analyses of the handset's own firmware;
+no firmware executable bytes or proprietary camera tables are distributed.
+
+- SP0821 descriptor at 0x042bafe4, GC6153 at 0x042bb244. Seven-bit
+  addresses 0x43 and 0x40. ID reads 02=9c twice or f0=61/f1=53.
+- Power callbacks at 0x7e414 and 0x7e68c. The descriptor arguments to
+  0x67c24 are (2,2,2) and (4,2,2). Executing just that stock function
+  in Unicorn with voltage/rail calls intercepted (no device access)
+  confirmed both request 2800 mV on regulators 30 (CAMA) and 31 (CAMD).
+  The RW voltage table at 0x042b5b5c and 0x042b5b90 maps to ADI
+  0x8200143c/0x82001488, 0xa0 for 2800 mV, 10 mV/step. Both power
+  gates are bit 0 (active-low) at 0x82001438/0x82001484.
+- Board GPIO map at 0x8c89c has logical 0x16 assigned to GPIO52
+  (active-high power down), but logical 0x17, the alternate reset
+  callback, is absent. GPIO53 belongs to logical 0x18, not that reset
+  callback. Do not drive it. Stock CCIRRST pad is also absent from
+  the pinmux table. Do not switch it to GPIO.
+- The four required stock pad values at 0x8c000124/130/134/138 are
+  0x2008, 0x2074, 0x2000, and 0x2014. Probe checks these and refuses
+  mismatches; it never changes pad mux. The sensor clocks requested are
+  24 MHz SP0821 and 12 MHz GC6153. The stock source table at USER
+  0x0836f2d8 and routine 0x66524 give the 48 MHz source selector 2,
+  dividers 1 and 3 (division by 2 and 4), and enable bit 12 in
+  0x8b000040. Stock PD sequencing: SP0821 high, power/clock, then low;
+  GC6153 low/high/low with the stock delays after powering.
+- I2C selector 0x6651e returns controller 0. USER 0x082a9d6a turns on
+  gates 0x80000008 through the APB set alias; base 0x86000000.
+  The stock 26 MHz input clock at 0x964 and divider calculation at
+  0x7f748 give 0x004a0032 for nominal 100 kHz. The stock command path
+  at 0x7f3e6/0x7f4d6/0x7f5e6 uses START, write address, write register,
+  STOP, START, read address, read with NACK, STOP. Only the sensor
+  register index is written, never a value. Each command and retry is
+  bounded; no IRQ handler is installed.
+
+The probe checks both supplies are powered off and the I2C controller
+is idle before taking ownership. On completion it powers off the
+supplies, restores their original voltage selection, restores the
+GPIO52 bit and clocks, and restores saved idle bus configuration.
+The error status distinguishes a completed ID mismatching or no ACK
+from a board guard, and separately reports restoration failure.
+A previous I2C transfer's transient status is not restored.
+
+## Build and run
+
+    make check-camera-probe
+    make usb-probe-v2 VITA_BACKUP="$HOME/VITA-IV/20261215-165233"
+    pios-usb probe --camera
+
+Connect a powered-off VITA IV while holding key 1 only after the host
+prints its ready instruction. Wait for the final CAMERA diagnostic.
+Unplug after the host has stopped. The RAM diagnostic requests power-off
+on cable removal through the existing probe path. No flash operation is
+necessary. If the board guard rejects the initial state, inspect the
+reported pad, bus and rail snapshots before altering the allowlist.
+
+The host test uses a simulated controller with either candidate, missing
+device, permanent timeout, already-owned bus and failed PMU write. It
+checks the fixed address/register transactions and restoration of
+owned bits. These are model tests, not a physical sensor result.
