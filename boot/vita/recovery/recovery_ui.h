@@ -8,3 +8,4 @@ const uint16_t *recovery_frame(enum rec_state state,uint32_t transferred,const c
 int recovery_lcd_init(void);
 int recovery_lcd_present(const uint16_t*);
 uint32_t vita_boot_ms(void);
+__attribute__((noreturn)) void recovery_wait_unplug(void);

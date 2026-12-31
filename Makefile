@@ -449,7 +449,7 @@ $(RECOVERY_OUT):
 	mkdir -p $@
 $(RECOVERY_OUT)/%.o: boot/vita/recovery/%.c boot/vita/recovery/recovery_ui.h boot/vita/board.h | $(RECOVERY_OUT)
 	$(RECOVERY_CC) -c $< -o $@
-$(RECOVERY_OUT)/recovery_lcd.o: vendor/fpdoom/fpdoom/lcd_vita_iv.h
+$(RECOVERY_OUT)/recovery_lcd.o: vendor/fpdoom/fpdoom/lcd_vita_iv.h drivers/power/shutdown.h drivers/power/battery_internal.h
 $(RECOVERY_OUT)/recovery_ui.o: drivers/video/font.h
 $(RECOVERY_OUT)/start.o: boot/vita/recovery/start.s | $(RECOVERY_OUT)
 	$(RECOVERY_CC) -c $< -o $@

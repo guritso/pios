@@ -20,7 +20,7 @@ static void ui(enum rec_state state,uint32_t count,const char *detail)
 }
 static void halt(enum rec_state stage,uint32_t count,const char *msg)
 {
-    ui(stage,count,msg);for(;;){}
+    ui(stage,count,msg);recovery_wait_unplug();
 }
 static int recv_reply(uint32_t phase,uint32_t offset)
 {
@@ -87,7 +87,7 @@ void probe_main(void)
     ui(REC_DONE,REC_SIZE,"HOST SHA256 MATCH");
     (void)frame(DONE,REC_SIZE,0);
 #endif
-    for(;;){}
+    recovery_wait_unplug();
 }
 /* Freestanding SDK's unsigned division assembly traps only on divisor zero.
  * All UI divisors are fixed nonzero constants. */

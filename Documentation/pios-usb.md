@@ -66,3 +66,9 @@ reusing the exact current device ID via `--connected BUS-PORT:BUS:DEVICE`.
 Check `status` first. If the BootROM handshake has expired, start a fresh
 session without this option. The reader waits for a stable USB identity
 before starting FDL1.
+
+After **Safe to disconnect**, unplug the cable. The RAM recovery agent requests
+power-off after three consecutive 10 ms samples without external power. It
+does not treat USB suspend or a host timeout as removal. The unplug check
+starts only after the operation ends. Verified on a physical VITA IV using
+`verify` with two matching 4 MiB reads and the previous backup.

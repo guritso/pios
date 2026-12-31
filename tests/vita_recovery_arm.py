@@ -116,3 +116,24 @@ for fail in (False,True):
             values=[count for typ,count in present if typ==state]
             assert values==list(range(0,0x400001,262144)),values
 print('ARM protocol: exact synthetic 8 MiB; 2 passes, progress only after ACK, invalid ACK immediate fail; no writes outside RAM.')
+
+# Exercise the terminal state separately, including an invalid ADI sample,
+# short dropout, reconnect and three consecutive samples without USB power.
+board=setup()
+cpu=board.cpu
+samples=[4,0,0,0xffff,0,0,4]+[0]*3
+def power(c,access,addr,size,value,ctx):
+    if addr==t.ADI+8 and value==0x55c:
+        assert samples
+        c.mem_write(t.ADI+12,t.pack((value<<16)|samples.pop(0)))
+    if addr==t.ADI+8 and value==0x588:
+        c.mem_write(t.ADI+12,t.pack((value<<16)|0x8000))
+    if addr>=t.ADI+4096:
+        assert not samples
+        if addr==0x82001418:
+            assert value&31==31
+            c.emu_stop()
+cpu.hook_add(UC_HOOK_MEM_WRITE,power,begin=t.ADI,end=t.ADI+8191)
+cpu.emu_start(sym['recovery_wait_unplug'],RETURN,timeout=5000000,count=2000000)
+assert not samples and board.writes[-1]==(0x82001418,31) and board.write_requests==0
+print('ARM unplug: connected, invalid and brief losses ignored; stable removal triggers PMU shutdown')

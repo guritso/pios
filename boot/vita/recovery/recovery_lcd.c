@@ -3,6 +3,8 @@
  * does not alter normal boot, DMA, SD, NOR or persistent state. */
 #include "boot/vita/board.h"
 #include "recovery_ui.h"
+#include "drivers/power/battery_internal.h"
+#include "drivers/power/shutdown.h"
 #define LCM_CMD(cmd,len) 0x80 | (len), (cmd)
 #define LCM_DELAY(delay) 0x40 | ((delay)>>8 & 0x1f), ((delay)&0xff)
 #define LCM_END 0
@@ -44,7 +46,7 @@ static int adi_read16(uint32_t reg,uint32_t *out)
     for(unsigned i=0;i<WAIT_POLLS;i++){
         uint32_t r=REG32(0x8200000cu);
         if(!(r>>31)){
-            if((r>>16)!=offset)return -1;
+            if((r>>16)!=offset)continue;
             *out=r&0xffff;return 0;
         }
     }
@@ -160,4 +162,23 @@ int recovery_lcd_present(const uint16_t *pixels)
     if(adi_read16(WHTLED,&wled))return -2;
     if((wled&0x1fu)!=16u && adi_write16(WHTLED,(wled&~0x1fu)|16u))return -2;
     return 0;
+}
+
+/* Only entered once the transport and all possible flash operations have
+ * finished. USB suspend and host timeouts are not evidence of unplugging. */
+void recovery_wait_unplug(void)
+{
+    unsigned absent=0;
+    uint32_t status;
+    for(;;){
+        if(delay_ms(10) || adi_read16(0x82001000u+BAT_STATUS,&status) ||
+           status==0xffff || (status & (1u<<2))){
+            absent=0;
+            continue;
+        }
+        if(++absent==3)break;
+    }
+    (void)vita_shutdown(adi_read16,adi_write16);
+    /* Never reboot into a trial on a failed power-down. */
+    for(;;){}
 }
