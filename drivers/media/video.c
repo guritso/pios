@@ -4,11 +4,13 @@
 #include "pios/video.h"
 #ifdef PIOS_NOR_V2
 #include <string.h>
+#include <stdio.h>
 #include "syscode.h"
 #include "pios/layout.h"
 #include "pios/memory.h"
 #include "vita_camera_capture.h"
 #include "video_stream.h"
+#include "video_preview.h"
 #include "camera.inc" /* private verified stock read, generated in build tree */
 #define REG32(a) (*(volatile uint32_t *)(uintptr_t)(a))
 #define DMA_PAGES ((CAMERA_DMA_BYTES+PAGE_SIZE-1u)/PAGE_SIZE)
@@ -23,6 +25,9 @@ static struct camera_capture_config config;
 static int owner, revoked, faulted, error, initialized, warm;
 static unsigned state,sequence,cursor,request_ms,ready_ms;
 static uintptr_t dma;
+static struct pios_video_stats stats;
+static uint32_t request_wall,last_ready_wall;
+static unsigned reported;
 
 static uint32_t cam_rd(void *ctx,uint32_t a){(void)ctx;return REG32(a);}
 static void cam_wr(void *ctx,uint32_t a,uint32_t v){(void)ctx;REG32(a)=v;}
@@ -86,8 +91,18 @@ static int powerdown(void)
     initialized=warm=0;
     return 0;
 }
+static void report_metrics(void)
+{
+    if(!stats.frames||reported==stats.frames)return;
+    char msg[112];
+    snprintf(msg,sizeof msg,"frames=%u first=%u interval=%u prep=%u dcam=%u finish=%u preview=%u ms",
+             stats.frames,stats.first_ms,stats.interval_ms,stats.prepare_ms,
+             stats.dcam_ms,stats.finish_ms,stats.preview_ms);
+    klog("video","metrics",msg);reported=stats.frames;
+}
 static void stop(int cause)
 {
+    report_metrics();
     if(powerdown())cause=-EIO_;
     cursor=0;
     release_buffer();
@@ -102,6 +117,7 @@ int video_open(int pid)
     if(faulted)return -EIO_;
     if(owner)return -EBUSY_;
     owner=pid;revoked=error=0;state=VIDEO_STATE_IDLE;sequence=cursor=0;
+    stats=(struct pios_video_stats){.version=1};reported=0;request_wall=last_ready_wall=0;
     return 0;
 }
 int video_control(int pid,unsigned op,unsigned arg,struct pios_video_info *out)
@@ -122,7 +138,7 @@ int video_control(int pid,unsigned op,unsigned arg,struct pios_video_info *out)
     if(state==VIDEO_STATE_STARTING||state==VIDEO_STATE_CAPTURING)return -EBUSY_;
     if(state==VIDEO_STATE_ERROR)return error?error:-EIO_;
     int rc=reserve();if(rc)return rc;
-    request_ms=uptime_ms;cursor=0;error=0;state=VIDEO_STATE_STARTING;
+    request_ms=uptime_ms;request_wall=sys_timer_ms();cursor=0;error=0;state=VIDEO_STATE_STARTING;
     return 0;
 }
 long video_read(int pid,void *dst,unsigned bytes)
@@ -136,6 +152,28 @@ long video_read(int pid,void *dst,unsigned bytes)
     unsigned n=video_pack_uyvy((uint8_t *)dma+CAMERA_Y_OFFSET,(uint8_t *)dma+CAMERA_UV_OFFSET,CAMERA_PIXELS,cursor,dst,bytes);
     cursor+=n;
     return n;
+}
+int video_preview(int pid,const struct pios_video_preview *q)
+{
+    if(!owner||owner!=pid)return -EBADF_;
+    if(revoked||!active_local(pid))return -EACCES_;
+    if(state==VIDEO_STATE_ERROR)return error?error:-EIO_;
+    if(state!=VIDEO_STATE_READY)return -EAGAIN_;
+    /* The ioctl dispatcher checks the entire writable user mapping before
+       entering this routine; exact native geometry bounds every store. */
+    if(!q||!q->pixels||(q->pixels&1u)||q->bytes!=40960u||q->rotation>3u||
+       !((q->width==160u&&q->height==128u)||(q->width==128u&&q->height==160u)))return -EINVAL_;
+    unsigned start=sys_timer_ms();
+    video_render_rgb565((uint8_t *)dma+CAMERA_Y_OFFSET,(uint8_t *)dma+CAMERA_UV_OFFSET,
+                        q->width,q->height,q->rotation,(uint16_t *)(uintptr_t)q->pixels);
+    stats.preview_ms=sys_timer_ms()-start;
+    return 0;
+}
+int video_stats(int pid,struct pios_video_stats *out)
+{
+    if(!owner||owner!=pid)return -EBADF_;
+    if(!out)return -EINVAL_;
+    *out=stats;return 0;
 }
 void video_poll(void)
 {
@@ -151,15 +189,24 @@ void video_poll(void)
             initialized=1;
         }
         memset(&frame,0,sizeof frame);
+        unsigned start=sys_timer_ms();
         int rc=vita_camera_frame_begin(&dcam,&io,&config,&frame,now,warm?0u:6u);
+        stats.prepare_ms=sys_timer_ms()-start;
         if(rc<0){stop(-EIO_);return;}
         state=VIDEO_STATE_CAPTURING;
         return;
     }
     if(state==VIDEO_STATE_CAPTURING){
+        unsigned start=sys_timer_ms();
         int rc=vita_camera_frame_poll(&dcam,now);
         if(rc>0)return;
         if(rc<0){stop(rc==-24?-ETIMEDOUT_:-EIO_);return;}
+        unsigned done=sys_timer_ms();
+        stats.finish_ms=done-start;stats.dcam_ms=frame.elapsed;
+        stats.frames++;
+        if(stats.frames==1)stats.first_ms=done-request_wall;
+        else stats.interval_ms=done-last_ready_wall;
+        last_ready_wall=done;
         warm=1;state=VIDEO_STATE_READY;sequence++;cursor=0;ready_ms=now;
         return;
     }
@@ -180,6 +227,8 @@ void video_shutdown(void){if(owner)video_close(owner);}
 int video_open(int pid){(void)pid;return -ENODEV_;}
 int video_control(int pid,unsigned op,unsigned arg,struct pios_video_info *out){(void)pid;(void)op;(void)arg;(void)out;return -ENODEV_;}
 long video_read(int pid,void *dst,unsigned bytes){(void)pid;(void)dst;(void)bytes;return -ENODEV_;}
+int video_preview(int pid,const struct pios_video_preview *q){(void)pid;(void)q;return -ENODEV_;}
+int video_stats(int pid,struct pios_video_stats *out){(void)pid;(void)out;return -ENODEV_;}
 void video_close(int pid){(void)pid;}
 void video_poll(void){}
 void video_shutdown(void){}

@@ -284,3 +284,39 @@ EOF, reserve/fragmentation, owner/wipe, clock wrap, cancellation in
 power/settling/DMA phases, repeated shots and restoration. The
 resident API and app have not yet been physically validated; no NOR
 was written to reach this stage.
+
+### Full-screen preview and resident capture cost
+
+The 160x128 physical screenshot of the initial app exposed a portrait
+preview only 63x84 pixels, centered with large borders, and a sideways
+scene at the configured 90-degree display rotation. Analysis of the
+earlier physical raw frame confirms its row pitch: mean absolute luma
+difference at lag 240 is 8.381, compared with 81.493 at lag 320.
+The source remains 240x320; the logical view must rotate and crop rather
+than change DMA pitch. The app uses inverse output rotation, a center
+crop that preserves aspect ratio and a compact overlay. The full
+resolution still goes to BMP on an explicit shutter action.
+
+VIDEOIO_PREVIEW extends the version-1 device ABI with a 20-byte request
+for a native 160x128 or 128x160 RGB565 surface (40,960 bytes). A validated
+writable user mapping receives the scaled/rotated READY frame directly
+from the two immutable DMA planes. This does not consume the full-frame
+read cursor or disturb the sequence. The app can still read the complete
+UYVY frame to save a picture; old drivers fall back to streaming preview.
+The app no longer delays 300 ms after each displayed frame and can request
+the next shot before presenting the prior preview. No continuous DMA
+mode or unverified frame address switching is used.
+
+The capture model still seeds the entire oversize DMA buffer and checks
+each spare-plane word and fence. The sentinel is a nonuniform four-byte
+word, replacing a bytewise generated marker. The resident path checks
+both full changed-row counts and exact luma range; the USB diagnostic
+retains the full extrema and FNV hash. An ARM926 instruction-count fixture
+with synthetic complete Y/UV planes measured the old seed/inspection
+8,018,015 instructions against 1,438,487 for the new resident path
+(82.1% fewer). This is a compute-only comparison, not a physical FPS
+estimate; sensor cadence, cache maintenance, LCD and scheduler still
+matter. VIDEOIO_STATS reports first-frame and latest inter-frame,
+prepare, DCAM, finish, and preview times, and the kernel records only
+these numeric metrics on stop. The ARM and host fixtures cover both
+native display geometries and all four rotation/crop combinations.

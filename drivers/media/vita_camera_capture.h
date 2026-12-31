@@ -37,7 +37,7 @@ struct camera_dcam_job {
     const struct camera_capture_config *cfg;
     struct camera_capture_result *r;
     uint32_t deadline, started_ms;
-    unsigned active, started;
+    unsigned active, started, diagnostic;
 };
 int vita_camera_frame_begin(struct camera_dcam_job *,const struct camera_io *,const struct camera_capture_config *,struct camera_capture_result *,uint32_t now,unsigned skip);
 int vita_camera_frame_poll(struct camera_dcam_job *,uint32_t now);

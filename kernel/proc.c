@@ -2792,6 +2792,17 @@ __attribute__((noinline)) static void handle_io_syscall(struct trapframe *tf)
                 struct pios_video_info info={0};
                 rc=video_control(current->pid,op,0,&info);
                 if(!rc&&copy_to_user(current,arg,&info,sizeof info))rc=-EFAULT_;
+            }else if(op==VIDEOIO_PREVIEW){
+                struct pios_video_preview q;
+                rc=copy_from_user(current,arg,&q,sizeof q)?-EFAULT_:0;
+                if(!rc&&(!q.pixels||(q.pixels&1u)||q.bytes!=40960u||q.rotation>3u||
+                         !((q.width==160u&&q.height==128u)||(q.width==128u&&q.height==160u))))rc=-EINVAL_;
+                if(!rc&&!user_range_ok(current,q.pixels,q.bytes,1))rc=-EFAULT_;
+                if(!rc)rc=video_preview(current->pid,&q);
+            }else if(op==VIDEOIO_STATS){
+                struct pios_video_stats stats={0};
+                rc=video_stats(current->pid,&stats);
+                if(!rc&&copy_to_user(current,arg,&stats,sizeof stats))rc=-EFAULT_;
             }else rc=video_control(current->pid,op,arg,NULL);
             tf->r[0]=rc;break;
         }

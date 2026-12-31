@@ -7,6 +7,8 @@ import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"tools"))
 from arm import Vita
+from unicorn import UC_HOOK_CODE
+from unicorn.arm_const import UC_ARM_REG_R0,UC_ARM_REG_PC,UC_ARM_REG_LR
 
 v=Vita(build=os.environ.get("PIOS_ARM_BUILD","build"),native_clock=False)
 try:
@@ -26,6 +28,12 @@ try:
     # the first scheduler MMIO step. Model only a visible input target;
     # no simulated camera registers or image are introduced.
     if "video_control" in v.addr:
+        # Model a timer only; camera registers are intentionally unmapped.
+        def timer(cpu,pc,size,data):
+            cpu.reg_write(UC_ARM_REG_R0,0x12345678)
+            cpu.reg_write(UC_ARM_REG_PC,cpu.reg_read(UC_ARM_REG_LR))
+        timer_addr=v.addr["sys_timer_ms"]
+        v.cpu.hook_add(UC_HOOK_CODE,timer,None,timer_addr,timer_addr)
         v.put(v.addr["platform"],0)
         fd=v.call("fd_open",local,v.buffer,0)
         assert 0<=fd<16

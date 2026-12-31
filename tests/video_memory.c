@@ -5,9 +5,46 @@
 #include "pios/layout.h"
 #include "pios/proc.h"
 #include "../drivers/media/video_stream.h"
+#include "../drivers/media/video_preview.h"
+#include "pios/video.h"
 static unsigned char pool[16*PAGE_SIZE] __attribute__((aligned(PAGE_SIZE)));
+static void preview_test(void)
+{
+    enum { SW=240,SH=320 };
+    static uint8_t y[SW*SH],uv[SW*SH];
+    static uint16_t out[160*128+2];
+    for(unsigned iy=0;iy<SH;iy++)for(unsigned ix=0;ix<SW;ix++){
+        unsigned i=iy*SW+ix;
+        y[i]=(uint8_t)(17u+ix*3u+iy*7u);
+        uv[i]=(uint8_t)((ix&1u)?90u+((iy+ix/2u)%110u):65u+((ix/2u+iy)%135u));
+    }
+    for(unsigned q=0;q<4;q++)for(unsigned portrait=0;portrait<2;portrait++){
+        unsigned w=portrait?128u:160u,h=portrait?160u:128u;
+        unsigned rw=q&1u?SH:SW,rh=q&1u?SW:SH,cw=rw,ch=rh;
+        if(rw*h>rh*w)cw=rh*w/h;else ch=rw*h/w;
+        out[0]=out[160*128+1]=0xe71cu;
+        video_render_rgb565(y,uv,w,h,q,out+1);
+        for(unsigned dy=0;dy<h;dy++)for(unsigned dx=0;dx<w;dx++){
+            unsigned rx=(rw-cw)/2u+dx*cw/w,ry=(rh-ch)/2u+dy*ch/h;
+            unsigned sx,sy;
+            if(q==0){sx=rx;sy=ry;}
+            else if(q==1){sx=ry;sy=SH-1u-rx;}
+            else if(q==2){sx=SW-1u-rx;sy=SH-1u-ry;}
+            else {sx=SW-1u-ry;sy=rx;}
+            unsigned i=sy*SW+sx,c=i&~1u;
+            uint16_t expected=video_rgb565(y[i],(int)uv[c]-128,(int)uv[c+1]-128);
+            assert(out[1+dy*w+dx]==expected);
+        }
+        assert(out[0]==0xe71cu&&out[160*128+1]==0xe71cu);
+    }
+    assert(video_rgb565(0,0,0)==0&&video_rgb565(255,0,0)==0xffffu);
+    assert(video_rgb565(128,-128,127)==0xfa80u); /* known saturated red/green */
+    assert(sizeof(struct pios_video_preview)==20&&sizeof(struct pios_video_stats)==32);
+    puts("Video preview: all four rotations/two panels, exact center crop, chroma pairs and output fences PASS");
+}
 int main(void)
 {
+    preview_test();
     uint8_t y[]={16,123,235,90},uv[]={128,132,72,180},want[]={128,16,132,123,72,235,180,90},out[8];
     for(unsigned off=0;off<=8;off++)for(unsigned n=0;n<=10;n++){
         memset(out,0xff,8);

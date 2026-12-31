@@ -22,34 +22,59 @@ static int masked(const struct camera_io *io,uint32_t a,uint32_t mask,uint32_t v
     WR(a,(RD(a)&~mask)|(val&mask));
     return (RD(a)&mask)==(val&mask)?0:-1;
 }
-static uint8_t marker(unsigned i){return (uint8_t)(0xa5u^(i*37u)^(i>>8));}
-static void seed(uint8_t *b){for(unsigned i=0;i<CAMERA_DMA_BYTES;i++)b[i]=marker(i);}
+/* Aligned word sentinel is deliberately nonuniform within every row.
+ * A flat dark frame cannot match its repeating four-byte sequence. The
+ * entire oversized DMA region is still seeded/checked, not just fences.
+ * may_alias permits the aligned byte-array storage to be accessed by word. */
+typedef uint32_t marker_word __attribute__((may_alias));
+#define MARKER UINT32_C(0x3cc3a55a)
+_Static_assert((CAMERA_DMA_BYTES%4u)==0 && (CAMERA_W%4u)==0 &&
+               (CAMERA_Y_OFFSET%4u)==0 && (CAMERA_UV_OFFSET%4u)==0,
+               "camera DMA marker alignment");
+static void seed(uint8_t *b)
+{
+    marker_word *p=(marker_word *)(void *)b;
+    for(unsigned i=0;i<CAMERA_DMA_BYTES/4u;i++)p[i]=MARKER;
+}
 static int changed(const uint8_t *b,unsigned start,unsigned n)
 {
-    for(unsigned i=start;i<start+n;i++)if(b[i]!=marker(i))return 1;
+    const marker_word *p=(const marker_word *)(const void *)(b+start);
+    for(unsigned i=0;i<n/4u;i++)if(p[i]!=MARKER)return 1;
     return 0;
 }
-static void inspect(const uint8_t *b,struct camera_capture_result *r)
+static void inspect(const uint8_t *b,struct camera_capture_result *r,int diagnostic,int complete)
 {
     r->guard=0;
-    /* Spare planes and fences must not be touched. */
     if(changed(b,0,CAMERA_Y_OFFSET))r->guard|=1u;
     if(changed(b,CAMERA_Y_OFFSET+CAMERA_PIXELS,CAMERA_PLANE_BYTES-CAMERA_PIXELS+CAMERA_GUARD))r->guard|=2u;
     if(changed(b,CAMERA_UV_OFFSET+CAMERA_PIXELS,CAMERA_PLANE_BYTES-CAMERA_PIXELS+CAMERA_GUARD))r->guard|=4u;
-    r->ymin=r->uvmin=255;r->checksum=2166136261u;
+    /* An unfinished resident frame is never readable. It still must pass
+       the full spare/guard test before the pages can be released. */
+    if(!diagnostic&&(!complete||r->guard))return;
     for(unsigned row=0;row<CAMERA_H;row++){
         unsigned y=CAMERA_Y_OFFSET+row*CAMERA_W,uv=CAMERA_UV_OFFSET+row*CAMERA_W;
         r->yrows+=changed(b,y,CAMERA_W);r->uvrows+=changed(b,uv,CAMERA_W);
-        for(unsigned i=0;i<CAMERA_W;i++){
-            unsigned a=b[y+i],c=b[uv+i];
-            if(a<r->ymin)r->ymin=a;
-            if(a>r->ymax)r->ymax=a;
-            if(c<r->uvmin)r->uvmin=c;
-            if(c>r->uvmax)r->uvmax=c;
-        }
     }
-    for(unsigned p=0;p<2;p++)for(unsigned i=0;i<CAMERA_PIXELS;i++)
-        r->checksum=(r->checksum^b[(p?CAMERA_UV_OFFSET:CAMERA_Y_OFFSET)+i])*16777619u;
+    r->ymin=255;
+    const uint8_t *y=b+CAMERA_Y_OFFSET;
+    for(unsigned i=0;i<CAMERA_PIXELS;i++){
+        unsigned a=y[i];
+        if(a<r->ymin)r->ymin=a;
+        if(a>r->ymax)r->ymax=a;
+    }
+    /* The diagnostic exports an FNV over the exact full planes; resident
+       playback uses only luma range and complete-row/fence verification. */
+    if(diagnostic){
+        const uint8_t *uv=b+CAMERA_UV_OFFSET;
+        r->uvmin=255;r->checksum=2166136261u;
+        for(unsigned i=0;i<CAMERA_PIXELS;i++){
+            unsigned a=uv[i];
+            if(a<r->uvmin)r->uvmin=a;
+            if(a>r->uvmax)r->uvmax=a;
+            r->checksum=(r->checksum^y[i])*16777619u;
+        }
+        for(unsigned i=0;i<CAMERA_PIXELS;i++)r->checksum=(r->checksum^uv[i])*16777619u;
+    }
 }
 static int finish(struct camera_dcam_job *job,int rc,int opened)
 {
@@ -74,7 +99,7 @@ static int finish(struct camera_dcam_job *job,int rc,int opened)
     job->active=job->started=0;
     if(r->restore)return -26;
     cfg->sync(io->ctx,cfg->buffer,CAMERA_DMA_BYTES,1);
-    inspect(cfg->buffer,r);
+    inspect(cfg->buffer,r,job->diagnostic,!rc);
     if(r->guard)return -27;
     if(!rc&&(r->yrows!=CAMERA_H||r->uvrows!=CAMERA_H))rc=-28;
     return rc;
@@ -169,7 +194,7 @@ int vita_camera_frame_cancel(struct camera_dcam_job *job)
 }
 int vita_camera_frame(const struct camera_io *io,const struct camera_capture_config *cfg,struct camera_capture_result *r)
 {
-    struct camera_dcam_job job={0};
+    struct camera_dcam_job job={.diagnostic=1};
     int rc=vita_camera_frame_begin(&job,io,cfg,r,0,6);
     for(unsigned i=0;rc==1&&i<5502u;i++){
         rc=vita_camera_frame_poll(&job,i);
