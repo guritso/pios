@@ -134,3 +134,29 @@ wraps at 48 kHz. This explains the earlier 4,513 ms cadence for 144,000
 samples much better than assuming 48 kHz source PCM. The probe submitted
 zero PCM samples to the speakers. A separate 32 kHz playback listening
 test is required to verify continuous sound and subjective quality.
+
+### Matched-rate physical playback (2026-12-31)
+
+After changing the application to 32 kHz, the 15-second listening test
+at 91.7 MHz used 25% software input gain and 25% system mixer gain.
+The connected wired headset served as the antenna candidate; output
+continued to use the speaker. Capture accounted for every sample:
+
+    fm blocks=750 samples=480000 delivered=480000 dropped=0 irq=0 poll=750
+    elapsed_ms=14980 min_ms=20 max_ms=20 possible_gaps=0 error=0
+
+The playback device independently reported 480,000 accepted and 480,000
+submitted samples, no discarded samples, 1,514/1,514 DMA completions,
+3,007 valid DAC bank wraps over 15,082 ms, and 2,240 padded frames (70 ms,
+including startup silence and the drain tail). There were 1,414 DAC
+DMA IRQ completions and 100 polled completions. FM DMA completions were
+serviced by polling, not verified physical IRQ delivery. The exact
+32 kHz capture cadence and matching DAC cadence establish effective
+sample-clock agreement with no detected software capture/queue drops
+in this run. They do not establish that the analog path was free of
+noise, nor do they measure application CPU time.
+
+Bluetooth was restored and PAN/SSH reconnected after the test. The test
+kernel remained RAM-only. Radio CLI 0.1.3 adds an explicit `--wait`
+option for a bounded acquisition retry while cooperative Bluetooth
+shutdown completes; it does not change radio or Bluetooth policy.
