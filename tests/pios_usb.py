@@ -150,3 +150,14 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(ui,'STOCK',ui.digest(fla
             assert ui.QUEUE.read_bytes()==data
         assert list(ui.QUEUE.parent.iterdir())==[ui.QUEUE]
 print('Unified CLI: queue replacement, reset/slot/loader/NV checks, install and restore OK')
+
+candidate = base[:v.BASE+v.BANK]+v.slot(bundle,key,False)+base[v.STAGE:]
+assert ui.inspect(candidate,key,allow_trial=True)==(1,0)
+for image, allow in [(candidate,False),
+                     (candidate[:v.BASE]+v.slot(bundle,key,True)+candidate[v.BASE+v.BANK:],True),
+                     (candidate[:v.BASE]+bytes([255])*v.BANK+candidate[v.BASE+v.BANK:],True)]:
+    try:
+        ui.inspect(image,key,allow_trial=allow)
+    except ValueError:
+        continue
+    raise AssertionError("accepted unsafe trial")

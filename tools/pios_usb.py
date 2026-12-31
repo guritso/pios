@@ -99,22 +99,30 @@ def geometry(data, key):
             'Loader geometry or public key mismatch')
 
 
-def inspect(image, key):
+def inspect(image, key, *, allow_trial=False):
     require(len(image) == v.TOTAL and struct.unpack_from('<I', image)[0] == 0xe59ff01c
             and struct.unpack_from('<I', image, 36)[0] == v.STAGE, 'Invalid layout 2 reset')
     geometry(image[v.STAGE:v.NV], key)
     versions = []
+    pending = None
     for index in range(2):
         start = v.BASE + index*v.BANK
         bank = image[start:start+v.BANK]
         if bank == b'\xff'*v.BANK:
             continue
         _, version, n, _ = v.ab.HEADER.unpack_from(bank)
-        require(v.slot(bank[:v.ab.START+n], key, True) == bank,
+        payload = bank[:v.ab.START+n]
+        if allow_trial and bank == v.slot(payload,key,False):
+            require(pending is None, 'More than one pending trial')
+            pending = version
+            continue
+        require(v.slot(payload, key, True) == bank,
                 'Unconfirmed or noncanonical bank ' + 'AB'[index])
         versions.append((version, index))
     require(versions, 'No confirmed bank')
-    return max(versions, key=lambda entry: entry[0])
+    stable = max(versions, key=lambda entry: entry[0])
+    require(pending is None or pending > stable[0], 'Trial must be newer than fallback')
+    return stable
 
 
 class Trial:
@@ -160,7 +168,7 @@ def compose(action, base, data, key, original):
         return base[:v.STAGE]+data.ljust(v.NV-v.STAGE, b'\xff')+base[v.NV:]
     if action == 'restore' and digest(data) == STOCK:
         return data
-    inspect(data, key)
+    inspect(data, key, allow_trial=action == "install")
     require(data[:v.BASE] == prefix and data[v.NV:0x3afc00] == base[v.NV:0x3afc00],
             'Reset or factory records differ')
     return data if action == 'restore' else data[:v.NV]+base[v.NV:]
@@ -174,14 +182,18 @@ def save(path, data):
     require(path.read_bytes() == data, 'Host readback failed')
 
 
-def full_write(link, port, out, action, data, key, original):
+def full_write(link, port, out, action, data, key, original, base_sha=None):
     out.mkdir(mode=0o700)
+    print('Backup pass 1/2')
     base = link.dump()
     require(len(base) == v.TOTAL, 'Short first read')
     save(out/'before1.bin', base)
+    print('Backup pass 2/2')
     second = link.dump()
     save(out/'before2.bin', second)
     require(base == second, 'Backups differ')
+    if base_sha:
+        require(digest(base)==base_sha, 'Live NOR differs from approved base')
     target = compose(action, base, data, key, original)
     require(target != base, 'Already installed')
     expected = out/'expected.bin'
@@ -272,6 +284,8 @@ def main(argv):
         if name in ('backup','verify'):
             p.add_argument('--connected', help='exact current device ID from status (read only)')
             p.add_argument('--agent-sha256', help='pin a previously reviewed recovery build')
+        if name in FULL:
+            p.add_argument('--base-sha256', help='require this digest of both live reads before writing')
         if name in (*FULL, 'kernel'):
             p.add_argument('--check', type=Path, metavar='NOR', help='offline preflight with a saved NOR')
     a = parser.parse_args(argv or menu())
@@ -328,7 +342,7 @@ def main(argv):
         elif op == 'loader':
             geometry(data, key)
         elif op != 'restore' or digest(data) != STOCK:
-            inspect(data, key)
+            inspect(data, key, allow_trial=op == "install")
         print('Input SHA256', digest(data))
         if a.check:
             base = a.check.read_bytes()
@@ -362,7 +376,7 @@ def main(argv):
             require(key in binary, 'Wrong installer key')
         reference = data if op == 'verify' else None
         if op in FULL:
-            flash(port, out, op, data, key, original)
+            flash(port, out, op, data, key, original, a.base_sha256)
             reference = (out/'expected.bin').read_bytes()
             out = out/'verification'
             print('Transfer ended. Verification only. Wait for the reconnect prompt.')
