@@ -41,10 +41,8 @@ void console_boot_result(int result, const char *action, const char *name)
      * service status. A running terminal must not acquire boot messages. */
     if (!boot_console) return;
     char line[WIDTH];
-    snprintf(line, sizeof line, "%s %s %s",
-             result < 0 ? "[FAILED]" : result > 0 ? "[....]" : "[ OK ]",
-             action, name);
-    console_boot_row(line, result, result < 0 ? 8 : 6);
+    snprintf(line, sizeof line, "%s %s", action, name);
+    console_boot_row(line, result, 1);
 }
 
 void console_boot_status(int result, const char *action, const char *name)
@@ -73,9 +71,7 @@ __attribute__((noinline, used)) void console_boot_begin(void)
         source = "USB";
 #endif
     }
-    char line[WIDTH];
-    snprintf(line, sizeof line, "PiOS boot %s", source);
-    console_boot_row(platform == VITA_BOARD ? line : "PiOS ARM emulator", 0, 0);
+    console_boot_header(platform == VITA_BOARD ? source : "Emulator");
     klog("kernel", "boot", source);
 }
 

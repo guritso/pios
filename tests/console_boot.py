@@ -72,29 +72,29 @@ class ConsoleBoot(unittest.TestCase):
         lines = {}
         for x, y, text, _ in sorted(frame, key=lambda row: (row[1], row[0])):
             first, line = lines.get(y, (x, ""))
-            col = (x - first) // 6
+            col = (x - first) // 5
             lines[y] = (first, line.ljust(col)[:col] + text)
         return "\n".join(line for _, line in lines.values())
 
     def boot_frames(self, v):
         frames = [frame for frame in v.drawn if any(
-            text == "[ OK ]" or text == "[FAILED]" or text == "[....]"
-            or "PiOS ARM emulator" in text for _, _, text, _ in frame)]
+            text == "Emulator" for _, _, text, _ in frame)]
         self.assertTrue(frames, v.drawn)
         for frame in frames:
-            self.assertNotIn("$", self.screen(frame))
-            for _, _, text, color in frame:
-                if text == "[ OK ]":
-                    self.assertEqual(color, 0x07e0)
-                elif text == "[FAILED]":
-                    self.assertEqual(color, 0xf800)
-                elif color in (0x07e0, 0xf800):
-                    self.fail(("unexpected colored boot label", text, color))
+            screen = self.screen(frame)
+            self.assertIn("PiOS", screen)
+            for label in ("$", "USB", "[ OK ]", "[FAILED]", "[....]"):
+                self.assertNotIn(label, screen)
+            for x, y, text, color in frame:
+                self.assertLessEqual(x+len(text)*5, 160)
+                self.assertLessEqual(y+10, 128)
+                if text == "Apply /etc/fstab":
+                    self.assertEqual(color, 0xfb69)
         return "\n".join(self.screen(frame) for frame in frames)
 
     def clean_terminal(self, v):
         rows = self.rows(v)
-        for text in ("[ OK ]", "[FAILED]", "[....]", "PiOS ARM emulator",
+        for text in ("[ OK ]", "[FAILED]", "[....]", "Emulator",
                      "Started scheduler", "Started tty1"):
             self.assertNotIn(text, rows)
         self.assertIn("$", rows)
@@ -109,8 +109,8 @@ class ConsoleBoot(unittest.TestCase):
     def test_configured_motd(self):
         v = self.boot(b"Local MOTD\r\nCustom welcome")
         startup = self.boot_frames(v)
-        self.assertIn("[ OK ] Started scheduler", startup)
-        self.assertIn("[ OK ] Started tty1", startup)
+        self.assertIn("Started scheduler", startup)
+        self.assertIn("Started tty1", startup)
         self.assertNotIn("Local MOTD", startup)
         self.assertNotIn("Custom welcome", startup)
         rows = self.clean_terminal(v)
@@ -141,31 +141,31 @@ class ConsoleBoot(unittest.TestCase):
 
     def test_empty_motd(self):
         v = self.boot(b"")
-        self.assertIn("[ OK ] Started scheduler", self.boot_frames(v))
+        self.assertIn("Started scheduler", self.boot_frames(v))
         rows = self.clean_terminal(v)
         self.assertNotIn("Welcome to PiOS.", rows)
 
     def test_actual_fstab_failure(self):
         v = self.boot(b"", fstab=b"invalid policy\n")
         startup = self.boot_frames(v)
-        self.assertIn("[FAILED] Apply /etc/fstab", startup)
-        self.assertIn("[ OK ] Started scheduler", startup)
+        self.assertIn("Apply /etc/fstab", startup)
+        self.assertIn("Started scheduler", startup)
         self.clean_terminal(v)
 
     def test_actual_ssh_startup(self):
         v = self.boot(b"", service=True)
         startup = self.boot_frames(v)
-        self.assertIn("[....] Starting sshd", startup)
-        self.assertIn("[ OK ] Started sshd", startup)
-        self.assertLess(startup.index("[....] Starting sshd"),
-                        startup.index("[ OK ] Started sshd"))
+        self.assertIn("Starting sshd", startup)
+        self.assertIn("Started sshd", startup)
+        self.assertLess(startup.index("Starting sshd"),
+                        startup.index("Started sshd"))
         self.clean_terminal(v)
 
     def test_pending_mount_does_not_enter_terminal_history(self):
         v = self.boot(b"", pending_mount=True)
         startup = self.boot_frames(v)
-        self.assertIn("[....] Mounting /tmp", startup)
-        self.assertNotIn("[ OK ] Mounted /tmp", startup)
+        self.assertIn("Mounting /tmp", startup)
+        self.assertNotIn("Mounted /tmp", startup)
         self.clean_terminal(v)
         # The real scan takes several scheduler turns. Switch away before it
         # completes; neither terminal receives boot output after handoff.

@@ -163,52 +163,89 @@ static void append_output(struct console_view *view,const char *s)
 }
 /* Pre-login output has its own small viewport. It cannot enter a user's
  * scrollback, acquire a cursor, or replace output on another terminal. */
-enum { BOOT_ROWS = MAX_ROWS+1 };
+#include "drivers/video/boot-font.h"
+#include "pios/release.h"
+enum { BOOT_ROWS=14, BOOT_COLS=29, BOOT_ACCENT=0x36f9, BOOT_FAIL=0xfb69, BOOT_WAIT=0xfe29 };
 struct boot_row {
-    char text[MAX_COLS + 1];
-    unsigned char marker;
-    uint16_t color;
+    char text[BOOT_COLS+1];
+    uint16_t marker;
 };
 static struct boot_row boot_rows[BOOT_ROWS];
 static unsigned boot_head, boot_count;
+static char boot_title[20], boot_source[12];
 
-void console_boot_row(const char *s, int result, unsigned marker_len)
+void console_boot_header(const char *source)
 {
-    if (!console_boot_active()) return;
+#ifdef PIOS_NOR_BOOT
+    if(kernel_release)
+        snprintf(boot_title,sizeof boot_title,"PiOS %u.%u.%u",release_major(kernel_release),
+                 release_minor(kernel_release),release_patch(kernel_release));
+    else
+#endif
+        strcpy(boot_title,"PiOS");
+    snprintf(boot_source,sizeof boot_source,"%s",!strcmp(source,"USB")?"RAM":source);
+}
+
+void console_boot_row(const char *s,int result,unsigned marked)
+{
+    if(!console_boot_active())return;
     do {
-        struct boot_row *r = &boot_rows[boot_head];
-        unsigned n = 0;
-        while (*s && *s != '\n' && n < COLS) {
-            unsigned char c = (unsigned char)*s++;
-            r->text[n++] = (c >= 32 && c <= 126) ? (char)c : '?';
+        struct boot_row *r=&boot_rows[boot_head];
+        unsigned n=0;
+        while(*s && *s!='\n' && n<BOOT_COLS){
+            unsigned char c=*s++;
+            r->text[n++]=(c>=32 && c<=126)?c:'?';
         }
-        r->text[n] = 0;
-        r->marker = marker_len < n ? marker_len : n;
-        r->color = result < 0 ? 0xf800 : result == 0 ? 0x07e0 : 0xffff;
-        boot_head = (boot_head + 1) % BOOT_ROWS;
-        if (boot_count < BOOT_ROWS) boot_count++;
-        if (*s == '\n') s++;
-        marker_len = 0; /* A label wrapping to the following row stays neutral. */
-    } while (*s);
-    dirty = 1;
+        r->text[n]=0;
+        r->marker=!marked?0:result<0?BOOT_FAIL:result>0?BOOT_WAIT:BOOT_ACCENT;
+        boot_head=(boot_head+1)%BOOT_ROWS;
+        if(boot_count<BOOT_ROWS)++boot_count;
+        if(*s=='\n')++s;
+        marked=0;
+    }while(*s);
+    dirty=1;
 }
 
 void console_boot_clear(void)
 {
-    memset(boot_rows, 0, sizeof boot_rows);
-    boot_head = boot_count = 0;
-    dirty = 1; /* Next normal LCD presentation erases the startup scene. */
+    memset(boot_rows,0,sizeof boot_rows);
+    boot_head=boot_count=0;
+    dirty=1;
 }
 
-static void draw_boot_rows(int left)
+__attribute__((noinline,used))
+static void boot_line(int x,int y,const char *text,uint16_t color)
 {
-    unsigned count=0,cols=COLS,max=output_height()/CELL_H;
-    unsigned start=(boot_head+BOOT_ROWS-boot_count)%BOOT_ROWS;
+    uint16_t palette[16];
+    for(unsigned a=0;a<16;a++)
+        palette[a]=((((color>>11)*a+7)/15)<<11) |
+                   (((((color>>5)&63)*a+7)/15)<<5) | (((color&31)*a+7)/15);
+    for(;*text && x+5<=(int)output_width();++text,x+=5){
+        unsigned c=(unsigned char)*text;
+        const uint8_t *g=boot_font[(c>=32&&c<=126?c:'?')-32];
+        for(unsigned i=0;i<50;i++){
+            unsigned a=i&1?g[i/2]&15:g[i/2]>>4;
+            frame[position(x+i%5,y+i/5)]=palette[a];
+        }
+    }
+}
+
+static void draw_boot_rows(void)
+{
+    unsigned width=output_width(),cols=(width-15)/5,limit=(output_height()-18)/11;
+    unsigned count=0,start=(boot_head+BOOT_ROWS-boot_count)%BOOT_ROWS;
     for(unsigned i=0;i<boot_count;i++){
         unsigned n=strlen(boot_rows[(start+i)%BOOT_ROWS].text);
         count+=n?(n+cols-1)/cols:1;
     }
-    unsigned skip=count>max?count-max:0,index=0;
+    unsigned skip=count>limit?count-limit:0,index=0;
+    static const uint8_t pi[]={0x7e,0xff,0x24,0x24,0x24,0x45,0x46};
+    for(unsigned y=0;y<7;y++)
+        for(unsigned x=0;x<8;x++)
+            if(pi[y]&(128>>x))plot_pixel(4+x,4+y,BOOT_ACCENT);
+    boot_line(15,3,boot_title,0xffff);
+    boot_line(width-4-5*strlen(boot_source),3,boot_source,BOOT_ACCENT);
+    for(unsigned x=4;x<width-4;x++)plot_pixel(x,14,0x19c8);
     for(unsigned i=0;i<boot_count;i++){
         const struct boot_row *r=&boot_rows[(start+i)%BOOT_ROWS];
         unsigned off=0,len=strlen(r->text);
@@ -216,17 +253,17 @@ static void draw_boot_rows(int left)
             unsigned n=len-off;
             if(n>cols)n=cols;
             if(index>=skip){
-                char line[MAX_COLS+1];
+                int y=17+(index-skip)*11;
+                char line[BOOT_COLS+1];
                 memcpy(line,r->text+off,n);line[n]=0;
-                unsigned colored=r->marker>off?r->marker-off:0;
-                if(colored>n)colored=n;
-                int y=2+(int)(index-skip)*CELL_H;
-                if(colored&&r->color!=0xffff){
-                    char marker[MAX_COLS+1];
-                    memcpy(marker,line,colored);marker[colored]=0;
-                    line_at(left,y,marker,r->color);
-                    line_at(left+(int)colored*CELL_W,y,line+colored,0xffff);
-                }else line_at(left,y,line,0xffff);
+                if(!off && r->marker){
+                    static const uint8_t icons[][5]={{0,1,2,20,8},{14,17,17,17,14},{17,10,4,10,17}};
+                    const uint8_t *icon=icons[r->marker==BOOT_FAIL?2:r->marker==BOOT_WAIT?1:0];
+                    for(unsigned j=0;j<5;j++)
+                        for(unsigned x=0;x<5;x++)
+                            if(icon[j]&(16>>x))plot_pixel(5+x,y+2+j,r->marker);
+                }
+                boot_line(14,y,line,r->marker==BOOT_FAIL?BOOT_FAIL:0xe73c);
             }
             ++index;off+=n;
         }while(off<len);
@@ -403,7 +440,7 @@ void refresh(void)
     const int prompt=output_height()-CELL_H-2;
     cursor_x = -1;
     if (console_boot_active()) {
-        draw_boot_rows(left);
+        draw_boot_rows();
         present(1);
         return;
     }

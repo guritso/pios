@@ -97,6 +97,9 @@ class Vita:
         cpu.hook_add(UC_HOOK_CODE, self.trace_log, None, pc, pc)
         pc = self.addr["line_at"]
         cpu.hook_add(UC_HOOK_CODE, self.capture_line, None, pc, pc)
+        if "boot_line" in self.addr:
+            pc = self.addr["boot_line"]
+            cpu.hook_add(UC_HOOK_CODE, self.capture_line, 5, pc, pc)
         if "lcd_submit" in self.addr:
             pc = self.addr["refresh"]
             cpu.hook_add(UC_HOOK_CODE, self.begin_refresh, None, pc, pc)
@@ -319,7 +322,7 @@ class Vita:
             cpu.reg_read(r)
             for r in (UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3)
         )
-        text = bytes(cpu.mem_read(ptr, (160 - x) // 6)).split(b"\0", 1)[0]
+        text = bytes(cpu.mem_read(ptr, (160 - x) // (user or 6))).split(b"\0", 1)[0]
         if text:
             self.pending_lines.append((x, y, text.decode("ascii"), color))
 
