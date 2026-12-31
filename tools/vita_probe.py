@@ -1,5 +1,7 @@
 """Run an isolated RAM probe with exclusive USB ownership, never the boot queue."""
 import os
+import hashlib
+from pathlib import Path
 import subprocess
 import tempfile
 import time
@@ -31,7 +33,26 @@ class Survey:
             print(f'{87.5+i/10:5.1f} MHz |{bars}|')
 
 
-def probe(tools, watchdog, build, *, fm=False, camera=False):
+def capture_result(folder,build,fields):
+    n=int(fields[b'bytes'])
+    if n != 240*320*2:
+        raise RuntimeError('Unexpected capture size')
+    data=(Path(folder)/'camera-frame.yuv').read_bytes()
+    value=2166136261
+    for byte in data:
+        value=((value^byte)*16777619)&0xffffffff
+    if len(data)!=n or value!=int(fields[b'sum'],16):
+        raise RuntimeError('Incomplete or mismatched USB camera frame')
+    dest=Path(tempfile.mkdtemp(prefix='capture-',dir=build))
+    raw=dest/'frame.yuv';raw.write_bytes(data);raw.chmod(0o600)
+    # Luma only, avoids assuming chroma order before physical validation.
+    pgm=dest/'frame.pgm';pgm.write_bytes(b'P5\n240 320\n255\n'+data[:n//2]);pgm.chmod(0o600)
+    print(f'CAMERA verified host frame {raw} bytes={len(data)} sha256={hashlib.sha256(data).hexdigest()}',flush=True)
+    print(f'CAMERA grayscale preview {pgm}',flush=True)
+    return raw
+
+
+def probe(tools, watchdog, build, *, fm=False, camera=False, capture_camera=False):
     survey = Survey() if fm else None
     image=(build/'probe.bin').resolve(strict=True)
     with usb_lock(), tempfile.TemporaryDirectory(dir='/dev/shm') as folder:
@@ -40,7 +61,8 @@ def probe(tools, watchdog, build, *, fm=False, camera=False):
         upload_ram(tools,image)
         start=time.monotonic()
         cmd=['timeout','-k','3','90','stdbuf','-oL',tools/'servidor',
-             '--wait','10','--','--bright','55','fm' if fm else 'camera' if camera else 'wdg60' if watchdog else 'read']
+             '--wait','10','--','--bright','55','fm' if fm else 'capture-camera' if capture_camera else 'camera' if camera else 'wdg60' if watchdog else 'read']
+        capture_fields=None
         with subprocess.Popen(cmd,cwd=folder,env=dict(os.environ,VITA_CAPTURAS=folder),
                               stdout=subprocess.PIPE,stderr=subprocess.STDOUT) as server:
             for line in server.stdout:
@@ -53,13 +75,19 @@ def probe(tools, watchdog, build, *, fm=False, camera=False):
                         raise RuntimeError('FM survey failed')
                     survey.report()
                     return
-                if camera and b'PROBE CAMERA end rc=' in line:
+                if capture_camera and b'CAMERA file bytes=' in line:
+                    capture_fields=dict(item.split(b'=',1) for item in line.split() if b'=' in item)
+                if (camera or capture_camera) and b'PROBE CAMERA end rc=' in line:
                     server.terminate()
                     fields=dict(item.split(b'=',1) for item in line.split() if b'=' in item)
                     if int(fields[b'rc']) or int(fields[b'restore']):
                         raise RuntimeError('Camera probe or restoration failed')
+                    if capture_camera:
+                        if not capture_fields:
+                            raise RuntimeError('No capture file confirmation')
+                        capture_result(folder,build,capture_fields)
                     return
-                if not camera and not fm and not watchdog and b'PROBE read complete' in line:
+                if not camera and not capture_camera and not fm and not watchdog and b'PROBE read complete' in line:
                     server.terminate()
                     return
         print(f'USB server exited after {time.monotonic()-start:.3f}s, status {server.returncode}')

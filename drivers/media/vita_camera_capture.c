@@ -1,0 +1,129 @@
+#include "vita_camera_capture.h"
+#include <string.h>
+
+/* USER: 0800524e, 08005394, ARM: 0400fc48, 0400fe7c..0400ffdc,
+ * 04010aec, 04010e54, 04010e84, 04011114..04011218, 040105c8.
+ * No JPEG or scaler coefficients, IRQ handler, pin scan, or NOR/SD I/O. */
+#define AHB 0x20500080u
+#define RST 0x20500040u
+#define CAM_CLK 0x20500160u
+#define AUX 0x8d200040u
+#define DCAM 0x20200000u
+#define D(off) (DCAM+(off))
+#define IRQ_DONE (1u<<4)
+#define IRQ_ERRORS ((1u<<5)|(1u<<6)|(1u<<7)|(1u<<10))
+#define IRQ_ALL 0x47fu
+static const uint32_t route[]={0x8c00015cu,0x8c000170u,0x8c000164u,CAM_CLK,AUX};
+#define RD(a) io->read(io->ctx,(a))
+#define WR(a,v) io->write(io->ctx,(a),(v))
+#define WAIT(ms) io->delay(io->ctx,(ms))
+static int masked(const struct camera_io *io,uint32_t a,uint32_t mask,uint32_t val)
+{
+    WR(a,(RD(a)&~mask)|(val&mask));
+    return (RD(a)&mask)==(val&mask)?0:-1;
+}
+static uint8_t marker(unsigned i){return (uint8_t)(0xa5u^(i*37u)^(i>>8));}
+static void seed(uint8_t *b){for(unsigned i=0;i<CAMERA_DMA_BYTES;i++)b[i]=marker(i);}
+static int changed(const uint8_t *b,unsigned start,unsigned n)
+{
+    for(unsigned i=start;i<start+n;i++)if(b[i]!=marker(i))return 1;
+    return 0;
+}
+static void inspect(const uint8_t *b,struct camera_capture_result *r)
+{
+    r->guard=0;
+    /* Spare planes and fences must not be touched. */
+    if(changed(b,0,CAMERA_Y_OFFSET))r->guard|=1u;
+    if(changed(b,CAMERA_Y_OFFSET+CAMERA_PIXELS,CAMERA_PLANE_BYTES-CAMERA_PIXELS+CAMERA_GUARD))r->guard|=2u;
+    if(changed(b,CAMERA_UV_OFFSET+CAMERA_PIXELS,CAMERA_PLANE_BYTES-CAMERA_PIXELS+CAMERA_GUARD))r->guard|=4u;
+    r->ymin=r->uvmin=255;r->checksum=2166136261u;
+    for(unsigned row=0;row<CAMERA_H;row++){
+        unsigned y=CAMERA_Y_OFFSET+row*CAMERA_W,uv=CAMERA_UV_OFFSET+row*CAMERA_W;
+        r->yrows+=changed(b,y,CAMERA_W);r->uvrows+=changed(b,uv,CAMERA_W);
+        for(unsigned i=0;i<CAMERA_W;i++){
+            unsigned a=b[y+i],c=b[uv+i];
+            if(a<r->ymin)r->ymin=a;
+            if(a>r->ymax)r->ymax=a;
+            if(c<r->uvmin)r->uvmin=c;
+            if(c>r->uvmax)r->uvmax=c;
+        }
+    }
+    for(unsigned p=0;p<2;p++)for(unsigned i=0;i<CAMERA_PIXELS;i++)
+        r->checksum=(r->checksum^b[(p?CAMERA_UV_OFFSET:CAMERA_Y_OFFSET)+i])*16777619u;
+}
+int vita_camera_frame(const struct camera_io *io,const struct camera_capture_config *cfg,struct camera_capture_result *r)
+{
+    if(!io||!cfg||!r||!cfg->buffer||!cfg->sync||(cfg->dma&31u)||
+       cfg->dma<0x14000000u||cfg->dma>0x14300000u-CAMERA_DMA_BYTES||
+       ((uintptr_t)cfg->buffer&31u))return -20;
+    r->stage=20;
+    /* Exclusivity: USB probe, camera/JPEG gate must be OFF initially. */
+    r->gate=RD(AHB);r->reset=RD(RST);r->irq_enable=RD(0x80001008u);
+    if((r->gate&2u)||(r->reset&6u)||(r->irq_enable&(1u<<6)))return -21;
+    for(unsigned i=0;i<5;i++)r->route_before[i]=RD(route[i]);
+    /* Three board signal pads assigned by stock mode 7. Fourth pad MTMS
+     * is not changed: the stock route-2 branch leaves it alone. */
+    if(r->route_before[0]!=0x2000u||r->route_before[1]!=0x2000u||r->route_before[2]!=0x2000u)return -22;
+    int rc=-23;
+    seed(cfg->buffer);
+    cfg->sync(io->ctx,cfg->buffer,CAMERA_DMA_BYTES,0);
+    WR(AHB+0x1000,2);
+    if(!(RD(AHB)&2u))goto restore;
+    WR(RST+0x1000,6); WR(RST+0x2000,6);
+    WAIT(1);
+    r->stage=21;
+    if(RD(D(0))&0x20u)goto stop;
+    /* Route selector 2 (the same stock register branch used by SPI
+       interface 7); CPU clock AUX selects 104MHz image clock. */
+    for(unsigned i=0;i<3;i++)if(masked(io,route[i],0x30u,0x20u))goto stop;
+    if(masked(io,CAM_CLK,3u,2u)||masked(io,AUX,7u,3u))goto stop;
+    WR(D(0),0); WR(D(0x28),0); WR(D(0x24),0xffffu);
+    WR(D(0x14),0xffffu); WR(D(0x60),3); WR(D(0x64),CAMERA_PIXELS*4u);
+    WR(D(0),4); /* single-shot YUV capture */
+    WR(D(0x100),0x601); /* GC6153 descriptor interface 7 */
+    WR(D(0x104),0x00400002); /* stock input frame skip 2 + no decimate */
+    WR(D(0x124),CAMERA_W*2u-1u); WR(D(0x108),0);
+    WR(D(0x10c),((CAMERA_H-1u)<<16)|(CAMERA_W*2u-1u));
+    WR(D(0x110),0);
+    const uint32_t size=(CAMERA_H<<16)|CAMERA_W;
+    WR(D(0x0c),size); WR(D(0x134),0); WR(D(0x138),size); WR(D(0x10),size);
+    WR(D(8),0); /* 0: YUV422, two full Y and UV planes */
+    WR(D(0x40),cfg->dma+CAMERA_Y_OFFSET); WR(D(0x44),cfg->dma+CAMERA_UV_OFFSET);
+    WR(D(0x130),2); /* no scaler */
+    WR(D(0x64),RD(D(0x64))|4u);
+    if(RD(D(0x0c))!=size||RD(D(0x10))!=size||RD(D(0x40))!=cfg->dma+CAMERA_Y_OFFSET||
+       RD(D(0x44))!=cfg->dma+CAMERA_UV_OFFSET||RD(D(0x100))!=0x601u)goto stop;
+    r->stage=22;
+    /* Stock copy pulse; no CPU IRQ unmask. Poll local raw flags. */
+    WR(D(0x24),0xffffu);WR(D(0x28),IRQ_ALL);
+    WR(D(4),1);WR(D(4),0);WR(D(4),2);WR(D(0),0x24);
+    rc=-24;
+    for(unsigned i=0;i<5000;i++){
+        uint32_t status=RD(D(0x20));
+        r->status|=status;r->irq|=RD(0x80001004u)&(1u<<6);r->elapsed=i;
+        if(status&IRQ_ERRORS){rc=-25;break;}
+        if(status&IRQ_DONE){rc=0;break;}
+        WAIT(1);
+    }
+stop:
+    r->control=RD(D(0));r->mode=RD(D(0x100));r->size=RD(D(0x0c));r->source=RD(D(0x10c));
+    /* Stop even on errors. Do not inspect RAM until DCAM has been reset
+       and its AHB gate is off. Gate ownership was verified above. */
+    WR(D(0),RD(D(0))&~0x20u); WR(D(4),RD(D(4))&~2u);
+    WR(D(0x28),0);WR(D(0x24),0xffffu);WAIT(1);
+    WR(RST+0x1000,6);WR(RST+0x2000,6);
+restore:
+    WR(AHB+0x2000,2);
+    for(unsigned i=0;i<5;i++){
+        uint32_t mask=i<3?0x30u:i==3?3u:7u;
+        if(masked(io,route[i],mask,r->route_before[i]))r->restore|=1u<<i;
+        r->route_after[i]=RD(route[i]);
+    }
+    if((RD(AHB)&2u)||(RD(RST)&6u))r->restore|=32u;
+    if(r->restore)return -26;
+    cfg->sync(io->ctx,cfg->buffer,CAMERA_DMA_BYTES,1);
+    inspect(cfg->buffer,r);
+    if(r->guard)return -27;
+    if(!rc&&(r->yrows!=CAMERA_H||r->uvrows!=CAMERA_H||r->ymin==r->ymax))rc=-28;
+    return rc;
+}

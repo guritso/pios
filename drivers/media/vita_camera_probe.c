@@ -1,4 +1,5 @@
 #include "vita_camera_probe.h"
+#include "vita_camera_capture.h"
 #include <string.h>
 
 /* VITA stock board, not an assumed SC6531 reference design. See
@@ -155,6 +156,32 @@ static int reg_read(void *ctx,uint8_t addr,uint8_t reg,uint8_t *out)
     }
     return rc;
 }
+/* Values come only from the paired factory-read profile, never CLI input. */
+static int gc_mode(struct probe *p,const struct camera_capture_config *cfg,struct camera_capture_result *cap)
+{
+    cap->stage=10;
+    if(!cfg->pairs||cfg->count!=GC6153_PAIRS)return -10;
+    if(change(p,MCLK,0x707u,0x102u))return -11; /* mode 0 requests 24 MHz */
+    DELAY(20);
+    cap->stage=11;
+    for(unsigned i=0;i<cfg->count;i++){
+        int rc=-2;
+        for(unsigned retry=0;retry<4;retry++){
+            init_bus(p);
+            rc=cmd(p,START,0,0);
+            if(!rc)rc=cmd(p,WRITE,0x80,0);
+            if(!rc)rc=cmd(p,WRITE,cfg->pairs[i][0],0);
+            if(!rc)rc=cmd(p,WRITE,cfg->pairs[i][1],0);
+            int stop=cmd(p,STOP,0,0);
+            if(!rc)rc=stop;
+            if(!rc)break;
+        }
+        if(rc)return -12;
+        ++cap->writes;
+    }
+    DELAY(100);
+    return vita_camera_frame(p->io,cfg,cap);
+}
 static int restore(struct probe *p,struct camera_probe_result *r)
 {
     unsigned bad=0;
@@ -220,7 +247,8 @@ static int restore(struct probe *p,struct camera_probe_result *r)
     r->restore_bits=bad;
     return bad?-1:0;
 }
-int vita_camera_probe(const struct camera_io *io,struct camera_probe_result *r)
+static int run(const struct camera_io *io,struct camera_probe_result *r,
+               const struct camera_capture_config *cfg,struct camera_capture_result *cap)
 {
     if(!io||!r||!io->read||!io->write||!io->adi_read||!io->adi_write||!io->delay)return -1;
     memset(r,0,sizeof *r);
@@ -268,18 +296,34 @@ int vita_camera_probe(const struct camera_io *io,struct camera_probe_result *r)
     p->gpio[0]=RD(GPIO);r->gpio52=!!(p->gpio[0]&PD);p->gpio_saved=1;
     if(pd(p,1)||change(p,GPIO+8,PD,PD)||change(p,GPIO+0x18,PD,0))goto done;
     p->rails_saved=1;
-    for(unsigned i=0;i<2;i++){
+    for(unsigned i=cfg?GC6153:0;i<2;i++){
         r->stage=7+i*2;
         if(on(p,(int)i))goto done;
         p->report=&r->candidate[i];
         p->report->result=vita_sensor_match((enum vita_sensor)i,reg_read,p);
         r->stage=8+i*2;
+        if(p->report->result==1){
+            r->matched=(int)i+1;
+            if(cfg){cap->result=gc_mode(p,cfg,cap);break;}
+        }
         if(off(p))goto done;
-        if(p->report->result==1){r->matched=(int)i+1;break;}
+        if(r->matched)break;
         DELAY(100);
     }
-    rc=0;r->stage=0;
+    rc=cfg?(r->matched?cap->result:-13):0;r->stage=0;
 done:
     if(restore(p,r))r->restore=-1;
     return r->restore?-5:rc;
+}
+
+int vita_camera_probe(const struct camera_io *io,struct camera_probe_result *r)
+{
+    return run(io,r,0,0);
+}
+int vita_camera_capture(const struct camera_io *io,struct camera_probe_result *r,
+                        const struct camera_capture_config *cfg,struct camera_capture_result *cap)
+{
+    if(!cfg||!cap)return -1;
+    memset(cap,0,sizeof *cap);cap->result=-99;
+    return run(io,r,cfg,cap);
 }

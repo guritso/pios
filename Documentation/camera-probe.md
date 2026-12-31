@@ -1,10 +1,10 @@
 # VITA IV camera identification
 
-The stock camera stack has SP0821 and GC6153 descriptors, but the module
-in this handset is not yet identified. The isolated USB RAM diagnostic
-checks only the fixed documented identification registers. No sensor
-configuration table, image capture, arbitrary bus scan, NOR writes or SD
-writes are performed. It is deliberately not a normal kernel driver.
+The stock camera stack has SP0821 and GC6153 descriptors. The isolated
+USB RAM identity diagnostic (`--camera`) checks only the fixed documented
+identification registers, never writes sensor register values, and
+performs no capture, arbitrary bus scan, NOR writes or SD writes. The
+GC6153 physical result and separate first-frame diagnostic are below.
 
 ## VITA-specific evidence
 
@@ -104,3 +104,57 @@ has not needed another physical USB cycle for sensor identity.
 Frame capture and sensor initialization are still separate, unverified
 tasks. The stock GC6153 descriptor specifies a nominal 240x320 mode;
 this is not proof of a captured frame or JPEG resolution.
+
+## GC6153 first-frame diagnostic
+
+`pios-usb probe --capture-camera` is a separate **RAM-only** VITA V2
+mode. It is not a `/dev/video0` implementation and does not write
+photos to the handset. Point the camera at a well-lit non-sensitive
+object before connecting the powered-off phone with key 1.
+
+This mode checks the confirmed GC6153 ID again, then switches the
+sensor master clock from 12 MHz (identity) to 24 MHz (mode 0, USER
+`0x082a9fa2..0x082a9ffc`). `tools/vita_camera_profile.py` extracts
+only the 132 mode-0 register/value pairs from the two verified stock
+reads (`0x9afec`, SHA-256 checked); the generated `camera.inc` stays
+in ignored `build-probe-v2/`, never in the normal kernel or repository.
+Every I2C transaction has bounded retries; a missing acknowledgement
+aborts initialization. No arbitrary writes or general scan.
+
+The capture uses the stock interface selection 7 from the GC6153
+descriptor at `0x042bb244` and the output dimensions 240 × 320. The
+VITA firmware's capture configuration calls USER `0x0800524e` and
+`0x08005394`, with ARM handlers `0x04010aec` (interface 7: `0x601`),
+`0x04010e54` (2 bytes/pixel line length), `0x04010e84` (crop),
+`0x0401119c` and `0x04011218` (dimensions), `0x040105c8` (two
+DMA planes) and `0x040106ac` (copy pulse and start). The pad route
+setup is bounded to the three stock SPI pads (`0x15c`, `0x170`,
+`0x164`) and camera selector at AHB `0x160`; `0x0400fe7c..0x0400ffdc`
+implements those mux branches. Route 2 leaves MTMS unchanged; this
+specific hardware route still requires physical capture validation.
+No GPIO53, CCIRRST or flash pad changes. If the camera/JPEG AHB gate,
+reset or interrupt line is already owned, or expected pads differ,
+the probe refuses to start.
+
+Two aligned pSRAM DMA planes, each with spare capacity and separate
+64-byte fences, are prepared before the start. Cache maintenance uses
+the SDK range clean/invalidate and write-buffer drain. Capture waits
+at most 5000 ms for the single-frame completion flag (bit 4, stock
+callback `0x04010064`), aborts on error flags, disables capture/interrupts,
+resets its owned inactive DCAM block and restores the gate/mux/clock
+configuration before reading RAM. The sensor power is then restored by
+the identification path. Inspect the reported status, changed rows,
+min/max, fences and rollback; a completion bit alone is not a valid
+image. The host accepts only complete changed rows in both planes,
+valid fences, successful sensor/DCAM restoration and matching 153,600
+bytes and FNV-1a checksum. The file transfer is through the SDK USB
+host-file protocol (`LIBC_SDIO=0` enforced); output stays in a private
+ignored capture directory on Arch. A PGM of the luma plane is emitted
+without prematurely assuming color-plane byte order.
+
+`make check-media` tests the synthetic controller and DMA model for full
+capture, timeout, fence overwrite, incomplete frame, error interrupt,
+sensor write failure, wrong ID, occupied DCAM and mismatched pad plus
+host file length/checksum/privacy permissions. `make usb-probe-v2` and
+`tools/check_ram.py` verify the ARM probe image. These tests are not
+proof of sensor output; only a physical captured frame can establish it.

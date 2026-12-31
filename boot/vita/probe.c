@@ -126,6 +126,13 @@ void vita_probe(void)
 #include "drivers/power/battery_internal.h"
 #include "drivers/media/sc6531e_fm.h"
 #include "drivers/media/vita_camera_probe.h"
+#include "drivers/media/vita_camera_capture.h"
+#ifdef PIOS_NOR_V2
+#include "camera.inc"
+#if LIBC_SDIO
+#error Camera diagnostic output must be USB host files, never SD
+#endif
+#endif
 /* RAM diagnostic only. Sample the digital FM mux with both analog
  * outputs off. No speaker, microphone bias or headphone enables. */
 static void digital_level(unsigned khz)
@@ -259,11 +266,51 @@ static int cam_adi_write(void *ctx,uint32_t a,uint32_t v)
     return -1;
 }
 static void cam_delay(void *ctx,unsigned ms){(void)ctx;sys_wait_ms(ms);}
-static void camera_survey(void)
+#ifdef PIOS_NOR_V2
+static uint8_t camera_dma[CAMERA_DMA_BYTES] __attribute__((aligned(32)));
+static void camera_sync(void *ctx,void *buf,size_t n,int after)
+{
+    (void)ctx;(void)after;
+    /* Start with no dirty cache lines. CPU does not touch DMA buffer
+       while hardware runs; after stop invalidate stale lines. */
+    clean_invalidate_dcache_range(buf,(uint8_t *)buf+n);
+}
+static int camera_save(void)
+{
+    /* This build's LIBC_SDIO is 0: fopen/fwrite are host USB protocol
+       requests, not a filesystem on the handset. */
+    FILE *f=fopen("camera-frame.yuv","wb");
+    if(!f)return -30;
+    size_t y=fwrite(camera_dma+CAMERA_Y_OFFSET,1,CAMERA_PIXELS,f);
+    size_t uv=fwrite(camera_dma+CAMERA_UV_OFFSET,1,CAMERA_PIXELS,f);
+    int rc=fclose(f);
+    return y==CAMERA_PIXELS&&uv==CAMERA_PIXELS&&!rc?0:-31;
+}
+#endif
+static void camera_survey(int frame)
 {
     struct camera_probe_result report={0};
     struct camera_io io={cam_rd,cam_wr,cam_adi_read,cam_adi_write,cam_delay,0};
-    int rc=sys_data.chip_id==0x65620001u?vita_camera_probe(&io,&report):-4;
+    int rc=-4;
+#ifdef PIOS_NOR_V2
+    struct camera_capture_result cap={0};
+    const struct camera_capture_config cfg={gc6153_mode0,GC6153_PAIRS,camera_dma,(uint32_t)(uintptr_t)camera_dma,camera_sync};
+    if(sys_data.chip_id==0x65620001u && frame){
+        rc=vita_camera_capture(&io,&report,&cfg,&cap);
+        printf("CAMERA capture stage=%u writes=%u rc=%d irq=%08x status=%08x elapsed=%u\n",cap.stage,cap.writes,cap.result,cap.irq,cap.status,cap.elapsed);
+        printf("CAMERA frame rows=%u/%u range=%u..%u/%u..%u guard=%u restore=%u sum=%08x\n",cap.yrows,cap.uvrows,cap.ymin,cap.ymax,cap.uvmin,cap.uvmax,cap.guard,cap.restore,cap.checksum);
+        printf("CAMERA ownership ahb=%08x reset=%08x irq_enable=%08x\n",cap.gate,cap.reset,cap.irq_enable);
+        printf("CAMERA route before=%x,%x,%x,%x,%x after=%x,%x,%x,%x,%x ctrl=%x mode=%x size=%x crop=%x\n",
+            cap.route_before[0],cap.route_before[1],cap.route_before[2],cap.route_before[3],cap.route_before[4],
+            cap.route_after[0],cap.route_after[1],cap.route_after[2],cap.route_after[3],cap.route_after[4],
+            cap.control,cap.mode,cap.size,cap.source);
+        if(!rc){
+            rc=camera_save();
+            if(!rc)printf("CAMERA file bytes=%u sum=%08x\n",2u*CAMERA_PIXELS,cap.checksum);
+        }
+    }else
+#endif
+    if(sys_data.chip_id==0x65620001u&&!frame)rc=vita_camera_probe(&io,&report);
     printf("CAMERA pad mclk=%08x pd=%08x scl=%08x sda=%08x apb=%08x clock=%08x enable=%08x sf=%04x stage=%u\n",
         report.pads[0],report.pads[1],report.pads[2],report.pads[3],report.apb,report.clock,report.enable,report.sf,report.stage);
     printf("CAMERA initial ctrl=%08x cama=%04x/%04x camd=%04x/%04x gpio52=%u\n",
@@ -289,7 +336,8 @@ static void camera_survey(void)
 int main(int argc,char **argv)
 {
     if(argc==1 && !strcmp(argv[0],"fm")) survey();
-    else if(argc==1 && !strcmp(argv[0],"camera")) camera_survey();
+    else if(argc==1 && !strcmp(argv[0],"camera")) camera_survey(0);
+    else if(argc==1 && !strcmp(argv[0],"capture-camera")) camera_survey(1);
     else vita_probe();
     if(argc==1 && !strcmp(argv[0],"wdg60")){
         puts("PROBE starting watchdog");

@@ -542,7 +542,10 @@ usb-v2: pan-deps build/pack_reloc build-usb-v2/profile.inc
 	install -D build/pack_reloc build-usb-v2/pack_reloc
 	$(MAKE) -C build-usb-v2 $(ARM_FLAGS) PAN=1 VITA_V2=1 all
 	python3 tools/check_ram.py build-usb-v2/pios.bin build-usb-v2/arm/pios.elf
-usb-probe-v2: build/pack_reloc build-probe-v2/profile.inc
+build-probe-v2/camera.inc: tools/vita_camera_profile.py $(VITA_BACKUP)/leitura1.bin $(VITA_BACKUP)/leitura2.bin
+	mkdir -p $(@D)
+	python3 -B tools/vita_camera_profile.py $@ "$(VITA_BACKUP)"
+usb-probe-v2: build/pack_reloc build-probe-v2/profile.inc build-probe-v2/camera.inc
 	$(MAKE) -C build-probe-v2 $(filter-out -f ../arch/arm/Makefile,$(ARM_FLAGS)) VITA_V2=1 -f ../boot/vita/diagnostic.mk all
 
 .PHONY: check-fm
@@ -558,5 +561,6 @@ check-media: check-fm check-camera-probe
 
 .PHONY: check-camera-probe
 check-camera-probe: | build
-	$(CC) -std=c99 -Wall -Wextra -Werror tests/vita_camera_probe.c drivers/media/vita_camera_probe.c drivers/media/vita_sensor.c -o build/test-camera-probe
+	$(CC) -std=c99 -Wall -Wextra -Werror tests/vita_camera_probe.c drivers/media/vita_camera_probe.c drivers/media/vita_camera_capture.c drivers/media/vita_sensor.c -o build/test-camera-probe
 	build/test-camera-probe
+	$(PY) tests/vita_camera_console.py
