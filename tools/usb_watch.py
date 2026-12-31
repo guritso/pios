@@ -1,5 +1,4 @@
 """Persistent USB RAM loader. Never touch a device already present at startup."""
-import argparse
 import os
 import selectors
 import signal
@@ -121,28 +120,12 @@ def loop(args):
                     continue
                 print(f"USB attempt {gate.attempts}/{gate.max_attempts}: {identity}", flush=True)
                 child = subprocess.Popen(
-                    [sys.executable, "-u", "-B", str(Path(__file__).with_name("boot.py")),
-                     str(args.fphelper), "--backup", str(args.backup), "--bin", str(args.bin),
-                     "--connected", identity,
-                     *(["--ab", *map(str, args.ab)] if args.ab else
-                       ["--image", str(args.image)])],
+                    [sys.executable, "-u", "-B", str(Path(__file__).with_name("pios_usb.py")),
+                     "boot", "--connected", identity,
+                     *(["--ab", *map(str, args.ab)] if args.ab else [str(args.image)]),
+                     *(["--bridge"] if args.bridge else [])],
                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True,
                 )
                 sel.register(child.stdout, selectors.EVENT_READ)
         finally:
             stop(child)
-
-
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("fphelper", type=Path)
-    parser.add_argument("--backup", type=Path, required=True)
-    parser.add_argument("--bin", type=Path, required=True)
-    source = parser.add_mutually_exclusive_group(required=True)
-    source.add_argument("--image", type=Path)
-    source.add_argument("--ab", type=Path, nargs=2, metavar=("SLOTS", "PUBLIC_KEY"))
-    loop(parser.parse_args())
-
-
-if __name__ == "__main__":
-    main()

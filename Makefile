@@ -127,7 +127,7 @@ check-ptmx: arm build/ptyprobe.elf
 	PYTHONPATH=tools uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/ptmx_arm.py
 
 boot: arm verify
-	uv run --no-project --python /usr/bin/python3 --with unicorn --with pynacl python -B tools/boot.py "$(FPHELPER)" --backup backup --bin "$(BIN)" --direct --image build/pios.bin
+	FPHELPER="$(FPHELPER)" PIOS_USB_BIN="$(BIN)" VITA_BACKUP="$(VITA_BACKUP)" tools/pios-usb boot build/pios.bin
 clean:
 	rm -rf build build-legacy build-pan-test
 
@@ -235,9 +235,9 @@ logs:
 
 .PHONY: usb-image queue-usb
 usb-image: arm
-	python3 tools/usb_image.py
+	tools/pios-usb image
 queue-usb: arm
-	sh tools/queue-usb.sh build/pios.bin --direct
+	tools/pios-usb queue build/pios.bin
 
 .PHONY: pan-deps pan check-pan boot-pan
 pan-deps:
@@ -396,7 +396,7 @@ check-nor-coreutils: vita-kernel
 check-vita-reset: boot-ab vita-kernel
 	$(CC) $(FLAGS) -DHOST_TEST tests/nor_lz4.c boot/vita/packed/unpack.c -llz4 -o build/test-nor-lz4
 	build/test-nor-lz4
-	python3 -B tests/vita_install.py
+	$(PY) tests/pios_usb.py
 	@mkdir -p $(VITA_OUT)/test
 	PYTHONPATH=tools python3 -c 'import boot_ab; from pathlib import Path; Path("$(VITA_OUT)/test/pub").write_bytes(boot_ab.keys(bytes(range(32)))[1])'
 	$(MAKE) vita-loader AB_PUBLIC=$(VITA_OUT)/test/pub VITA_OUT=$(VITA_OUT)/test

@@ -13,17 +13,16 @@ The first target uses Clang/LLD, LLVM tools and the bundled SDK; it prints the S
 
 ## Making a private backup with the board-specific transport
 
-The physical [Linux frontend](../tools/vita_recovery_read.py) additionally requires PyUSB, the expected SC6531E FDL1 and `spd_dump`. Those external loader files are not part of this release. The frontend currently expects them at its fixed `tools` directory under the user's home (see `physical()`); there is no `--bin` override. Use only a known compatible setup. A built agent alone does not provide the transport.
-
-Choose the intended handset's Linux sysfs port, stop competing USB watchers, disconnect it, and leave its card out. Set `PORT`, `AGENT_SHA256` (the reviewed build's digest) and `OUT` (a **new** directory under an existing private location, outside this checkout). On the host:
+Use the [USB console](pios-usb.md). Set `PIOS_USB_BIN` to the directory containing
+the expected SC6531E FDL1 and spd_dump. Stop competing monitors, disconnect
+the phone and keep the card out. Use the reviewed recovery binary's SHA256,
+a physical port and a new private output directory outside this checkout.
 
 ```sh
-uv run --no-project --with pyusb --with unicorn --with pynacl \
-  python -B tools/vita_recovery_read.py --image build-recovery/recovery.bin \
-  --sha256 "$AGENT_SHA256" --port "$PORT" --read-nor "$OUT"
+tools/pios-usb backup --agent-sha256 "$AGENT_SHA256" --port "$PORT" --out "$OUT"
 ```
 
-After `READY`, hold 1 on the powered-off phone and connect USB. The frontend verifies that the binary matches the ELF and expected digest, seals those bytes before waiting, and requires a fresh connection on the specified port. The agent sends 4,096-byte blocks; the host checks CRC32, pass and offset before acknowledging. After 2,048 blocks it fsyncs and rehashes `read1.bin`/`read2.bin` and compares the complete files byte for byte. Wait for **VERIFIED two identical readbacks; safe to disconnect**. A failed or interrupted run is not a verified backup; the reader does not automatically retry.
+At the reconnect prompt, hold 1 on the powered-off phone and connect USB. The frontend verifies that the binary matches the ELF and expected digest, seals those bytes before waiting, and requires a fresh connection on the specified port. The agent sends 4,096-byte blocks; the host checks CRC32, pass and offset before acknowledging. After 2,048 blocks it fsyncs and rehashes `read1.bin`/`read2.bin` and compares the complete files byte for byte. Wait for **VERIFIED two identical readbacks; safe to disconnect**. A failed or interrupted run is not a verified backup; the reader does not automatically retry.
 
 Keep those dumps private (directory 0700, files 0600). They contain device-specific data and are not sample files to attach to an issue. Store verified copies and checksums away from the phone. This is a readback, not a restore tool or proof that a handset can be recovered from any failure.
 

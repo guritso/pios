@@ -1,6 +1,5 @@
 """One USB boot and its authenticated bridge. Managed by usb_watch.py if configured."""
 
-import argparse
 from contextlib import ExitStack, contextmanager
 import fcntl
 import os
@@ -117,10 +116,6 @@ def load(tools, folder, image, expected=None, *, server_timeout=25):
     raise SystemExit("Bluetooth could not be confirmed")
 
 
-def queued_direct(path, image):
-    return path.with_name(hashlib.sha256(image).hexdigest() + ".direct").is_file()
-
-
 USB_LOCK = "/tmp/vita-iv-usb.lock"
 
 
@@ -135,18 +130,8 @@ def usb_lock():
         yield
 
 
-def main():
+def run(args):
     configure("bridge")
-    parser = argparse.ArgumentParser()
-    parser.add_argument("fphelper", type=Path)
-    parser.add_argument("--backup", type=Path, required=True)
-    parser.add_argument("--bin", type=Path, required=True)
-    parser.add_argument("--image", type=Path, default=Path("build/pios.bin"))
-    parser.add_argument("--connected", metavar="DEVICE_ID")
-    parser.add_argument("--direct", action="store_true")
-    parser.add_argument("--server-timeout", type=int, default=25, choices=range(1,181), metavar="SECONDS")
-    parser.add_argument("--ab", type=Path, nargs=2, metavar=("SLOTS", "PUBLIC_KEY"))
-    args = parser.parse_args()
     # Pin both the payload and its transport across atomic queue replacements.
     if args.ab:
         from boot_ab import locked
@@ -171,7 +156,6 @@ def main():
 def boot_image(args, payload, signed=False):
     if signed:
         args.direct = True
-    args.direct = args.direct or queued_direct(args.image, payload)
     setup = b""
     pending = args.image.with_name(hashlib.sha256(payload).hexdigest() + ".pan")
     if not signed and args.direct and pending.is_file():
@@ -207,7 +191,3 @@ def boot_image(args, payload, signed=False):
         print("PiOS USB boot confirmed", flush=True)
         if not args.direct:
             serve(listener, key)
-
-
-if __name__ == "__main__":
-    main()

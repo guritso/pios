@@ -113,3 +113,26 @@ with tempfile.TemporaryDirectory() as tmp, patch.object(ui,'STOCK',ui.digest(fla
     assert target[:v.STAGE]==base[:v.STAGE] and target[v.NV:]==base[v.NV:]
     link.send.assert_called_once_with(0x10000000,target,4096)
 print('FDL2: mismatching backups blocked, uncertain write never retried')
+
+with tempfile.TemporaryDirectory() as tmp, patch.object(ui,'STOCK',ui.digest(flash)):
+    root = Path(tmp)
+    live = base[:-1]+b'x'
+    image = base[:v.STAGE]+replacement.ljust(v.NV-v.STAGE,b'\xff')+base[v.NV:]
+    installed = ui.compose('install',live,image,key,base)
+    assert installed[:v.NV]==image[:v.NV] and installed[v.NV:]==live[v.NV:]
+    assert ui.compose('restore',installed,base,key,base)==base
+    for offset in (0,v.BASE+200,v.STAGE+4,v.NV):
+        bad = bytearray(image)
+        bad[offset] ^= 1
+        try:
+            ui.compose('install',live,bytes(bad),key,base)
+        except ValueError:
+            continue
+        raise AssertionError('accepted damaged installation image')
+    with patch.object(ui, 'QUEUE', root/'usb/queued.bin'):
+        for data in (bundle,payload):
+            (root/'input').write_bytes(data)
+            ui.main(['queue',str(root/'input')])
+            assert ui.QUEUE.read_bytes()==data
+        assert list(ui.QUEUE.parent.iterdir())==[ui.QUEUE]
+print('Unified CLI: queue replacement, reset/slot/loader/NV checks, install and restore OK')

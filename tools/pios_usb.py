@@ -1,5 +1,7 @@
 """PiOS USB console. All write operations require an explicit interactive confirmation."""
 import argparse
+import hashlib
+import types
 import os
 from pathlib import Path
 import re
@@ -11,7 +13,9 @@ import time
 
 import boot
 import nor_v2 as v
-from vita_install import adapter, digest
+import usb_image
+import usb_watch
+import vita_probe
 import vita_recovery_read as reader
 from vita_nor import STOCK
 
@@ -26,6 +30,7 @@ ACTIONS = {
     'status': 'Show device, USB port, monitor and queue',
     'boot': 'Boot PiOS in RAM once',
     'queue': 'Replace queued RAM image',
+    'image': 'Prepare provisioned RAM image from build/pios.bin',
     'watch': 'Run queued boot monitor until Ctrl+C',
     'probe': 'Run board diagnostics in RAM',
     'backup': 'Read NOR twice into a private directory',
@@ -38,6 +43,34 @@ ACTIONS = {
 FULL = ('install', 'loader', 'restore')
 RAM = ('boot', 'queue')
 IMAGES = (*RAM, 'verify', 'kernel', *FULL)
+
+
+ADAPTER = '6922630f04bdb2910caf7d75264cc59249151a5884179f686d52a8420c66f56f'
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def adapter(path, uf):
+    code = path.read_bytes()
+    if digest(code) != ADAPTER:
+        raise ValueError('unexpected LoS-OS loader.py')
+    module = types.ModuleType('losos_loader')
+    exec(compile(code, str(path), 'exec'), module.__dict__)
+    cmd, stages = module.dependencies(uf)
+    return module, cmd, stages
+
+
+def queue(image):
+    data = image.read_bytes()
+    require(0 < len(data) < v.TOTAL, 'Invalid RAM image size')
+    QUEUE.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.TemporaryDirectory(dir=QUEUE.parent) as tmp:
+        pending = Path(tmp)/'image'
+        save(pending, data)
+        pending.replace(QUEUE)
+    print(digest(data), QUEUE)
 
 
 def require(ok, error):
@@ -218,13 +251,24 @@ def main(argv):
     commands = parser.add_subparsers(dest='action', required=True)
     for name, title in ACTIONS.items():
         p = commands.add_parser(name, help=title, description=title)
+        if name in ('boot','watch'):
+            p.add_argument('--ab', type=Path, nargs=2, metavar=('SLOTS','PUBLIC_KEY'),
+                           help='use host-side signed RAM slots')
+            p.add_argument('--bridge', action='store_true', help='legacy Bluetooth bridge')
+        if name == 'boot':
+            p.add_argument('--connected', help=argparse.SUPPRESS)
+            p.add_argument('--server-timeout', type=int, default=25, choices=range(1,181), metavar='SECONDS')
+        if name == 'probe':
+            p.add_argument('--watchdog', action='store_true', help='run 60-second reset test')
         if name in RAM:
-            p.add_argument('image', type=Path, nargs='?', default=ROOT/'build/pios.bin')
+            p.add_argument('image', type=Path, nargs='?')
         elif name in IMAGES:
             p.add_argument('image', type=Path)
         if name in ('verify', 'backup', 'kernel', *FULL):
             p.add_argument('--port', default=os.getenv('PIOS_USB_PORT'))
             p.add_argument('--out', type=Path, help='new private directory outside checkout')
+        if name in ('backup','verify'):
+            p.add_argument('--agent-sha256', help='pin a previously reviewed recovery build')
         if name in (*FULL, 'kernel'):
             p.add_argument('--check', type=Path, metavar='NOR', help='offline preflight with a saved NOR')
     a = parser.parse_args(argv or menu())
@@ -236,23 +280,33 @@ def main(argv):
         print('Monitor:', subprocess.run(['systemctl','--user','is-active','pios-usb.service'],
               stdout=subprocess.PIPE, text=True).stdout.strip() or 'unknown')
         return
+    if op == 'image':
+        os.chdir(ROOT)
+        return usb_image.prepare()
     if op != 'queue' and not getattr(a, 'check', None) and os.getenv('PIOS_USB_SERVICE') != '1':
         active = subprocess.run(['systemctl','--user','is-active','--quiet','pios-usb.service'])
         require(active.returncode != 0, 'Stop the background monitor first: systemctl --user stop pios-usb.service')
-    if op in RAM:
-        a.image = a.image.resolve(strict=True)
+    if op in RAM and not getattr(a, 'ab', None):
+        a.image = (a.image or ROOT/'build/pios.bin').resolve(strict=True)
         require(0 < a.image.stat().st_size < v.TOTAL, 'Invalid RAM image size')
     if op == 'queue':
-        return run('sh', 'tools/queue-usb.sh', a.image, '--direct')
+        return queue(a.image)
     if op in ('boot', 'watch'):
-        common = [HOME/'.local/libexec/pi-os/fphelper', '--backup', stock(), '--bin', BIN]
-        if op == 'boot':
-            return run(sys.executable, '-B', 'tools/boot.py', *common, '--direct', '--image', a.image)
-        require(QUEUE.is_file(), 'Queue a RAM image first')
-        return run(sys.executable, '-B', 'tools/usb_watch.py', *common, '--image', QUEUE)
+        require(not (a.ab and a.bridge), 'Host A/B requires direct boot')
+        if op == 'watch':
+            a.image = None if a.ab else QUEUE
+            require(a.ab or QUEUE.is_file(), 'Queue a RAM image first')
+            return usb_watch.loop(a)
+        if a.ab:
+            require(not a.image, 'Host A/B requires direct boot without an image')
+            a.image = ROOT/'build/pios.bin'
+        a.fphelper = Path(os.getenv('FPHELPER', HOME/'.local/libexec/pi-os/fphelper')).resolve()
+        a.backup, a.bin, a.direct = stock(), BIN, not a.bridge
+        return boot.run(a)
     if op == 'probe':
         run('make', 'vita-probe')
-        return run(sys.executable, '-B', 'tools/vita_probe.py', '--bin', BIN)
+        os.chdir(ROOT)
+        return vita_probe.probe(BIN, a.watchdog)
 
     data = a.image.read_bytes() if op in IMAGES else None
     if op in ('verify','install','restore'):
@@ -306,7 +360,8 @@ def main(argv):
             reference = (out/'expected.bin').read_bytes()
             out = out/'verification'
             print('Transfer ended. Verification only. Wait for the reconnect prompt.')
-        reader.physical(out, agent, digest(binary), port, reference=reference, install=trial)
+        expected = getattr(a, 'agent_sha256', None) or digest(binary)
+        reader.physical(out, agent, expected, port, reference=reference, install=trial)
 
 
 if __name__ == '__main__':

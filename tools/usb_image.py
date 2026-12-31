@@ -40,7 +40,7 @@ def provision(image, config, elf):
     return image[:offset] + new + image[offset + size:]
 
 
-def main():
+def prepare():
     folder = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     config = folder / "pios" / "repository.json"
     image = Path("build/pios.bin").read_bytes()
@@ -50,7 +50,3 @@ def main():
     with tempfile.NamedTemporaryFile(dir="build", delete=False) as tmp:
         tmp.write(image)
     os.replace(tmp.name, "build/pios-usb.bin")
-
-
-if __name__ == "__main__":
-    main()

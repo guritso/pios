@@ -1,6 +1,5 @@
 """Two-pass NOR backup protocol. CLI is read-only. The separate USB console
 can supply a signed trial handler for the writer-enabled RAM agent."""
-import argparse
 from contextlib import contextmanager
 import fcntl
 import hashlib
@@ -175,12 +174,3 @@ def physical(out,image,expected,port,*,reference=None,install=None):
             return transfer(Bulk(dev),out,reference,install=install)
         finally:
             usb.util.dispose_resources(dev)
-
-if __name__=='__main__':
-    p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--read-nor',type=Path,required=True,help='fresh PRIVATE output dir for two 4 MiB dumps')
-    p.add_argument('--image',type=Path,default=Path('build-recovery/recovery.bin'))
-    p.add_argument('--sha256',required=True,help='approved RAM-agent binary digest from build')
-    p.add_argument('--port',required=True,help='expected USB sysfs physical port (e.g. 3-1)')
-    args=p.parse_args()
-    physical(args.read_nor,args.image,args.sha256,args.port)

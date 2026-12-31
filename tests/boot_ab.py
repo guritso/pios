@@ -294,15 +294,15 @@ class BootTest(unittest.TestCase):
         key = self.root/"pub"
         key.write_bytes(self.key)
         self.slots.install(self.b)
+        from types import SimpleNamespace
+        args = SimpleNamespace(connected="test", ab=(self.root,key))
         with patch.object(boot,"USB_LOCK",self.root/"usb.lock"), \
-             patch.object(sys,"argv",["boot","fp","--backup",".","--bin",".",
-                                      "--connected","test","--ab",str(self.root),str(key)]), \
              patch.object(boot,"configure"), patch.object(boot,"boot_image") as run:
             with boot.usb_lock(), self.assertRaisesRegex(SystemExit,"another monitor"):
-                boot.main()
+                boot.run(args)
             run.assert_not_called()
             self.assertEqual(self.slots.choose()[0],1)
-            boot.main()
+            boot.run(args)
             self.assertEqual(run.call_args.args[1:], (b"trial",True))
         self.assertEqual(self.slots.choose(True)[0],1)
 

@@ -9,6 +9,7 @@ handset holding **1** when prompted. Stop any other USB monitor first.
 | Command | Operation |
 | --- | --- |
 | `boot [pios.bin]` | One RAM boot with controller provisioning |
+| `image` | Prepare build/pios-usb.bin using the local repository settings |
 | `queue [pios.bin]` | Atomically queue a direct RAM boot, without starting the monitor |
 | `watch` | Run the queue monitor in the foreground until Ctrl+C |
 | `probe` | Run the RAM board diagnostic in read mode |
@@ -18,6 +19,10 @@ handset holding **1** when prompted. Stop any other USB monitor first.
 | `loader loader.bin` | Replace only the loader region in a full write |
 | `install image.bin` | Install a complete layout 2 image preserving live NV and tail |
 | `restore backup.bin` | Restore the original stock dump or confirmed layout 2 image including tail |
+
+Use `boot --ab SLOTS PUBLIC_KEY` or `watch --ab SLOTS PUBLIC_KEY` for host-side
+A/B tests. The legacy Bluetooth bridge requires `--bridge` instead of host A/B.
+Only `probe --watchdog` requests the 60-second reset diagnostic.
 
 Use `--out DIR` for a new backup directory outside the checkout. Writes require
 `--port PORT` (or a prompt) and typed confirmation. First run a preflight with
