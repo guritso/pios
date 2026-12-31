@@ -321,3 +321,31 @@ matter. VIDEOIO_STATS reports first-frame and latest inter-frame,
 prepare, DCAM, finish, and preview times, and the kernel records only
 these numeric metrics on stop. The ARM and host fixtures cover both
 native display geometries and all four rotation/crop combinations.
+
+### Physical interactive preview and bounded warm recovery
+
+On the physical VITA, the full-screen app captured runs of 14, 13, 2,
+4, 8 and 31 frames. Reported warm-frame intervals were 199–202 ms
+(approximately 5 captures/s); the first acquisition took 1.8–2.2 s.
+Typical board/DCAM setup was 10–11 ms, DMA completion 118–124 ms and
+finalization 12 ms. These are acquisition intervals, not measured
+panel scanout. The owner's screenshot confirmed horizontal scene
+orientation and the full-screen crop with bottom controls. Another
+screenshot showed the app's generic camera-unavailable state between
+runs. The specific error was not logged in that build, so the cause
+is not established.
+
+The next candidate adds detailed frame failure logs (reason, phase,
+status, IRQ, sampling, changed rows, guards, restoration and elapsed),
+and records numeric preview timing in a shorter non-truncated line.
+A warm request may make one further single shot with one discarded
+startup frame after a short delay, but only for timeout, IRQ error or
+incomplete rows and only when sensor ownership, full DCAM restoration
+and guard integrity are confirmed. A geometry/configuration mismatch,
+guard overwrite or failed hardware restoration does not retry; a guard
+overwrite also disables later sessions until reboot. An unsuccessful
+retry still reports error rather than showing a partial frame. This
+policy and an injected warm IRQ error/recovery sequence pass the
+synthetic model. Physical validation of the new retry candidate is
+pending; the diagnostic timeout remains five seconds, while the
+resident classifier uses bounded 2.5 s initial / 1.2 s warm DMA waits.

@@ -105,7 +105,7 @@ ifeq ($(PAN),1)
 APP_OBJS1 += arm/app/vita_camera_probe.o arm/app/vita_camera_capture.o arm/app/vita_sensor.o
 arm/app/video.o: APP_CFLAGS += -I.
 arm/app/video.o: camera.inc
-arm/app/video.o arm/app/vita_camera_probe.o arm/app/vita_camera_capture.o: ../drivers/media/vita_camera_probe.h ../drivers/media/vita_camera_capture.h ../drivers/media/video_stream.h ../drivers/media/video_preview.h
+arm/app/video.o arm/app/vita_camera_probe.o arm/app/vita_camera_capture.o: ../drivers/media/vita_camera_probe.h ../drivers/media/vita_camera_capture.h ../drivers/media/video_stream.h ../drivers/media/video_preview.h ../drivers/media/video_retry.h
 arm/app/vita_sensor.o: ../drivers/media/vita_sensor.h
 endif
 endif

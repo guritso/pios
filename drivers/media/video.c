@@ -11,6 +11,7 @@
 #include "vita_camera_capture.h"
 #include "video_stream.h"
 #include "video_preview.h"
+#include "video_retry.h"
 #include "camera.inc" /* private verified stock read, generated in build tree */
 #define REG32(a) (*(volatile uint32_t *)(uintptr_t)(a))
 #define DMA_PAGES ((CAMERA_DMA_BYTES+PAGE_SIZE-1u)/PAGE_SIZE)
@@ -27,7 +28,8 @@ static unsigned state,sequence,cursor,request_ms,ready_ms;
 static uintptr_t dma;
 static struct pios_video_stats stats;
 static uint32_t request_wall,last_ready_wall;
-static unsigned reported;
+static unsigned reported,retries,recovered;
+static uint32_t retry_after;
 
 static uint32_t cam_rd(void *ctx,uint32_t a){(void)ctx;return REG32(a);}
 static void cam_wr(void *ctx,uint32_t a,uint32_t v){(void)ctx;REG32(a)=v;}
@@ -94,11 +96,21 @@ static int powerdown(void)
 static void report_metrics(void)
 {
     if(!stats.frames||reported==stats.frames)return;
-    char msg[112];
-    snprintf(msg,sizeof msg,"frames=%u first=%u interval=%u prep=%u dcam=%u finish=%u preview=%u ms",
+    char msg[80];
+    snprintf(msg,sizeof msg,"n=%u first=%u gap=%u set=%u dma=%u end=%u rgb=%u retry=%u",
              stats.frames,stats.first_ms,stats.interval_ms,stats.prepare_ms,
-             stats.dcam_ms,stats.finish_ms,stats.preview_ms);
+             stats.dcam_ms,stats.finish_ms,stats.preview_ms,recovered);
     klog("video","metrics",msg);reported=stats.frames;
+}
+static void report_frame_error(int rc,int retry)
+{
+    char msg[80];
+    snprintf(msg,sizeof msg,"rc=%d stage=%u raw=%x irq=%x skip=%x retry=%d",
+             rc,frame.stage,frame.status,frame.irq,frame.sampling,retry);
+    klog("video","frame-error",msg);
+    snprintf(msg,sizeof msg,"rows=%u/%u guard=%u restore=%u/%d elapsed=%u",
+             frame.yrows,frame.uvrows,frame.guard,frame.restore,sensor.restore,frame.elapsed);
+    klog("video","frame-check",msg);
 }
 static void stop(int cause)
 {
@@ -117,7 +129,8 @@ int video_open(int pid)
     if(faulted)return -EIO_;
     if(owner)return -EBUSY_;
     owner=pid;revoked=error=0;state=VIDEO_STATE_IDLE;sequence=cursor=0;
-    stats=(struct pios_video_stats){.version=1};reported=0;request_wall=last_ready_wall=0;
+    stats=(struct pios_video_stats){.version=1};reported=retries=recovered=0;
+    request_wall=last_ready_wall=retry_after=0;
     return 0;
 }
 int video_control(int pid,unsigned op,unsigned arg,struct pios_video_info *out)
@@ -138,7 +151,8 @@ int video_control(int pid,unsigned op,unsigned arg,struct pios_video_info *out)
     if(state==VIDEO_STATE_STARTING||state==VIDEO_STATE_CAPTURING)return -EBUSY_;
     if(state==VIDEO_STATE_ERROR)return error?error:-EIO_;
     int rc=reserve();if(rc)return rc;
-    request_ms=uptime_ms;request_wall=sys_timer_ms();cursor=0;error=0;state=VIDEO_STATE_STARTING;
+    request_ms=uptime_ms;request_wall=sys_timer_ms();retries=0;retry_after=0;
+    cursor=0;error=0;state=VIDEO_STATE_STARTING;
     return 0;
 }
 long video_read(int pid,void *dst,unsigned bytes)
@@ -188,11 +202,12 @@ void video_poll(void)
             if(rc>0)return;
             initialized=1;
         }
+        if(retries&&(int32_t)(now-retry_after)<0)return;
         memset(&frame,0,sizeof frame);
         unsigned start=sys_timer_ms();
-        int rc=vita_camera_frame_begin(&dcam,&io,&config,&frame,now,warm?0u:6u);
+        int rc=vita_camera_frame_begin(&dcam,&io,&config,&frame,now,warm?(retries?1u:0u):6u);
         stats.prepare_ms=sys_timer_ms()-start;
-        if(rc<0){stop(-EIO_);return;}
+        if(rc<0){report_frame_error(rc,0);if(frame.guard)faulted=1;stop(-EIO_);return;}
         state=VIDEO_STATE_CAPTURING;
         return;
     }
@@ -200,7 +215,22 @@ void video_poll(void)
         unsigned start=sys_timer_ms();
         int rc=vita_camera_frame_poll(&dcam,now);
         if(rc>0)return;
-        if(rc<0){stop(rc==-24?-ETIMEDOUT_:-EIO_);return;}
+        if(rc<0){
+            int retry=video_retry_allowed(rc,warm,retries,frame.guard,frame.restore,
+                                          sensor.restore,board.active,dcam.active);
+            report_frame_error(rc,retry);
+            if(retry){
+                /* DCAM is confirmed quiescent and its full spare region
+                   intact. Keep the powered sensor, discard one frame,
+                   and retry once; no stale/partial data becomes READY. */
+                retries=1;retry_after=now+20u;request_ms=now;
+                state=VIDEO_STATE_STARTING;return;
+            }
+            if(frame.guard)faulted=1;
+            stop(rc==-24?-ETIMEDOUT_:-EIO_);return;
+        }
+        if(retries)recovered++;
+
         unsigned done=sys_timer_ms();
         stats.finish_ms=done-start;stats.dcam_ms=frame.elapsed;
         stats.frames++;

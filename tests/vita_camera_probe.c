@@ -242,6 +242,17 @@ static void async_test(unsigned stop_phase)
                 assert(vita_camera_frame_begin(&dcam,&io,&cfg,&c,now+10,0)==1);
                 assert(!vita_camera_frame_poll(&dcam,now+15)&&c.yrows==CAMERA_H);
                 assert(m.syncs==4&&m.capture_calls==2);
+                /* A simulated warm error must restore the owned DCAM;
+                   a one-skip retry may then acquire a new full frame. */
+                memset(&c,0,sizeof c);m.behavior=4;
+                assert(vita_camera_frame_begin(&dcam,&io,&cfg,&c,now+20,0)==1);
+                assert(vita_camera_frame_poll(&dcam,now+25)==-25);
+                assert(!c.guard&&!c.restore&&!dcam.active&&board.active);
+                memset(&c,0,sizeof c);m.behavior=0;m.skip=1;
+                assert(vita_camera_frame_begin(&dcam,&io,&cfg,&c,now+45,1)==1);
+                assert(!vita_camera_frame_poll(&dcam,now+50)&&c.yrows==CAMERA_H);
+                assert(m.syncs==8&&m.capture_calls==4);
+
             }
         }
     }

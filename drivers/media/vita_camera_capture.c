@@ -111,6 +111,7 @@ int vita_camera_frame_begin(struct camera_dcam_job *job,const struct camera_io *
        cfg->dma<0x14000000u||cfg->dma>0x14300000u-CAMERA_DMA_BYTES||
        ((uintptr_t)cfg->buffer&31u))return -20;
     job->io=io;job->cfg=cfg;job->r=r;job->started=0;
+    job->timeout_ms=job->diagnostic?5000u:skip>=6u?2500u:1200u;
     r->stage=20;
     /* Exclusivity: USB probe, camera/JPEG gate must be OFF initially. */
     r->gate=RD(AHB);r->reset=RD(RST);r->irq_enable=RD(0x80001008u);
@@ -185,7 +186,7 @@ int vita_camera_frame_poll(struct camera_dcam_job *job,uint32_t now)
     r->status|=status;r->irq|=RD(0x80001004u)&(1u<<6);r->elapsed=now-job->started_ms;
     if(status&IRQ_ERRORS)return finish(job,-25,1);
     if(status&IRQ_DONE)return finish(job,0,1);
-    if(r->elapsed>=5000u)return finish(job,-24,1);
+    if(r->elapsed>=job->timeout_ms)return finish(job,-24,1);
     return 1;
 }
 int vita_camera_frame_cancel(struct camera_dcam_job *job)
