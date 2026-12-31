@@ -126,8 +126,8 @@ build/ptyprobe.elf: tests/ptmx_client.c usr/user_rt.c usr/user.h usr/env.h inclu
 check-ptmx: arm build/ptyprobe.elf
 	PYTHONPATH=tools uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/ptmx_arm.py
 
-boot: arm verify
-	FPHELPER="$(FPHELPER)" PIOS_USB_BIN="$(BIN)" VITA_BACKUP="$(VITA_BACKUP)" tools/pios-usb boot build/pios.bin
+boot: usb-image
+	FPHELPER="$(FPHELPER)" PIOS_USB_BIN="$(BIN)" tools/pios-usb boot
 clean:
 	rm -rf build build-legacy build-pan-test
 
@@ -234,10 +234,10 @@ logs:
 	@for log in "$(HOME)/.local/state/pios/log/"*.log; do if test -f "$$log"; then echo "$$log"; tail -n 40 "$$log"; fi; done
 
 .PHONY: usb-image queue-usb
-usb-image: arm
+usb-image:
 	tools/pios-usb image
-queue-usb: arm
-	tools/pios-usb queue build/pios.bin
+queue-usb: usb-image
+	tools/pios-usb queue
 
 .PHONY: pan-deps pan check-pan boot-pan
 pan-deps:
@@ -532,3 +532,15 @@ vita-usb-installer: $(filter-out $(RECOVERY_OUT)/recovery.o,$(RECOVERY_OBJS))
 .PHONY: check-pios-usb
 check-pios-usb: check-vita-recovery-readonly build/libpios-ab.so
 	$(PY) tests/pios_usb.py
+
+# Separate USB builds for phones whose installed layout replaced the factory tables.
+.PHONY: usb-v2 usb-probe-v2
+build-usb-v2/profile.inc build-probe-v2/profile.inc: tools/vita_profile.py $(VITA_BACKUP)/leitura1.bin $(VITA_BACKUP)/leitura2.bin
+	mkdir -p $(@D)
+	python3 -B tools/vita_profile.py $@ "$(VITA_BACKUP)"
+usb-v2: pan-deps build/pack_reloc build-usb-v2/profile.inc
+	install -D build/pack_reloc build-usb-v2/pack_reloc
+	$(MAKE) -C build-usb-v2 $(ARM_FLAGS) PAN=1 VITA_V2=1 all
+	python3 tools/check_ram.py build-usb-v2/pios.bin build-usb-v2/arm/pios.elf
+usb-probe-v2: build/pack_reloc build-probe-v2/profile.inc
+	$(MAKE) -C build-probe-v2 $(filter-out -f ../arch/arm/Makefile,$(ARM_FLAGS)) VITA_V2=1 -f ../boot/vita/diagnostic.mk all

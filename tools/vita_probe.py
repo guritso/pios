@@ -1,14 +1,13 @@
 """Run an isolated RAM probe with exclusive USB ownership, never the boot queue."""
 import os
-from pathlib import Path
 import subprocess
 import tempfile
 import time
 from boot import devices, usb_lock, upload_ram
 
 
-def probe(tools, watchdog=False):
-    image=Path('build-probe/probe.bin').resolve(strict=True)
+def probe(tools, watchdog, build):
+    image=(build/'probe.bin').resolve(strict=True)
     with usb_lock(), tempfile.TemporaryDirectory(dir='/dev/shm') as folder:
         if devices():
             raise SystemExit('Disconnect the handset before starting')
@@ -20,6 +19,11 @@ def probe(tools, watchdog=False):
                               stdout=subprocess.PIPE,stderr=subprocess.STDOUT) as server:
             for line in server.stdout:
                 print(f'{time.monotonic()-start:.3f}',line.decode(errors='replace').rstrip(),flush=True)
+                if not watchdog and b'PROBE read complete' in line:
+                    server.terminate()
+                    return
         print(f'USB server exited after {time.monotonic()-start:.3f}s, status {server.returncode}')
+    if not watchdog:
+        raise RuntimeError('Diagnostic ended without read completion')
     if server.returncode:
         raise SystemExit(server.returncode)

@@ -20,6 +20,15 @@ handset holding **1** when prompted. Stop any other USB monitor first.
 | `install image.bin` | Install a complete layout 2 image preserving live NV and tail |
 | `restore backup.bin` | Restore the original stock dump or confirmed layout 2 image including tail |
 
+Run `pios-usb image` before `boot` or `queue` without an explicit filename.
+Both default to `build/pios-usb.bin`. The image and probe commands default to
+layout 2, where the factory pin and keypad tables have been replaced. They
+build a separate RAM binary with a board profile derived from your verified
+factory dumps. For a phone still running factory firmware use `image --stock`
+and `probe --stock`. The ordinary probe finishes at `PROBE read complete`.
+Disconnect USB then to power down. An all-FF SFDP response means the parameter
+table was unavailable, even if the other reads succeeded.
+
 Use `boot --ab SLOTS PUBLIC_KEY` or `watch --ab SLOTS PUBLIC_KEY` for host-side
 A/B tests. The legacy Bluetooth bridge requires `--bridge` instead of host A/B.
 Only `probe --watchdog` requests the 60-second reset diagnostic.

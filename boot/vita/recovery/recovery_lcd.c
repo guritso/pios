@@ -171,12 +171,11 @@ void recovery_wait_unplug(void)
     unsigned absent=0;
     uint32_t status;
     for(;;){
-        if(delay_ms(10) || adi_read16(0x82001000u+BAT_STATUS,&status) ||
-           status==0xffff || (status & (1u<<2))){
+        if(delay_ms(10) || adi_read16(0x82001000u+BAT_STATUS,&status)){
             absent=0;
             continue;
         }
-        if(++absent==3)break;
+        if(vita_unplugged(&absent,status))break;
     }
     (void)vita_shutdown(adi_read16,adi_write16);
     /* Never reboot into a trial on a failed power-down. */

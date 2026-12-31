@@ -40,12 +40,12 @@ def provision(image, config, elf):
     return image[:offset] + new + image[offset + size:]
 
 
-def prepare():
+def prepare(build):
     folder = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     config = folder / "pios" / "repository.json"
-    image = Path("build/pios.bin").read_bytes()
+    image = (build/"pios.bin").read_bytes()
     if config.exists():
-        image = provision(image, json.loads(config.read_text()), Path("build/arm/pios.elf"))
+        image = provision(image, json.loads(config.read_text()), build/"arm/pios.elf")
         print(f"USB repository settings from {config}")
     with tempfile.NamedTemporaryFile(dir="build", delete=False) as tmp:
         tmp.write(image)

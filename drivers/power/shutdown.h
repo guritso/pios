@@ -23,3 +23,11 @@ static inline int vita_shutdown(int (*read16)(uint32_t,uint32_t *),
     }
     return -1;
 }
+
+/* Poll at 10 ms intervals. Treat invalid ADI samples as unknown. */
+static inline int vita_unplugged(unsigned *absent, uint32_t status)
+{
+    if (status==0xffff || (status & (1u<<2))) *absent=0;
+    else ++*absent;
+    return *absent>=3;
+}

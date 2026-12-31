@@ -122,6 +122,8 @@ void vita_probe(void)
 }
 
 #ifndef PIOS_NOR_DIAGNOSTIC
+#include "drivers/power/power.h"
+#include "drivers/power/battery_internal.h"
 int main(int argc,char **argv)
 {
     vita_probe();
@@ -142,6 +144,13 @@ int main(int argc,char **argv)
             puts("PROBE no reset after 65s");
         }
         fflush(stdout);
+    }
+    else {
+        unsigned absent=0;
+        do {
+            sys_wait_ms(10);
+        } while(!vita_unplugged(&absent,adi_read(0x82001000u+BAT_STATUS)));
+        power_off();
     }
     for(;;){}
 }

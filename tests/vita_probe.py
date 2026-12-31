@@ -1,17 +1,18 @@
 """Check the exact FDL diagnostic command whitelist against the SFC model."""
-import runpy
+import runpy, sys
 model=runpy.run_path("tests/vita_nor.py")
 Board, RAM=model["Board"],model["RAM"]
 from pathlib import Path
 import subprocess
 from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3, UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC
 
-symbols=subprocess.check_output(['llvm-nm','build-probe/arm/probe.elf'],text=True)
+build=Path(sys.argv[1] if len(sys.argv)>1 else 'build-probe')
+symbols=subprocess.check_output(['llvm-nm',build/'arm/probe.elf'],text=True)
 assert 'nor_program' not in symbols and 'nor_erase' not in symbols
 entry=int(next(s.split()[0] for s in symbols.splitlines() if s.endswith(' query')),16)
 board=Board(bytes(range(256))*16384)
 cpu=board.cpu
-cpu.mem_write(RAM,Path('build-probe/probe.bin').read_bytes())
+cpu.mem_write(RAM,(build/'probe.bin').read_bytes())
 for i in range(512):
     op=i%256
     cpu.reg_write(UC_ARM_REG_R3,i//256)

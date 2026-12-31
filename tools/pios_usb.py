@@ -30,7 +30,7 @@ ACTIONS = {
     'status': 'Show device, USB port, monitor and queue',
     'boot': 'Boot PiOS in RAM once',
     'queue': 'Replace queued RAM image',
-    'image': 'Prepare provisioned RAM image from build/pios.bin',
+    'image': 'Build provisioned RAM image',
     'watch': 'Run queued boot monitor until Ctrl+C',
     'probe': 'Run board diagnostics in RAM',
     'backup': 'Read NOR twice into a private directory',
@@ -239,7 +239,7 @@ def menu():
         choice = list(ACTIONS)[int(choice)-1]
     args = [choice]
     if choice in IMAGES:
-        image = input('Image path' + (' [build/pios.bin]' if choice in RAM else '') + ' > ').strip()
+        image = input('Image path' + (' [build/pios-usb.bin]' if choice in RAM else '') + ' > ').strip()
         if image:
             args.append(str(Path(image).expanduser()))
     return args
@@ -258,6 +258,8 @@ def main(argv):
         if name == 'boot':
             p.add_argument('--connected', help=argparse.SUPPRESS)
             p.add_argument('--server-timeout', type=int, default=25, choices=range(1,181), metavar='SECONDS')
+        if name in ('probe','image'):
+            p.add_argument('--stock', action='store_true', help='handset still has factory firmware')
         if name == 'probe':
             p.add_argument('--watchdog', action='store_true', help='run 60-second reset test')
         if name in RAM:
@@ -283,12 +285,15 @@ def main(argv):
         return
     if op == 'image':
         os.chdir(ROOT)
-        return usb_image.prepare()
+        run('make', '-s', 'arm' if a.stock else 'usb-v2', f'VITA_BACKUP={stock()}')
+        usb_image.prepare(ROOT/('build' if a.stock else 'build-usb-v2'))
+        print('USB RAM image:', ROOT/'build/pios-usb.bin')
+        return
     if op != 'queue' and not getattr(a, 'check', None) and os.getenv('PIOS_USB_SERVICE') != '1':
         active = subprocess.run(['systemctl','--user','is-active','--quiet','pios-usb.service'])
         require(active.returncode != 0, 'Stop the background monitor first: systemctl --user stop pios-usb.service')
     if op in RAM and not getattr(a, 'ab', None):
-        a.image = (a.image or ROOT/'build/pios.bin').resolve(strict=True)
+        a.image = (a.image or ROOT/'build/pios-usb.bin').resolve(strict=True)
         require(0 < a.image.stat().st_size < v.TOTAL, 'Invalid RAM image size')
     if op == 'queue':
         return queue(a.image)
@@ -305,9 +310,9 @@ def main(argv):
         a.backup, a.bin, a.direct = stock(), BIN, not a.bridge
         return boot.run(a)
     if op == 'probe':
-        run('make', 'vita-probe')
+        run('make', '-s', 'vita-probe' if a.stock else 'usb-probe-v2', f'VITA_BACKUP={stock()}')
         os.chdir(ROOT)
-        return vita_probe.probe(BIN, a.watchdog)
+        return vita_probe.probe(BIN, a.watchdog, ROOT/('build-probe' if a.stock else 'build-probe-v2'))
 
     data = a.image.read_bytes() if op in IMAGES else None
     if op in ('verify','install','restore'):
