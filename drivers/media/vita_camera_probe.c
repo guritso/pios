@@ -180,7 +180,21 @@ static int gc_mode(struct probe *p,const struct camera_capture_config *cfg,struc
         ++cap->writes;
     }
     DELAY(100);
-    return vita_camera_frame(p->io,cfg,cap);
+    int rc=vita_camera_frame(p->io,cfg,cap);
+    cap->attempts=1;
+    if(!rc && cap->ymax-cap->ymin<8u){
+        /* A nearly uniform first image may be a dark target or unsettled
+           exposure. One further frame while the sensor remains powered,
+           after a measured-frame-cadence based 500ms settle. */
+        struct camera_capture_result next={0};
+        DELAY(500);
+        rc=vita_camera_frame(p->io,cfg,&next);
+        next.writes=cap->writes; next.attempts=2;
+        next.first_ymin=cap->ymin;next.first_ymax=cap->ymax;
+        next.first_uvmin=cap->uvmin;next.first_uvmax=cap->uvmax;
+        *cap=next;
+    }
+    return rc;
 }
 static int restore(struct probe *p,struct camera_probe_result *r)
 {

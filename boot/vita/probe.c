@@ -305,6 +305,7 @@ static void camera_survey(int frame)
         rc=vita_camera_capture(&io,&report,&cfg,&cap);
         printf("CAMERA capture stage=%u writes=%u rc=%d irq=%08x status=%08x elapsed=%u\n",cap.stage,cap.writes,cap.result,cap.irq,cap.status,cap.elapsed);
         printf("CAMERA frame rows=%u/%u range=%u..%u/%u..%u guard=%u restore=%u sum=%08x\n",cap.yrows,cap.uvrows,cap.ymin,cap.ymax,cap.uvmin,cap.uvmax,cap.guard,cap.restore,cap.checksum);
+        printf("CAMERA sampling=%08x extra_warmup=%u attempts=%u first_range=%u..%u/%u..%u\n",cap.sampling,cap.extra_warmup,cap.attempts,cap.first_ymin,cap.first_ymax,cap.first_uvmin,cap.first_uvmax);
         printf("CAMERA ownership ahb=%08x reset=%08x irq_enable=%08x\n",cap.gate,cap.reset,cap.irq_enable);
         printf("CAMERA route before=%x,%x,%x,%x,%x after=%x,%x,%x,%x,%x ctrl=%x mode=%x size=%x crop=%x\n",
             cap.route_before[0],cap.route_before[1],cap.route_before[2],cap.route_before[3],cap.route_before[4],

@@ -18,7 +18,7 @@ struct model {
     unsigned started,addr,reg,writes,time,attempts;
     uint32_t dcam[0x140/4],ahb,rst,route[5];
     uint8_t *buffer;
-    unsigned table_writes,capture,behavior,syncs,fail_write;
+    unsigned table_writes,capture,behavior,syncs,fail_write,capture_calls;
 
 };
 static const uint32_t rails[]={0x82001438u,0x8200143cu,0x82001484u,0x82001488u};
@@ -60,15 +60,17 @@ static void wr(void *ctx,uint32_t a,uint32_t v)
     if(a>=0x20200000&&a<0x20200140){
         assert(m->ahb&2);unsigned i=(a-0x20200000)/4;
         m->dcam[i]=v;
+        if(i==0x104/4)m->dcam[i]&=~0x400000u; /* pulse may self-clear */
         if(i==9)m->dcam[8]&=~v;
         if(i==0&&(v&0x20u)){
-            assert(m->syncs==1&&m->table_writes==GC6153_PAIRS);
+            assert((m->syncs&1u)&&m->table_writes==GC6153_PAIRS);
+            ++m->capture_calls;
             assert(m->dcam[0x40/4]==DMA+CAMERA_Y_OFFSET&&m->dcam[0x44/4]==DMA+CAMERA_UV_OFFSET);
-            assert(m->dcam[0x100/4]==0x701&&m->dcam[0x104/4]==0x400006&&m->dcam[0x10c/4]==0x013f01df);
+            assert(m->dcam[0x100/4]==0x701&&m->dcam[0x104/4]==6&&m->dcam[0x10c/4]==0x013f01df);
             assert(m->route[0]==0x2020&&m->route[1]==0x2020&&m->route[2]==0x2020);
             if(m->behavior!=1){
                 for(unsigned j=0;j<CAMERA_PIXELS;j++){
-                    if(m->behavior!=3||j<CAMERA_W)m->buffer[CAMERA_Y_OFFSET+j]=(uint8_t)(j>>7);
+                    if(m->behavior!=3||j<CAMERA_W)m->buffer[CAMERA_Y_OFFSET+j]=(uint8_t)(m->behavior==9&&m->capture_calls==1?127:j>>7);
                     m->buffer[CAMERA_UV_OFFSET+j]=(uint8_t)(j>>8);
                 }
                 if(m->behavior==2)m->buffer[CAMERA_Y_OFFSET+CAMERA_PIXELS]^=1;
@@ -174,7 +176,7 @@ static void syncbuf(void *ctx,void *b,size_t n,int after)
 {
     struct model *m=ctx;assert(b==m->buffer&&n==CAMERA_DMA_BYTES);
     if(after)assert(!(m->ahb&2)&&!m->dcam[0]);
-    else assert(!m->syncs);
+    else assert(!(m->syncs&1u));
     m->syncs++;
 }
 static void capture_test(unsigned behavior,int expected)
@@ -197,7 +199,7 @@ static void capture_test(unsigned behavior,int expected)
     assert(vita_camera_capture(&io,&r,&cfg,&c)==expected);
     assert(r.restore==0&&c.restore==0);
     assert(m.table_writes==(behavior==5?4:behavior==6?0:GC6153_PAIRS));
-    if(behavior<5)assert(m.syncs==2);else assert(!m.syncs);
+    if(behavior<5)assert(m.syncs==2);else if(behavior==9){assert(m.syncs==4&&c.attempts==2&&c.first_ymin==127&&c.first_ymax==127&&c.ymax>c.ymin);}else assert(!m.syncs);
     if(!behavior)assert(c.status==16&&c.yrows==CAMERA_H&&c.uvrows==CAMERA_H&&!c.guard&&c.ymin<c.ymax);
     if(behavior==2)assert(c.guard==2);
     assert(m.ahb==before.ahb&&m.rst==before.rst&&!memcmp(m.route,before.route,sizeof m.route));
@@ -215,7 +217,7 @@ int main(void)
     test(SP0821,0,0,1);
     capture_test(0,0);capture_test(1,-24);capture_test(2,-27);
     capture_test(3,-28);capture_test(4,-25);capture_test(5,-12);
-    capture_test(6,-13);capture_test(7,-21);capture_test(8,-22);
-    puts("GC6153 capture model: full/timeout/guard/partial/error/write-failure/no-ID/busy/pad PASS");
+    capture_test(6,-13);capture_test(7,-21);capture_test(8,-22);capture_test(9,0);
+    puts("GC6153 capture model: full/timeout/guard/partial/error/write-failure/no-ID/busy/pad/settle-retry PASS");
     puts("Camera model: SP0821/GC6153, NACK, timeout, busy and rail failure; masked restoration/no sensor writes PASS");
 }

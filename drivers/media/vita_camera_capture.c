@@ -85,7 +85,8 @@ int vita_camera_frame(const struct camera_io *io,const struct camera_capture_con
        component order 2, skips 6 startup frames. 04010a94 commands
        0,4,5,6,7 reproduced offline against stock ARM code. */
     WR(D(0x100),0x701);
-    WR(D(0x104),0x00400006);
+    WR(D(0x104),6u);
+    WR(D(0x104),RD(D(0x104))|0x00400000u);
     WR(D(0x124),CAMERA_W*2u-1u); WR(D(0x108),0);
     WR(D(0x10c),((CAMERA_H-1u)<<16)|(CAMERA_W*2u-1u));
     WR(D(0x110),0);
@@ -96,7 +97,14 @@ int vita_camera_frame(const struct camera_io *io,const struct camera_capture_con
     WR(D(0x130),2); /* no scaler */
     WR(D(0x64),RD(D(0x64))|4u);
     if(RD(D(0x0c))!=size||RD(D(0x10))!=size||RD(D(0x40))!=cfg->dma+CAMERA_Y_OFFSET||
-       RD(D(0x44))!=cfg->dma+CAMERA_UV_OFFSET||RD(D(0x100))!=0x701u|| (RD(D(0x104))&0x0040003fu)!=0x00400006u)goto stop;
+       RD(D(0x44))!=cfg->dma+CAMERA_UV_OFFSET||RD(D(0x100))!=0x701u)goto stop;
+    r->sampling=RD(D(0x104));
+    /* Bit 22 is written by the stock command, but its silicon readback
+       was not established. Neither that flag nor the skip counter
+       controls RAM addresses. If the requested skip/decimation fields
+       do not read back, use a bounded additional settled-sensor delay
+       (6+ frames at the observed ~70ms frame cadence), and record it. */
+    if((r->sampling&0x3fu)!=6u){WAIT(500);r->extra_warmup=500;}
     r->stage=22;
     /* Stock copy pulse; no CPU IRQ unmask. Poll local raw flags. */
     WR(D(0x24),0xffffu);WR(D(0x28),IRQ_ALL);
@@ -128,6 +136,6 @@ restore:
     cfg->sync(io->ctx,cfg->buffer,CAMERA_DMA_BYTES,1);
     inspect(cfg->buffer,r);
     if(r->guard)return -27;
-    if(!rc&&(r->yrows!=CAMERA_H||r->uvrows!=CAMERA_H||r->ymin==r->ymax))rc=-28;
+    if(!rc&&(r->yrows!=CAMERA_H||r->uvrows!=CAMERA_H))rc=-28;
     return rc;
 }

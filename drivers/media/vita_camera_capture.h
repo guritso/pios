@@ -24,9 +24,10 @@ struct camera_capture_config {
 };
 struct camera_capture_result {
     unsigned writes, stage, status, irq, elapsed, guard, restore;
+    unsigned attempts,first_ymin,first_ymax,first_uvmin,first_uvmax,extra_warmup;
     unsigned yrows, uvrows, ymin, ymax, uvmin, uvmax, checksum;
     uint32_t gate,reset,irq_enable;
-    uint32_t route_before[5],route_after[5],control,mode,size,source;
+    uint32_t route_before[5],route_after[5],control,mode,size,source,sampling;
     int result;
 };
 /* Board-specific setup while GC6153 powered on and identified. */

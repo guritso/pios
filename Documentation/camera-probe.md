@@ -212,3 +212,18 @@ not a guessed swap of the preview pixels:
 A bright textured target (e.g. text on paper) is required to assess
 scene detail. The PGM remains a luma-only preview. No usable image or
 validated color ordering is claimed until the next physical capture.
+
+A physical test of the new order confirmed mode `0x701` and the sensor
+write count, but the stricter combined `+0x104` readback guard returned
+-23 before starting DMA. The exact rejected field was not logged, so
+we do not assume which bit is transient. The new probe performs the
+same two-stage skip then bit-22 write as the stock ARM handlers, logs
+`+0x104` at start, and checks DMA geometry/addresses and interface
+strictly. If skip/decimation readback differs, it allows an additional
+500 ms sensor settle (roughly six or more frames at the earlier
+~70 ms cadence). An otherwise complete first capture with luma range
+under eight gets one further capture after a 500 ms settled-sensor
+interval in the same RAM session. It logs the first range and never
+claims a flat image is usable. The synthetic regression includes a
+self-clearing pulsed bit and a flat first frame followed by a richer
+second frame.
