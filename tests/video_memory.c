@@ -47,18 +47,17 @@ int main(void)
 {
     preview_test();
     for(int rc=-29;rc<=-20;rc++){
-        assert(video_retry_allowed(rc,1,0,0,0,0,1,0)==(rc==-24||rc==-25||rc==-28));
-        assert(!video_retry_allowed(rc,0,0,0,0,0,1,0));
-        assert(video_retry_allowed(rc,0,1,0,0,0,1,0)==(rc==-24||rc==-25||rc==-28));
-        assert(video_retry_allowed(rc,0,2,0,0,0,1,0)==(rc==-24||rc==-25||rc==-28));
-        assert(!video_retry_allowed(rc,1,3,0,0,0,1,0));
-        assert(!video_retry_allowed(rc,1,0,1,0,0,1,0));
-        assert(!video_retry_allowed(rc,1,0,0,1,0,1,0));
-        assert(!video_retry_allowed(rc,1,0,0,0,-1,1,0));
-        assert(!video_retry_allowed(rc,1,0,0,0,0,0,0));
-        assert(!video_retry_allowed(rc,1,0,0,0,0,1,1));
+        assert(video_retry_allowed(rc,0,0,0,0,1,0)==(rc==-24||rc==-25||rc==-28));
+        assert(video_retry_allowed(rc,1,0,0,0,1,0)==(rc==-24||rc==-25||rc==-28));
+        assert(video_retry_allowed(rc,2,0,0,0,1,0)==(rc==-24||rc==-25||rc==-28));
+        assert(!video_retry_allowed(rc,3,0,0,0,1,0));
+        assert(!video_retry_allowed(rc,0,1,0,0,1,0));
+        assert(!video_retry_allowed(rc,0,0,1,0,1,0));
+        assert(!video_retry_allowed(rc,0,0,0,-1,1,0));
+        assert(!video_retry_allowed(rc,0,0,0,0,0,0));
+        assert(!video_retry_allowed(rc,0,0,0,0,1,1));
     }
-    puts("Warm frame recovery: only transient errors with safe rollback; three bounded retries PASS");
+    puts("Cold/warm frame recovery: only transient errors with safe rollback; three bounded retries PASS");
     uint8_t y[]={16,123,235,90},uv[]={128,132,72,180},want[]={128,16,132,123,72,235,180,90},out[8];
     for(unsigned off=0;off<=8;off++)for(unsigned n=0;n<=10;n++){
         memset(out,0xff,8);

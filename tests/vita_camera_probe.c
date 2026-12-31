@@ -76,6 +76,7 @@ static void wr(void *ctx,uint32_t a,uint32_t v)
                 }
                 if(m->behavior==2)m->buffer[CAMERA_Y_OFFSET+CAMERA_PIXELS]^=1;
                 m->dcam[8]=m->behavior==4?1u<<6:1u<<4;
+                m->dcam[0x13c/4]=m->behavior==4?0x12345678u:0x87654321u;
             }
         }
         return;
@@ -215,7 +216,7 @@ static void async_test(unsigned stop_phase)
     for(unsigned i=0;i<GC6153_PAIRS;i++){pairs[i][0]=i;pairs[i][1]=i^0x55u;}
     struct model m={.apb=0x800080u,.mclk=0x240054,.en=0x20,.gpio={0x220,0x101,0x220,0,0,0,0x410},
                     .i2c={0x1800,0x40,0x00400040,0,0,0,0},.rail={0x101,0x13c,0x401,0x23c},
-                    .sensor=GC6153,.sf=1,.capture=1,.buffer=buffer,.skip=6,
+                    .sensor=GC6153,.sf=1,.capture=1,.buffer=buffer,.skip=6,.control=4,
                     .route={0x2000,0x2000,0x2000,0x12340,0x45670},.ahb=1};
     struct model before=m;struct camera_io io={rd,wr,ar,aw,delay,&m};
     struct camera_board_session board={0};struct camera_probe_result r;
@@ -239,16 +240,17 @@ static void async_test(unsigned stop_phase)
                 assert(!c.guard&&!c.restore&&m.syncs==2);
                 /* Warm repeated frame reuses the sensor without rewriting
                    registers; DCAM still restores between frames. */
-                memset(&c,0,sizeof c);m.skip=0;
-                assert(vita_camera_frame_begin(&dcam,&io,&cfg,&c,now+10,0)==1);
+                memset(&c,0,sizeof c);m.skip=1;
+                assert(vita_camera_frame_begin(&dcam,&io,&cfg,&c,now+10,1)==1);
                 assert(!vita_camera_frame_poll(&dcam,now+15)&&c.yrows==CAMERA_H);
                 assert(m.syncs==4&&m.capture_calls==2);
                 /* A simulated warm error must restore the owned DCAM;
                    a one-skip retry may then acquire a new full frame. */
                 memset(&c,0,sizeof c);m.behavior=4;
-                assert(vita_camera_frame_begin(&dcam,&io,&cfg,&c,now+20,0)==1);
+                assert(vita_camera_frame_begin(&dcam,&io,&cfg,&c,now+20,1)==1);
                 assert(vita_camera_frame_poll(&dcam,now+25)==-25);
                 assert(!c.guard&&!c.restore&&!dcam.active&&board.active);
+                assert(c.input_size==0x12345678u&&!m.dcam[0x13c/4]);
                 memset(&c,0,sizeof c);m.behavior=0;m.skip=1;
                 assert(vita_camera_frame_begin(&dcam,&io,&cfg,&c,now+45,1)==1);
                 assert(!vita_camera_frame_poll(&dcam,now+50)&&c.yrows==CAMERA_H);

@@ -27,7 +27,7 @@ struct camera_capture_result {
     unsigned attempts,first_ymin,first_ymax,first_uvmin,first_uvmax,extra_warmup;
     unsigned yrows, uvrows, ymin, ymax, uvmin, uvmax, checksum;
     uint32_t gate,reset,irq_enable;
-    uint32_t route_before[5],route_after[5],control,mode,size,source,sampling;
+    uint32_t route_before[5],route_after[5],control,mode,size,source,sampling,input_size;
     int result;
 };
 /* Asynchronous form for resident kernel: begin/poll return 1 pending,

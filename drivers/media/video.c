@@ -109,8 +109,8 @@ static void report_frame_error(int rc,int retry)
     snprintf(msg,sizeof msg,"rc=%d stage=%u raw=%x irq=%x skip=%x retry=%d",
              rc,frame.stage,frame.status,frame.irq,frame.sampling,retry);
     klog("video","frame-error",msg);
-    snprintf(msg,sizeof msg,"rows=%u/%u guard=%u restore=%u/%d elapsed=%u",
-             frame.yrows,frame.uvrows,frame.guard,frame.restore,sensor.restore,frame.elapsed);
+    snprintf(msg,sizeof msg,"rows=%u/%u guard=%u restore=%u/%d elapsed=%u input=%x",
+             frame.yrows,frame.uvrows,frame.guard,frame.restore,sensor.restore,frame.elapsed,frame.input_size);
     klog("video","frame-check",msg);
 }
 static void stop(int cause)
@@ -214,7 +214,7 @@ void video_poll(void)
         }
         memset(&frame,0,sizeof frame);
         unsigned start=sys_timer_ms();
-        int rc=vita_camera_frame_begin(&dcam,&io,&config,&frame,now,warm?(retries?1u:0u):6u);
+        int rc=vita_camera_frame_begin(&dcam,&io,&config,&frame,now,warm?1u:6u);
         stats.prepare_ms=sys_timer_ms()-start;
         if(rc<0){report_frame_error(rc,0);if(frame.guard)faulted=1;stop(-EIO_);return;}
         state=VIDEO_STATE_CAPTURING;
@@ -225,16 +225,16 @@ void video_poll(void)
         int rc=vita_camera_frame_poll(&dcam,now);
         if(rc>0)return;
         if(rc<0){
-            int retry=video_retry_allowed(rc,warm,retries,frame.guard,frame.restore,
+            int retry=video_retry_allowed(rc,retries,frame.guard,frame.restore,
                                           sensor.restore,board.active,dcam.active);
             report_frame_error(rc,retry?(int)retries+1:0);
             if(retry){
-                /* First retry keeps the powered sensor and discards one
-                   frame. Repeated failure requires a full verified power
-                   down and initial six-frame warm-up before trying again.
-                   A global request deadline and three retries bound it. */
+                /* A cold failure or second warm failure requires a full
+                   verified power-down and six-frame warm-up. The first
+                   warm retry keeps the powered sensor. The same global
+                   deadline and three retries bound cold and warm errors. */
                 retries++;
-                if(retries>1u){
+                if(!warm||retries>1u){
                     if(powerdown()){stop(-EIO_);return;}
                     retry_after=now+30u;
                 }else retry_after=now+20u;

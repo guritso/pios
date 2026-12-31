@@ -394,3 +394,26 @@ the distinct mode control bits, complete/error recovery and
 strict fences. Hardware validation of this candidate is pending;
 it does not claim that changing mode alone solves the electrical
 error.
+
+### Third physical test and revised framing
+
+The isolated RAM boot of `79cfe95` (mode 1) failed on its first cold
+frame: stage 22, rc -25, raw 0x4f, interrupt 0x40, skip 6, elapsed
+638 ms, both hardware restorations and all spare/guard checks zero.
+No image was published. Mode 1 did not solve the sensor/controller
+error; revert to the previously proven mode 2 control (0x24).
+The local SC6531E device specification gives feature and pad details,
+but its available text has no DCAM error register definition.
+Therefore do not assign a vendor symbolic name to bit 6 yet.
+
+The new candidate discards one frame at every warm DCAM restart
+rather than immediately capturing at an arbitrary sensor phase. This
+may lower throughput compared to skip 0; it is an explicit stability
+experiment. Cold capture failure can also retry only after a verified
+complete power-down; total attempt count and wall deadline remain
+bounded. An additional read of the controller's observed input size
+register (+0x13c, read by the stock handler) is logged before reset
+to distinguish framing from DMA issues. No new register writes or
+foreign address ranges are introduced. The model verifies the snapshot
+survives reset and all previous restoration checks. Physical
+validation of this revised mode-2 policy is pending.
