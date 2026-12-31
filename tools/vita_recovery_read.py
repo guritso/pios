@@ -1,5 +1,5 @@
-"""Fixed read-only USB recovery protocol: two full NOR reads, CRC per block,
-private host files, SHA256 *and* byte equality before final ACK. No write command."""
+"""Two-pass NOR backup protocol. CLI is read-only. The separate USB console
+can supply a signed trial handler for the writer-enabled RAM agent."""
 import argparse
 from contextlib import contextmanager
 import fcntl
@@ -27,12 +27,12 @@ def check_header(transport,phase,offset):
 def ack(transport,phase,offset):
     transport.send(REPLY.pack(ACK,phase,offset))
 
-def transfer(transport,out):
+def transfer(transport,out,reference=None,*,install=None):
     out.mkdir(mode=0o700)
     os.umask(0o077)
     transport.send(b'\0')
     lcd=check_header(transport,0,SIZE)
-    print(f'READ ONLY: LCD status {lcd:#010x}; two independent 4 MiB reads',flush=True)
+    print(f'BACKUP: LCD status {lcd:#010x}; two independent 4 MiB reads',flush=True)
     ack(transport,0,SIZE)
     paths=[];digests=[]
     try:
@@ -59,7 +59,13 @@ def transfer(transport,out):
         # Rehash actual durable host file contents, not only the incoming stream.
         if any(hashlib.sha256(p.read_bytes()).hexdigest()!=digests[0] for p in paths):
             raise ValueError('saved host-file SHA mismatch')
+        if reference is not None and paths[0].read_bytes()!=reference:
+            raise ValueError('flash differs from expected image')
+        if install is not None:
+            install.validate(paths[0].read_bytes())
         ack(transport,3,SIZE)
+        if install is not None:
+            return install.send(transport)
         if check_header(transport,4,SIZE)!=0:raise ValueError('unexpected done CRC')
         print('VERIFIED two identical readbacks; safe to disconnect; NO NOR/SD writes',flush=True)
         return digests[0]
@@ -74,7 +80,7 @@ class Bulk:
     def read_exact(self,n):
         while len(self.pending)<n:
             # SDK emits short final packets; accumulate without treating them as EOF.
-            data=bytes(self.dev.read(0x83,max(64,min(4096,n-len(self.pending))),timeout=12000))
+            data=bytes(self.dev.read(0x83,max(64,min(4096,n-len(self.pending))),timeout=getattr(self,"timeout",12000)))
             if not data:raise IOError('empty USB transfer')
             self.pending.extend(data)
         out=bytes(self.pending[:n]);del self.pending[:n];return out
@@ -103,13 +109,15 @@ def sealed_agent(binary, expected):
         os.close(fd)
 
 
-def physical(out,image,expected,port):
+def physical(out,image,expected,port,*,reference=None,install=None):
     import usb.core,usb.util
     root=Path(__file__).resolve().parents[1]
     sys.path.insert(0,str(root/'tools'))
     from boot import devices,device_id,usb_lock,upload_ram
     import re,subprocess,tempfile
-    if not re.fullmatch(r'[0-9]+-[0-9]+(?:\.[0-9]+)*',port):
+    if port is None and install is not None:
+        raise ValueError('explicit port required to install')
+    if port is not None and not re.fullmatch(r'[0-9]+-[0-9]+(?:\.[0-9]+)*',port):
         raise ValueError('explicit USB sysfs port required (for example 3-1)')
     image=image.resolve(strict=True)
     elf=image.with_suffix('.elf')
@@ -124,21 +132,28 @@ def physical(out,image,expected,port):
     if out.is_relative_to(root):raise ValueError('keep NOR backup outside the repo')
     if not out.parent.is_dir():raise ValueError('output parent directory missing')
     if out.exists():raise FileExistsError('require fresh private output directory')
-    for symbol in ('nor_program','nor_erase','ab_install','ab_confirm','sd_update_boot'):
-        if any(line.endswith(' '+symbol) for line in syms.splitlines()):raise ValueError('unexpected mutation symbol')
+    names={r.split()[-1] for r in syms.splitlines() if r.strip()}
+    if install is None:
+        if names & {'nor_program','nor_erase','ab_install','ab_install_stream','ab_confirm','sd_update_boot','receive_kernel'}:
+            raise ValueError('unexpected mutation symbol')
+    elif not {'receive_kernel','vita_install','nor_program','nor_erase'} <= names:
+        raise ValueError('not a USB installer')
     if out.exists():raise FileExistsError('require fresh private output directory')
-    tools=Path.home()/'VITA-IV/projetos/02-monitor-pc/bin'
+    tools=Path(os.getenv('PIOS_USB_BIN',Path.home()/'VITA-IV/projetos/02-monitor-pc/bin')).resolve()
     with sealed_agent(binary,expected) as (pinned,fd), usb_lock():
         nodes=devices()
         if len(nodes)>1:raise RuntimeError('multiple devices')
         old=device_id(nodes[0]) if nodes else None
-        print('READY: read-only RAM recovery, fresh USB 150s, no NOR/SD writes; old',old,flush=True)
+        if reference is not None and old:
+            print('Unplug, reseat battery, then reconnect for verification only.')
+        print('Signed kernel trial' if install else 'Read only', '- hold 1 and connect USB within 150s; old',old,flush=True)
         till=time.monotonic()+150
         while time.monotonic()<till:
             nodes=devices()
             if len(nodes)>1:raise RuntimeError('multiple devices')
             if nodes and device_id(nodes[0])!=old:
                 chosen=device_id(nodes[0])
+                if port is None:port=chosen.split(':',1)[0]
                 if chosen.split(':',1)[0]!=port:raise RuntimeError('unexpected USB port')
                 break
             time.sleep(.08)
@@ -157,7 +172,7 @@ def physical(out,image,expected,port):
         try:
             # FDL1 + SDK agent share the existing configuration; avoid a gratuitous reset.
             usb.util.claim_interface(dev,0)
-            transfer(Bulk(dev),out)
+            return transfer(Bulk(dev),out,reference,install=install)
         finally:
             usb.util.dispose_resources(dev)
 

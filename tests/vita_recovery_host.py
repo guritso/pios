@@ -66,3 +66,13 @@ with tempfile.TemporaryDirectory() as folder:
     except ValueError:
         pass
 print('Sealed agent: replacement ignored, writes and wrong digest rejected')
+
+with tempfile.TemporaryDirectory() as temp, contextlib.redirect_stdout(io.StringIO()):
+    f = Fake()
+    try:
+        host.transfer(f, Path(temp)/'wrong-reference', bytes(host.SIZE))
+    except ValueError as exc:
+        assert 'expected image' in str(exc)
+    else:
+        raise AssertionError('accepted mismatching reference')
+    assert host.REPLY.pack(host.ACK,3,host.SIZE) not in f.sent

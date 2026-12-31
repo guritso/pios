@@ -1,10 +1,14 @@
 [Unit]
-Description=PiOS Vita IV USB RAM loader and Bluetooth bridge
+Description=PiOS USB RAM boot monitor
 StartLimitIntervalSec=0
 
 [Service]
 WorkingDirectory=%h/Projetos/pios
-ExecStart=%h/.local/bin/uv run --offline --no-project --python /usr/bin/python3 --with unicorn --with pynacl python -u -B tools/usb_watch.py %h/.local/libexec/pi-os/fphelper --backup backup --bin %h/VITA-IV/projetos/02-monitor-pc/bin --image %S/pios/usb/queued.bin
+ExecStart=%h/Projetos/pios/tools/pios-usb watch
+Environment=UV_OFFLINE=1
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PIOS_USB_SERVICE=1
+SuccessExitStatus=143
 Restart=always
 RestartSec=2
 UMask=0077

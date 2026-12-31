@@ -37,8 +37,8 @@ def png(path,pixels,scale=3):
 board=setup();cpu=board.cpu
 assert call(cpu,'recovery_lcd_init')==0
 detail=0x14200000
-labels=[(0,0,b'FDL1 RAM - SAFE MODE','waiting'),(1,0x180000,b'USB BLOCKS VERIFIED','read-progress'),
-        (2,0x300000,b'USB BLOCKS VERIFIED','verify-progress'),(3,0x400000,b'2 READS RECEIVED','host-verification'),
+labels=[(0,0,b'NOR  |  4 MiB','waiting'),(1,0x180000,b'Pass 1 of 2','read-progress'),
+        (2,0x300000,b'Pass 2 of 2','verify-progress'),(3,0x400000,b'2 READS RECEIVED','host-verification'),
         (4,0x400000,b'HOST SHA256 MATCH','verified'),(5,0x100000,b'HOST ACK / CRC FAILED','failed')]
 for state,count,txt,name in labels:
     cpu.mem_write(detail,txt+b'\0')

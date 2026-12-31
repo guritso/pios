@@ -1,0 +1,57 @@
+# PiOS USB console
+
+Run `tools/pios-usb` for the menu, or put a symlink on PATH. Run
+`pios-usb status` to see the device, queue and systemd monitor. The port
+is the part before the first colon in a device ID, e.g. `3-1`. Use the same
+physical port throughout. Disconnect before starting and connect the powered-off
+handset holding **1** when prompted. Stop any other USB monitor first.
+
+| Command | Operation |
+| --- | --- |
+| `boot [pios.bin]` | One RAM boot with controller provisioning |
+| `queue [pios.bin]` | Atomically queue a direct RAM boot, without starting the monitor |
+| `watch` | Run the queue monitor in the foreground until Ctrl+C |
+| `probe` | Run the RAM board diagnostic in read mode |
+| `backup` | Save two independent NOR reads under a new private directory |
+| `verify expected.bin` | Require both reads to match the supplied image |
+| `kernel update.pab` | Back up, then install a newer signed trial on layout 2 |
+| `loader loader.bin` | Replace only the loader region in a full write |
+| `install image.bin` | Install a complete layout 2 image preserving live NV and tail |
+| `restore backup.bin` | Restore the original stock dump or confirmed layout 2 image including tail |
+
+Use `--out DIR` for a new backup directory outside the checkout. Writes require
+`--port PORT` (or a prompt) and typed confirmation. First run a preflight with
+`pios-usb kernel update.pab --check before.bin`. All four write commands support
+this offline mode. It checks image structure, signatures where applicable and
+compatibility with the supplied snapshot. Use a trusted bootloader build and
+verify the printed SHA256 independently. Loader code itself is unsigned.
+
+The blue screen is used by the RAM recovery agents. The backup agent contains
+no NOR writer. The installer commits a trial only after signature and flash
+readback checks. It requires a confirmed fallback and a second confirmed or
+empty bank. Boot on battery to try the update. The desktop monitor does not
+confirm a trial.
+
+**Full writes** use the external FDL2, which can change protection registers,
+and rewrite 4 MiB even for a loader change. Use a charged battery and stable
+cable. Check progress on the host. The console saves two matching backups and
+`expected.bin` before starting. A final 0xA4 is inconclusive. Follow the
+reconnect prompt for a fresh read-only comparison. After an uncertain transfer,
+do not repeat the write. Use `verify` with the saved expected image once the
+transfer has ended. Keep all dumps private.
+
+## Local dependencies
+
+Linux, uv, make, Clang/LLD, LLVM utilities, libusb and device permissions.
+The launcher resolves PyUSB, PyNaCl and Unicorn. Configure these paths as needed.
+
+- `PIOS_USB_BIN` for spd_dump, nor_fdl1.bin and servidor
+- `VITA_BACKUP` for matching original leitura1.bin, leitura2.bin and SHA256SUMS
+- `~/.local/libexec/pi-os/fphelper` for RAM boot provisioning
+- `PIOS_AB_PUBLIC` for the raw production public key (default ~/.local/state/pios/nor/pub)
+- `PIOS_UNIFLASH` for the pinned external loader.py, unicmd.py and fdls
+- `PIOS_USB_PORT` for a fixed physical port
+
+Run `make check-pios-usb` for offline host and ARM tests. The optional
+`tools/pios-usb.service` uses the same console with an offline uv cache.
+Run the console once before using the service. Queue an image first.

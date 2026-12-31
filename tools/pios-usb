@@ -1,0 +1,3 @@
+#!/bin/sh
+set -eu
+exec uv run -q --with pyusb --with pynacl --with unicorn python -u -B "$(dirname "$(readlink -f "$0")")/pios_usb.py" "$@"

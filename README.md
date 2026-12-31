@@ -48,6 +48,8 @@ Install GNU Make, a native C compiler, Clang/LLD and the LLVM tools, Python 3, `
 
 Start with the [board guide](Documentation/vita-iv.md) and [PAN setup](Documentation/pan.md). **USB RAM boot and NOR installation are different operations.** The default `make arm` builds a RAM-loadable image; building it does not flash the phone. Hardware provisioning requires your own matching board/controller data and external host tools. Neither a stock firmware dump nor a ready-to-flash factory image is distributed here. Read the [recovery](Documentation/vita-recovery-readonly.md) and [NOR boot](Documentation/vita-reset.md) guides before considering a persistent installation.
 
+Use [pios-usb](Documentation/pios-usb.md) for the unified USB menu and offline installation checks.
+
 ## Source and credits
 
 Start in [`init/main.c`](init/main.c) for board startup, [`kernel/`](kernel/) and [`arch/arm/`](arch/arm/) for process execution, [`net/cm4/`](net/cm4/) and [`net/pan/`](net/pan/) for the dual-core network path. The [documentation index](Documentation/README.md) links the subsystem guides and reproducible evidence.

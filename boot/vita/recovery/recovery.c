@@ -1,5 +1,5 @@
-/* RAM-only fixed NOR read protocol. No erase/program/register write path for
- * flash or SD. Host cannot specify memory ranges, commands, or executable code. */
+/* Fixed NOR backup protocol. Only the separately linked installer may
+ * continue with a signed trial after both reads have been acknowledged. */
 #include "usbio.h"
 #include "boot/vita/board.h"
 #include "recovery_ui.h"
@@ -55,7 +55,7 @@ void probe_main(void)
 {
     static const uint8_t ack[8] ALIGN(4)={0x7e,0,0x80,0,0,0xff,0x7f,0x7e};
     usb_init();if(usb_write(ack,8)!=8)for(;;){}
-    lcd=recovery_lcd_init();ui(REC_WAIT,0,"FDL1 RAM - SAFE MODE");
+    lcd=recovery_lcd_init();ui(REC_WAIT,0,"NOR  |  4 MiB");
     uint32_t t=vita_boot_ms();unsigned polls=20000000;
     int c;
     while((c=usb_getchar(USB_NOWAIT))!=0){
@@ -66,7 +66,7 @@ void probe_main(void)
     crc_init();
     for(unsigned pass=1;pass<=2;pass++){
         enum rec_state st=pass==1?REC_READ1:REC_READ2;
-        ui(st,0,"READING MAPPED NOR");
+        ui(st,0,pass==1?"Pass 1 of 2":"Pass 2 of 2");
         for(uint32_t off=0;off<REC_SIZE;off+=REC_BLOCK){
             const volatile uint32_t *source=(const void *)(NOR_MAP+off);
             for(unsigned k=0;k<REC_BLOCK/4;k++)chunk[k]=source[k];
@@ -74,14 +74,19 @@ void probe_main(void)
             if(frame(pass,off,crc)||usb_write(chunk,REC_BLOCK)!=REC_BLOCK||
                recv_reply(pass,off+REC_BLOCK))halt(REC_ERROR,off,"HOST ACK / CRC FAILED");
             /* ACK is the only progress increment; screen is never speculative. */
-            if(((off+REC_BLOCK)&0x3ffffu)==0)ui(st,off+REC_BLOCK,"USB BLOCKS VERIFIED");
+            if(((off+REC_BLOCK)&0x3ffffu)==0)ui(st,off+REC_BLOCK,pass==1?"Pass 1 of 2":"Pass 2 of 2");
         }
     }
     ui(REC_VERIFY,REC_SIZE,"2 READS RECEIVED");
     if(frame(VERIFY,REC_SIZE,0)||recv_reply(VERIFY,REC_SIZE))
         halt(REC_ERROR,REC_SIZE,"READBACK MISMATCH");
+#ifdef PIOS_USB_INSTALL
+    extern void receive_kernel(int);
+    receive_kernel(lcd);
+#else
     ui(REC_DONE,REC_SIZE,"HOST SHA256 MATCH");
     (void)frame(DONE,REC_SIZE,0);
+#endif
     for(;;){}
 }
 /* Freestanding SDK's unsigned division assembly traps only on divisor zero.

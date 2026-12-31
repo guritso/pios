@@ -42,33 +42,54 @@ static void digits(char *p,unsigned n,unsigned width)
 {
     while(width){unsigned q=n/10;p[--width]=(char)('0'+n-q*10);n=q;}
 }
-const uint16_t *recovery_frame(enum rec_state state,uint32_t count,const char *detail)
+static void center(unsigned y,const char *s,uint16_t color)
 {
-    if(count>REC_SIZE)count=REC_SIZE;
-    rect(0,0,W,H,BG);rect(0,0,W,23,TOP);rect(0,22,W,1,LINE);
-    text(8,5,"PiOS | USB RECOVERY",WHITE);
-    text(8,27,"NOR 4 MiB - READ ONLY",CYAN);
-    const char *stage="WAITING FOR HOST";
-    const char *footer="KEEP USB CONNECTED";
-    uint16_t color=CYAN;
+    unsigned n=0;
+    while(s[n] && n<26) ++n;
+    text(80-3*n,y,s,color);
+}
+
+const uint16_t *recovery_progress(enum rec_state state,uint32_t count,uint32_t size,const char *detail)
+{
+    int install=state>=REC_RX;
+    int failed=state==REC_ERROR || state==REC_STOP;
+    int done=state==REC_DONE || state==REC_PENDING;
+    uint16_t accent=failed?ERROR:done?GREEN:CYAN;
+    const char *label="Waiting for host";
     switch(state){
-    case REC_READ1:stage="READ 1/2 - BACKUP";break;
-    case REC_READ2:stage="READ 2/2 - VERIFY";break;
-    case REC_VERIFY:stage="HOST SHA256 CHECK";break;
-    case REC_DONE:stage="VERIFIED - 2 MATCHES";footer="SAFE TO DISCONNECT";color=GREEN;break;
-    case REC_ERROR:stage="TRANSFER FAILED";footer="NO NOR/SD WRITES";color=ERROR;break;
+    case REC_READ1:label="Backing up NOR";break;
+    case REC_READ2:label="Reading again";break;
+    case REC_VERIFY:label="Comparing backups";break;
+    case REC_DONE:label="Backup verified";break;
+    case REC_ERROR:label="Backup failed";break;
+    case REC_RX:label="Receiving kernel";break;
+    case REC_WRITE:label="Installing kernel";break;
+    case REC_PENDING:label="Ready for trial";break;
+    case REC_STOP:label="Install stopped";break;
     default:break;
     }
-    text(8,44,stage,color);
-    text(8,59,detail?detail:"",MUTED);
-    unsigned percent=(count>>12)*100u/1024u;
-    /* 100% of each pass is not the same as host verification. */
-    if(state==REC_WAIT)percent=0;
-    char line[]="000%   0000/4096 KiB";
-    digits(line,percent,3);digits(line+7,count>>10,4);
-    text(8,74,line,WHITE);
-    rect(8,90,144,9,LINE);rect(9,91,142,7,TOP);
-    rect(9,91,(142u*percent)/100u,7,color);
-    rect(0,108,W,20,TOP);text(8,111,footer,color);
+    rect(0,0,W,H,BG);rect(0,0,W,22,TOP);
+    text(8,5,"PiOS",WHITE);
+    text(86,5,install?"USB INSTALL":"USB BACKUP",MUTED);
+    rect(8,29,3,12,accent);text(16,29,label,WHITE);
+    text(8,46,detail?detail:"",accent);
+    if(size && size<=REC_SIZE && count<=size && !failed){
+        unsigned pct=count*100/size;
+        char percent[]="000%";
+        digits(percent,pct,3);
+        unsigned skip=pct<10?2:pct<100?1:0;
+        text(128+skip*6,66,percent+skip,WHITE);
+        char line[]="0000 / 0000 KiB";
+        digits(line,count>>10,4);digits(line+7,size>>10,4);
+        text(8,66,line,MUTED);
+        rect(8,82,144,6,LINE);
+        rect(8,82,count*144/size,6,accent);
+    }else center(74,failed?"Check the host log":install?"Signed A/B update":"Read only",MUTED);
+    rect(0,104,W,24,TOP);
+    center(110,done?"Safe to disconnect":failed?"See host instructions":"Keep USB connected",accent);
     return frame;
+}
+const uint16_t *recovery_frame(enum rec_state state,uint32_t count,const char *detail)
+{
+    return recovery_progress(state,count,state==REC_WAIT?0:REC_SIZE,detail);
 }

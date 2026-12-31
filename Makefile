@@ -519,3 +519,16 @@ check-crash: | build
 .PHONY: check-crash-arm
 check-crash-arm: vita-kernel
 	VITA_OUT=$(VITA_OUT) $(PY) tests/crash_arm.py
+
+# Keep the writer separate from the independently tested read-only binary.
+.PHONY: vita-usb-installer
+vita-usb-installer: $(filter-out $(RECOVERY_OUT)/recovery.o,$(RECOVERY_OBJS))
+	python3 -c 'import pathlib,sys; k=pathlib.Path(sys.argv[1]).read_bytes(); assert len(k)==32 and any(k); print(",".join(map(str,k)))' "$(AB_PUBLIC)" >$(RECOVERY_OUT)/ab_public.inc
+	$(RECOVERY_CC) -DPIOS_NOR_V2 -DPIOS_USB_INSTALL -I$(RECOVERY_OUT) -nostdlib -fuse-ld=lld \
+		-Wl,-T,boot/vita/recovery/probe.ld,--gc-sections $^ boot/vita/recovery/recovery.c \
+		boot/vita/recovery/install.c boot/vita/stage.c boot/vita/nor.c boot/ab.c crypto/monocypher.c -o $(RECOVERY_OUT)/install.elf
+	llvm-objcopy -O binary $(RECOVERY_OUT)/install.elf $(RECOVERY_OUT)/install.bin
+
+.PHONY: check-pios-usb
+check-pios-usb: check-vita-recovery-readonly build/libpios-ab.so
+	$(PY) tests/pios_usb.py

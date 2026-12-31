@@ -1,0 +1,318 @@
+"""PiOS USB console. All write operations require an explicit interactive confirmation."""
+import argparse
+import os
+from pathlib import Path
+import re
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+
+import boot
+import nor_v2 as v
+from vita_install import adapter, digest
+import vita_recovery_read as reader
+from vita_nor import STOCK
+
+ROOT = Path(__file__).resolve().parents[1]
+HOME = Path.home()
+STATE = Path(os.getenv('XDG_STATE_HOME', HOME/'.local/state'))/'pios'
+QUEUE = STATE/'usb/queued.bin'
+BIN = Path(os.getenv('PIOS_USB_BIN', HOME/'VITA-IV/projetos/02-monitor-pc/bin')).resolve()
+UF = Path(os.getenv('PIOS_UNIFLASH', HOME/'.local/share/pios/uf-8a52e5c')).resolve()
+PUBLIC = Path(os.getenv('PIOS_AB_PUBLIC', STATE/'nor/pub'))
+ACTIONS = {
+    'status': 'Show device, USB port, monitor and queue',
+    'boot': 'Boot PiOS in RAM once',
+    'queue': 'Replace queued RAM image',
+    'watch': 'Run queued boot monitor until Ctrl+C',
+    'probe': 'Run board diagnostics in RAM',
+    'backup': 'Read NOR twice into a private directory',
+    'verify': 'Compare two NOR reads with an image',
+    'kernel': 'Install signed A/B trial in inactive bank',
+    'loader': 'Replace bootloader (full NOR write)',
+    'install': 'Install layout 2 image (full NOR write)',
+    'restore': 'Restore stock or layout 2 backup (full NOR write)',
+}
+FULL = ('install', 'loader', 'restore')
+RAM = ('boot', 'queue')
+IMAGES = (*RAM, 'verify', 'kernel', *FULL)
+
+
+def require(ok, error):
+    if not ok:
+        raise ValueError(error)
+
+
+def run(*args):
+    subprocess.run(args, cwd=ROOT, check=True)
+
+
+def stock():
+    path = os.getenv('VITA_BACKUP')
+    if path:
+        return Path(path).resolve()
+    for folder in [ROOT/'backup', *sorted((HOME/'VITA-IV').glob('*/'))]:
+        file = folder/'leitura1.bin'
+        if file.is_file() and digest(file.read_bytes()) == STOCK:
+            return folder
+    raise ValueError('Set VITA_BACKUP to the original backup directory')
+
+
+def geometry(data, key):
+    require(20 < len(data) <= v.NV-v.STAGE and key in data and
+            struct.unpack_from('<4I', data, 4) == (v.TAG, v.BASE, v.BANK, v.NV),
+            'Loader geometry or public key mismatch')
+
+
+def inspect(image, key):
+    require(len(image) == v.TOTAL and struct.unpack_from('<I', image)[0] == 0xe59ff01c
+            and struct.unpack_from('<I', image, 36)[0] == v.STAGE, 'Invalid layout 2 reset')
+    geometry(image[v.STAGE:v.NV], key)
+    versions = []
+    for index in range(2):
+        start = v.BASE + index*v.BANK
+        bank = image[start:start+v.BANK]
+        if bank == b'\xff'*v.BANK:
+            continue
+        _, version, n, _ = v.ab.HEADER.unpack_from(bank)
+        require(v.slot(bank[:v.ab.START+n], key, True) == bank,
+                'Unconfirmed or noncanonical bank ' + 'AB'[index])
+        versions.append((version, index))
+    require(versions, 'No confirmed bank')
+    return max(versions, key=lambda entry: entry[0])
+
+
+class Trial:
+    def __init__(self, data, key):
+        v.slot(data, key, False)
+        self.data, self.key = data, key
+
+    def validate(self, base):
+        version, stable = inspect(base, self.key)
+        require(v.ab.HEADER.unpack_from(self.data)[1] > version, 'Kernel must be newer')
+        self.target = 1-stable
+
+    def send(self, transport):
+        def expect(n):
+            require(transport.read_exact(8) == struct.pack('<II', 0x32494241, n),
+                    'Missing installer acknowledgement. Check slots before retrying')
+        expect(0)
+        transport.send(struct.pack('<II', 0x32494241, len(self.data)))
+        for off in range(0, len(self.data), reader.BLOCK):
+            chunk = self.data[off:off+reader.BLOCK]
+            transport.send(chunk)
+            end = off + len(chunk)
+            expect(end)
+            if end % 65536 == 0 or end == len(self.data):
+                print(f'Transferred {end}/{len(self.data)} bytes')
+        print('Checking signature, programming and verifying slot', 'AB'[self.target],
+              '- do not disconnect')
+        transport.timeout = 180000
+        transport.send(b'CMIT')
+        expect(0xab000000+self.target)
+        print('Trial pending. Disconnect USB and boot on battery to test.')
+
+
+def compose(action, base, data, key, original):
+    require(len(base) == v.TOTAL and digest(original) == STOCK, 'Wrong reference NOR')
+    prefix = bytearray(original[:v.BASE])
+    struct.pack_into('<I', prefix, 36, v.STAGE)
+    require(base[:v.BASE] in (original[:v.BASE], prefix) and
+            base[v.NV:0x3afc00] == original[v.NV:0x3afc00], 'Wrong board or factory data')
+    if action == 'loader':
+        inspect(base, key)
+        geometry(data, key)
+        return base[:v.STAGE]+data.ljust(v.NV-v.STAGE, b'\xff')+base[v.NV:]
+    if action == 'restore' and digest(data) == STOCK:
+        return data
+    inspect(data, key)
+    require(data[:v.BASE] == prefix and data[v.NV:0x3afc00] == base[v.NV:0x3afc00],
+            'Reset or factory records differ')
+    return data if action == 'restore' else data[:v.NV]+base[v.NV:]
+
+
+def save(path, data):
+    with path.open('xb') as f:
+        require(f.write(data) == len(data), 'Short host write')
+        f.flush()
+        os.fsync(f.fileno())
+    require(path.read_bytes() == data, 'Host readback failed')
+
+
+def full_write(link, port, out, action, data, key, original):
+    out.mkdir(mode=0o700)
+    base = link.dump()
+    require(len(base) == v.TOTAL, 'Short first read')
+    save(out/'before1.bin', base)
+    second = link.dump()
+    save(out/'before2.bin', second)
+    require(base == second, 'Backups differ')
+    target = compose(action, base, data, key, original)
+    require(target != base, 'Already installed')
+    expected = out/'expected.bin'
+    save(expected, target)
+    for folder in (out, out.parent):
+        fd = os.open(folder, os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    print('Full NOR target', digest(target), '- keep USB connected')
+    try:
+        link.send(0x10000000, target, 4096)
+    finally:
+        print('Write unverified. If automatic verification fails, only repeat verification:')
+        print(f'pios-usb verify "{expected}" --port {port}')
+
+
+def flash(port, *args):
+    import usb.core
+    import usb.util
+    module, cmd, stages = adapter(UF/'loader.py', UF)
+    with boot.usb_lock():
+        require(not boot.devices(), 'Disconnect before starting')
+        print('Hold 1 and connect USB now')
+        for i, (address, payload) in enumerate(stages):
+            deadline = time.monotonic()+150
+            while time.monotonic() < deadline:
+                devices = list(usb.core.find(find_all=True, idVendor=0x1782, idProduct=0x4d00))
+                if devices:
+                    break
+                time.sleep(.08)
+            require(len(devices) == 1, 'Expected exactly one USB device')
+            dev = devices[0]
+            try:
+                require(dev.port_numbers and f'{dev.bus}-'+'.'.join(map(str,dev.port_numbers)) == port,
+                        'USB port mismatch')
+                link = module.Loader(dev, cmd, bool(i))
+                link.stage(address, payload)
+                if i == 1:
+                    full_write(link, port, *args)
+            finally:
+                usb.util.dispose_resources(dev)
+            time.sleep(.5)
+
+
+def menu():
+    print('PiOS  /  USB recovery\n')
+    for i, (action, title) in enumerate(ACTIONS.items(), 1):
+        print(f'{i:2}  {action:8}  {title}')
+    choice = input('\nSelect operation (Enter to quit) > ').strip()
+    if not choice:
+        sys.exit()
+    if choice.isdecimal() and 1 <= int(choice) <= len(ACTIONS):
+        choice = list(ACTIONS)[int(choice)-1]
+    args = [choice]
+    if choice in IMAGES:
+        image = input('Image path' + (' [build/pios.bin]' if choice in RAM else '') + ' > ').strip()
+        if image:
+            args.append(str(Path(image).expanduser()))
+    return args
+
+
+def main(argv):
+    os.umask(0o077)
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='action', required=True)
+    for name, title in ACTIONS.items():
+        p = commands.add_parser(name, help=title, description=title)
+        if name in RAM:
+            p.add_argument('image', type=Path, nargs='?', default=ROOT/'build/pios.bin')
+        elif name in IMAGES:
+            p.add_argument('image', type=Path)
+        if name in ('verify', 'backup', 'kernel', *FULL):
+            p.add_argument('--port', default=os.getenv('PIOS_USB_PORT'))
+            p.add_argument('--out', type=Path, help='new private directory outside checkout')
+        if name in (*FULL, 'kernel'):
+            p.add_argument('--check', type=Path, metavar='NOR', help='offline preflight with a saved NOR')
+    a = parser.parse_args(argv or menu())
+    op = a.action
+    if op == 'status':
+        print('USB:', ', '.join(map(boot.device_id, boot.devices())) or 'disconnected')
+        print('Queue:', QUEUE, digest(QUEUE.read_bytes()) if QUEUE.exists() else 'empty')
+        print('Tools:', BIN, 'OK' if (BIN/'spd_dump').is_file() else 'missing')
+        print('Monitor:', subprocess.run(['systemctl','--user','is-active','pios-usb.service'],
+              stdout=subprocess.PIPE, text=True).stdout.strip() or 'unknown')
+        return
+    if op != 'queue' and not getattr(a, 'check', None) and os.getenv('PIOS_USB_SERVICE') != '1':
+        active = subprocess.run(['systemctl','--user','is-active','--quiet','pios-usb.service'])
+        require(active.returncode != 0, 'Stop the background monitor first: systemctl --user stop pios-usb.service')
+    if op in RAM:
+        a.image = a.image.resolve(strict=True)
+        require(0 < a.image.stat().st_size < v.TOTAL, 'Invalid RAM image size')
+    if op == 'queue':
+        return run('sh', 'tools/queue-usb.sh', a.image, '--direct')
+    if op in ('boot', 'watch'):
+        common = [HOME/'.local/libexec/pi-os/fphelper', '--backup', stock(), '--bin', BIN]
+        if op == 'boot':
+            return run(sys.executable, '-B', 'tools/boot.py', *common, '--direct', '--image', a.image)
+        require(QUEUE.is_file(), 'Queue a RAM image first')
+        return run(sys.executable, '-B', 'tools/usb_watch.py', *common, '--image', QUEUE)
+    if op == 'probe':
+        run('make', 'vita-probe')
+        return run(sys.executable, '-B', 'tools/vita_probe.py', '--bin', BIN)
+
+    data = a.image.read_bytes() if op in IMAGES else None
+    if op in ('verify','install','restore'):
+        require(len(data) == v.TOTAL, 'Expected 4 MiB image')
+    trial = None
+    if op in (*FULL, 'kernel'):
+        original = (stock()/'leitura1.bin').read_bytes() if op in FULL else None
+        run('make', '-s', 'build/libpios-ab.so')
+        key = PUBLIC.read_bytes()
+        require(len(key)==32 and any(key) and key != v.ab.keys(bytes(range(32)))[1], 'Production key required')
+        if op == 'kernel':
+            trial = Trial(data, key)
+        elif op == 'loader':
+            geometry(data, key)
+        elif op != 'restore' or digest(data) != STOCK:
+            inspect(data, key)
+        print('Input SHA256', digest(data))
+        if a.check:
+            base = a.check.read_bytes()
+            if trial:
+                trial.validate(base)
+                print('Trial target', 'AB'[trial.target])
+            else:
+                print('Target SHA256', digest(compose(op,base,data,key,original)))
+            print('Offline checks passed. No device access.')
+            return
+    port = a.port
+    if op in FULL or trial:
+        port = port or input('Physical USB port (e.g. 3-1) > ').strip()
+    if port is not None:
+        require(re.fullmatch(r'[0-9]+-[0-9]+(?:\.[0-9]+)*',port), 'Invalid port')
+    out = (a.out or HOME/time.strftime('pios-usb-%Y%m%d-%H%M%S')).resolve()
+    require(not out.is_relative_to(ROOT) and out.parent.is_dir() and not out.exists(),
+            'Need a new output directory outside checkout')
+    print('Private backup:', out)
+    if op in (*FULL, 'kernel'):
+        print('Inactive slot only.' if trial else
+              'FDL2 may change protection. Rewrites all 4 MiB. Interrupting can prevent boot.')
+        require(input(f'Type {op.upper()} to proceed > ') == op.upper(), 'Cancelled')
+    with tempfile.TemporaryDirectory() as tmp:
+        build = Path(tmp)
+        target = 'vita-usb-installer' if trial else 'vita-recovery-readonly'
+        run('make', '-s', target, f'RECOVERY_OUT={tmp}', f'AB_PUBLIC={PUBLIC.resolve()}')
+        agent = build/('install.bin' if trial else 'recovery.bin')
+        binary = agent.read_bytes()
+        if trial:
+            require(key in binary, 'Wrong installer key')
+        reference = data if op == 'verify' else None
+        if op in FULL:
+            flash(port, out, op, data, key, original)
+            reference = (out/'expected.bin').read_bytes()
+            out = out/'verification'
+            print('Transfer ended. Verification only. Wait for the reconnect prompt.')
+        reader.physical(out, agent, digest(binary), port, reference=reference, install=trial)
+
+
+if __name__ == '__main__':
+    try:
+        main(sys.argv[1:])
+    except (KeyboardInterrupt, EOFError):
+        sys.exit('Interrupted. Verify any pending write before retrying.')
+    except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError) as exc:
+        sys.exit(f'pios-usb: {exc}')
