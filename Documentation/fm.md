@@ -103,11 +103,11 @@ counter proves that the ADC itself did not overwrite a bank.
 Radio CLI 0.1.1 has a quiet capture-only measurement, an explicit output
 rate, a conservative adjustable input gain and a three-block startup
 prefill before software playback. System mixer gain remains applied on
-the output path. The provisional output rate is 48 kHz until a physical
-probe establishes the actual source cadence.
+the output path. The initial provisional output rate was 48 kHz. The physical probe
+below establishes the 32 kHz default in Radio CLI 0.1.2.
 
     radio --probe 91.7
-    radio --rate 48000 --gain 25 91.7
+    radio --rate 32000 --gain 25 91.7
 
 After a probe, choose the matching supported rate only if the measured
 effective rate, block intervals and gap counters support it; do not mistake
@@ -115,3 +115,22 @@ a slow consumer or late IRQ service for the hardware sampling clock.
 Physical A/B NOR state must remain untouched: use a USB RAM boot for
 validation. No claim of continuous capture, output or Bluetooth
 coexistence is made solely from the simulated regression tests.
+
+
+### Physical capture measurement (2026-12-31)
+
+USB RAM boot, headset connected, Bluetooth off. A quiet probe tuned to
+91.7 MHz with the playback clock configured to 48 kHz reported:
+
+    fm blocks=64 samples=40960 delivered=40960 dropped=0 irq=0 poll=64
+    elapsed_ms=1260 min_ms=20 max_ms=20 possible_gaps=0 error=0
+
+The 63 completion intervals span 1,260 ms, and all 640-sample block
+intervals are 20 ms: 32,000 samples/s of effective captured PCM. No
+software ring loss or unusual timing intervals were recorded. Scheduler
+polling serviced all completions on this run; no claim of physical IRQ
+delivery is made. The DAC independently covered 1,278 ms with 383 bank
+wraps at 48 kHz. This explains the earlier 4,513 ms cadence for 144,000
+samples much better than assuming 48 kHz source PCM. The probe submitted
+zero PCM samples to the speakers. A separate 32 kHz playback listening
+test is required to verify continuous sound and subjective quality.
