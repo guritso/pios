@@ -198,7 +198,12 @@ static int restore(struct probe *p,struct camera_probe_result *r)
     if(p->bus_saved){
         r->bus_before[0]=p->ctrl;r->bus_before[1]=p->div0;
         r->bus_before[2]=p->div1;r->bus_before[3]=p->buf;
+        /* A timed-out issued command may retain BUSY after disable.
+           The stock reset flushes the owned controller's command buffer.
+           Initial ownership required no active command or buffer. */
+        unsigned busy=(RD(CTRL)&4u)||(RD(CMD)&BUSY);
         WR(CTRL,0);
+        if(busy)WR(RESET,1);
         WR(DIV0,p->div0);WR(DIV1,p->div1);WR(BUF,p->buf&BUF_CONFIG);
         WR(CTRL,p->ctrl&CTRL_MASK);
         r->bus_after[0]=RD(CTRL);r->bus_after[1]=RD(DIV0);
