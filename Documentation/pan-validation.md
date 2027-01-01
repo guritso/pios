@@ -12,7 +12,13 @@ These measurements were recorded on a physical VITA IV with the indicated build 
 | Android tethering, server reached over the phone's Wi-Fi (20 Dec, image `677546b9`) | The VITA obtained a PAN lease; the server saw the phone's Wi-Fi source address. Idle samples were 26.8 and 50.9 KiB/s under different conditions. | A second kind of NAP routed the handset's traffic. These are not a fair Linux-versus-Android speed comparison. |
 | Four SSH PTYs plus SFTP, physical PIO display mode (22 Dec, image `63a7676b`) | Three batches of eight PNGs (510,360 B per batch) took 21.39–21.80 s including login. All 24 PNG CRCs passed; shells remained connected across those transfers. | Concurrent SSH/SFTP and display work functioned on that boot. No claim of sustained stability across devices or workloads. |
 
-Historical display-load trials also observed HCI `0x08` disconnects with outstanding ACL credits. A timeout could occur even without user frame writes; the experiments did not identify a single root cause. A subsequent successful transfer does not prove that every such failure is fixed. For actionable diagnostics, see [lost sessions](pan.md#diagnose-a-missing-lease-or-lost-session).
+Historical display-load trials also observed HCI `0x08` disconnects with outstanding ACL credits. A timeout could occur even without user frame writes; the experiments did not identify a single root cause. A subsequent successful transfer does not prove that every such failure is fixed.
+
+Since 22 Dec 2026 PiOS sets bits 28 and 29 of AHB `+0xb4` at boot, as the stock firmware does at `0xb78`. The user has reported no `0x08` drops since. The M4 network worker was merged one day earlier and no on/off comparison was made, so the improvement is not attributed to the bits alone. Stock also sets `0x00101020` at `+0xc4`; PiOS does not.
+
+The function of these bits is unconfirmed. The SC6531E datasheet does not describe `+0xb4`. One hypothesis is a per-master bus priority: PDF page 729 labels the M4 path to external memory `M3` on the ARM9 matrix, which would match byte 3 if the register holds one byte per master. `bt hwregs` shows the current value, `38080808` with the bits set.
+
+For actionable diagnostics, see [lost sessions](pan.md#diagnose-a-missing-lease-or-lost-session).
 
 ## Repeating a meaningful measurement
 
