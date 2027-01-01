@@ -32,7 +32,13 @@ with tempfile.TemporaryDirectory() as folder:
         fs.writebytes("/badutf8.sh", b"echo unsafe\n\xff")
         fs.writebytes("/badelf", b"\x7fELF\x01\x01\x01\x00")
         fs.writebytes("/other.sh", b"#!/bin/other\necho unsupported\n")
-    before = card.read_bytes()
+        # A full file with a torn final line must roll over without
+        # executing input or joining the suffix to a new command.
+        tail = b"\necho seed\necho torn"
+        fs.writebytes("/root/.sh_history", b"x"*(32768-len(tail))+tail)
+        def snapshot():
+            return {p: fs.readbytes(p) for p in fs.walk.files() if p != "/root/.sh_history"}
+        before = snapshot()
     v = Vita(card)
     try:
         def invoke(fn, tty, text, *args):
@@ -116,8 +122,23 @@ with tempfile.TemporaryDirectory() as folder:
             send(b"", b"/tmp $ ")
             assert b"hello world\r\n" in send(b"/sd/teste.sh\r", b"/tmp $ ")
             assert b"hello world\r\n" in send(b"sh /sd/teste.sh\r", b"/tmp $ ")
+            send(b"echo persist\r", b"/tmp $ ")
+            send(b" echo private\r", b"/tmp $ ")
+            assert cmd(b, "echo shared") == "shared"
+            sid = v.command("@open").split()[1]
+            assert rpc("@pty 00180050") == "OK"
+            send(b"", b"/tmp $ ")
+            assert b"echo shared" in send(b"\x1b[A", b"echo shared")
+            assert b"echo persist" in send(b"\x1b[A", b"echo persist")
     finally:
         v.close()
-    assert card.read_bytes() == before, "reading startup files changed the card"
+    with PyFatFS(str(card)) as fs:
+        assert snapshot() == before, "startup files or unrelated files changed"
+        history = fs.readbytes("/root/.sh_history")
+        assert len(history) < 32768 and b"echo seed\n" in history, history[-300:]
+        assert b"echo torn" not in history and b"echo private" not in history
+        assert b"ORDER=system" not in history and b"CHILD=only" not in history
+        if v.session is not None:
+            assert history.endswith(b"echo persist\necho shared\n"), history[-300:]
 
 print("ARM shell login profiles, ENV, dot, script child mode and format fallback passed")

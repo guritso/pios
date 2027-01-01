@@ -2585,6 +2585,13 @@ static int terminal_ioctl(unsigned fd, unsigned op, uint32_t va)
         const char *text = t->job_live ? t->job_out : t->out;
         return len && text[len-1] != '\n' && text[len-1] != '\r';
     }
+    case TIOCADDHISTORY: {
+        if (!tty_vt_number(current->tty) || !current->is_shell || current->ppid)
+            return -EPERM_;
+        char text[LINE];
+        int rc=copy_string_from_user(current,va,text,sizeof text);
+        return rc<0 ? rc : console_history_add(current->tty,text);
+    }
     case TIOCSETLOCALPROMPT: {
         if (!tty_vt_number(current->tty) || !current->is_shell || current->ppid)
             return -EPERM_;

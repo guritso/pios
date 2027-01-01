@@ -29,6 +29,8 @@ static const char *history_at(unsigned depth)
     return history + offset;
 }
 
+#include "sh_history.h"
+
 static void move_cursor(unsigned n, char dir)
 {
     if (!n) return;
@@ -250,6 +252,9 @@ static int edit_command(void)
         command_too_long();
         return 0;
     }
-    if (used && editing) remember_line(used + 1);
+    if (used && editing && line[0] != ' ') {
+        remember_line(used + 1);
+        history_save(used);
+    }
     return used;
 }

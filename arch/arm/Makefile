@@ -171,7 +171,7 @@ arm/app/proc.o arm/app/pty.o: ../drivers/tty/pty.h ../include/pios/termios.h
 arm/app/proc.o: ../include/pios/account.h
 USER_DEPS = ../include/pios/account.h ../include/pios/bootctl.h ../include/pios/termios.h ../include/pios/tty.h ../usr/env.h ../arch/arm/Makefile ../usr/user.h ../usr/user_rt.c ../include/pios/proc.h ../arch/arm/user.ld
 
-$(SH_ELF): ../usr/shell_user.c ../usr/line_edit.h ../usr/cli.h ../usr/env.h ../include/pios/keymap.h ../include/pios/multitap.h ../include/pios/keys.h $(USER_DEPS) | objdir
+$(SH_ELF): ../usr/shell_user.c ../usr/line_edit.h ../usr/sh_history.h ../usr/cli.h ../usr/env.h ../include/pios/keymap.h ../include/pios/multitap.h ../include/pios/keys.h $(USER_DEPS) | objdir
 	$(CC) $(USER_FLAGS) $< ../usr/user_rt.c -o $@
 
 $(APP_ELF): ../usr/applets.c ../include/pios/sim.h ../usr/service_user.h ../usr/dirs.h ../include/pios/service.h ../usr/date_cli.h ../include/pios/clock.h ../include/pios/display.h ../usr/filters.h ../usr/monitor.h ../usr/pkg_cli.h ../include/pios/release.h ../usr/file_cli.h ../usr/applet_help.h ../usr/cli.h ../include/pios/applets.def $(USER_DEPS) | objdir

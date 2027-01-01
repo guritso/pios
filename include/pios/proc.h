@@ -322,6 +322,7 @@ struct procstat {
 /* Local shell renders its directory in userspace, as on an SSH PTY.
  * Only the login shell may set the LCD editor's own prompt. */
 struct local_prompt { char directory[PROC_PATH]; unsigned error_marker; };
+int console_history_add(int tty, const char *text);
 int console_set_prompt(int tty, const struct local_prompt *prompt);
 struct job_info {
     unsigned id;

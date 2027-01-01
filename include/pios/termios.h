@@ -5,7 +5,7 @@
 enum { TCGETS = 0x5401, TCSETS, TCSETSW, TCSETSF,
        TIOCGPGRP = 0x540f, TIOCSPGRP = 0x5410, TIOCGWINSZ = 0x5413, TIOCSWINSZ,
        TIOCGPTY = 0x5601, TIOCENTERALT, TIOCLEAVEALT, TIOCALTWAIT,
-       TIOCGOPENLINE, TIOCSETLOCALPROMPT, TIOCSLOCALBIND, TIOCWAITSTORAGE };
+       TIOCGOPENLINE, TIOCSETLOCALPROMPT, TIOCSLOCALBIND, TIOCWAITSTORAGE, TIOCADDHISTORY };
 /* The native login shell may wait for the pending storage mount and
  * authenticated package restoration; resumes also on mount failure. */
 /* Only the physical VT's own login shell may register its auxiliary chord.

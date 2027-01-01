@@ -1049,6 +1049,7 @@ __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
             startup_done = 1;
             if (local && login && sys_tty() == TTY_LOCAL)
                 local_session_start();
+            if (interactive || (local && login)) history_load(!interactive);
         }
         if (interactive) {
             int n = edit_command();
@@ -1082,6 +1083,7 @@ __attribute__((noreturn)) void _start(int argc, char **argv, char **envp)
         if (overflow) command_too_long();
         else if (used) {
             line[used] = 0;
+            if (local && login && !eof) history_save(used);
             run_line(line);
         }
         if (eof) sys_exit((unsigned)command_status & 255);

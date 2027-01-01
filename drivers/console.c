@@ -81,15 +81,20 @@ static void recall(int up)
     vt->cursor = vt->depth ? vt->used : vt->draft_cursor;
 }
 
-static void remember(void)
+int console_history_add(int tty, const char *text)
 {
-    if (vt->used && (!vt->count || strcmp(vt->input, vt->commands[(vt->next_cmd + COMMANDS - 1) % COMMANDS]))) {
-        strcpy(vt->commands[vt->next_cmd], vt->input);
-        vt->next_cmd = (vt->next_cmd + 1) % COMMANDS;
-        if (vt->count < COMMANDS)
-            ++vt->count;
+    unsigned id = tty_vt_number(tty);
+    if (!id || !views[id - 1]) return -ENODEV_;
+    struct console_view *v = views[id - 1];
+    if (!*text || *text == ' ') return 0;
+    for (unsigned i = 0; text[i]; i++)
+        if (i >= LINE - 1 || text[i] < 32 || text[i] > 126) return -EINVAL_;
+    if (!v->count || strcmp(text, v->commands[(v->next_cmd + COMMANDS - 1) % COMMANDS])) {
+        strcpy(v->commands[v->next_cmd], text);
+        v->next_cmd = (v->next_cmd + 1) % COMMANDS;
+        if (v->count < COMMANDS) ++v->count;
     }
-    vt->depth = 0;
+    return 0;
 }
 
 /* Keep hard line boundaries and rewrap on display changes. Storing text
@@ -832,7 +837,8 @@ static void enter_line(int accepting)
     char reply[MSG];
     if (!vt->used)
         return;
-    remember();
+    console_history_add(vt->tty, vt->input);
+    vt->depth = 0;
     char echo[PATH_CAP + LINE + 5], dir[PATH_CAP];
     prompt_directory(dir);
     snprintf(echo, sizeof echo, "%s $ %s", dir, vt->input);

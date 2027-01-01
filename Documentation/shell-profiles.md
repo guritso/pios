@@ -20,3 +20,29 @@ With status color enabled (the login default), only the `$` changes to red after
 | `./settings.sh` | The shell tries the normal ELF loader first. A regular ASCII/UTF-8 text file can then be interpreted by `/bin/sh`. A direct shebang, if present, must specify exactly `/bin/sh` with no options. This is shell fallback, not kernel script execution. |
 
 The resident parser reads one command line at a time. Blank lines and comments at word boundaries are allowed in scripts. Script arguments support `$0` through `$9` and `$#`; dot does not take positional arguments. Files can be nested four deep. An overlong line or file read error is reported rather than silently executing a truncated line. See [shell features and limits](sessions.md) and [the ARM profile tests](../tests/shell_profiles.py).
+
+## Command history
+
+Up and Down recall interactive commands after reopening Terminal, starting
+a new SSH PTY or opening a local VT. The shell loads a snapshot at startup.
+Each session keeps its own cursor, draft and recent commands. New sessions
+see lines submitted by all shells belonging to the same UID. The default
+file is `/root/.sh_history` for root or `/home/<uid>/.sh_history` for other
+users. Changing HOME does not redirect history writes.
+
+Start a line with a space to exclude it from recall and persistence. Avoid
+typing secrets on command lines. History is plain text on the card. Scripts,
+profiles, redirected input and SSH exec requests do not save their contents.
+An explicit interactive invocation of a script can still appear in history.
+
+A submitted line is saved before execution, so closing Terminal does not
+require a logout hook. The shell holds FatFs's exclusive writer lock only
+during the update and never flushes a whole stale session. The on-disk file
+is capped at 32 KiB and periodically compacted in place to a recent tail.
+Power loss during an update can lose history. A missing card, inaccessible
+file, prolonged contention or storage failure leaves in-memory editing
+available. The driver never evaluates imported history as shell input.
+
+PTY recall holds up to 16 commands within 1792 bytes. The physical editor
+holds 16 commands of at most 111 bytes each. A command that cannot fit the
+editor, a non-printable record, or an unterminated final line is skipped.
