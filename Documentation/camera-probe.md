@@ -468,3 +468,15 @@ sensor restart. The bounded recovery budget was exhausted. One failure
 sequence cannot identify the underlying cause. Restore the previous
 warm skip 1 on every request and keep strip conversion (last RGB time
 14 ms). Compare visible display counters again on hardware.
+
+### Warm skip 1 with foreground activation and strip conversion
+
+RAM image 6228b4ccb09cc4c83c63c83526fd5628f054fb6fe562b5508c374fd9d25e9156
+booted from USB with /dev/video0 present. Launching Camera 1.1.0 from
+Desktop 3.4.4 Terminal produced a visible preview confirmed by the
+operator. Physical display counters went from 96 to 195 in 20.132 s
+(4.92 presentations/s). The camera closed after 284 completed frames.
+Fourteen requests recovered from 17 bit-6 events, including one third
+retry. Closing metrics: first frame 1789 ms, last gap 200 ms, prepare
+11 ms, DMA 126 ms, finish 12 ms and RGB conversion 14 ms. No change in
+overall frame rate is established. Bit 6 remains unresolved.
