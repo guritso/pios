@@ -40,3 +40,17 @@ Both physical endpoints are exclusive; open failure (`EBUSY`) is not a geometry 
 For the tested panel, the LCDC driver retains ownership until both controller completion and parallel-bus idle. IRQ 22 wakes the display task; there is a 4 ms poll fallback. A 100 ms timeout resets the LCDC and falls back to synchronous CPU writes before recycling the buffer. On one physical Torus + HUD run, the operator confirmed overlay color/placement; 11,546 OSD submissions were observed with zero display timeouts. This does not establish the scan refresh rate or behavior on a different panel.
 
 [Rotation](../tests/rotate.c) and [scanout ownership/timeouts](../tests/scanout.c) have host fixtures; [geometry/capture](../tests/display_geometry.py) and [LCDC submission](../tests/lcdc.py) have ARM register-model tests. `make check-overlay` covers app coexistence when its companion package sources are installed.
+
+### Foreground PTY launches
+
+A client that opens a window as the foreground job of a focused PTY can
+request activation. The window manager reads WMIO_ACTIVATION on WM_CHANGE.
+The request is consumed once. The kernel checks the foreground process
+group and the ancestry of the launching terminal both on open and on read.
+Closing the window or changing focus cancels a pending request. The window
+manager decides whether to honor the request and where to return on close.
+A background job or unrelated PTY cannot request focus this way.
+
+A graphical camera client must wait until its own window has focus.
+A foreground CLI capture without a graphical window can still use its
+local terminal's authority. A remote session cannot open the camera.

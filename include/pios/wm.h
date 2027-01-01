@@ -1,7 +1,9 @@
 #pragma once
 #include <stdint.h>
 #define WM_DEVICE "/dev/wm0"
-enum { WMIO_WAIT = 0x5701, WMIO_NEXT, WMIO_FOCUS, WMIO_COPY, WMIO_KEY, WMIO_SIGNAL, WMIO_DIRECT, WMIO_GEOMETRY };
+enum { WMIO_WAIT = 0x5701, WMIO_NEXT, WMIO_FOCUS, WMIO_COPY, WMIO_KEY, WMIO_SIGNAL, WMIO_DIRECT, WMIO_GEOMETRY, WMIO_ACTIVATION };
+/* ACTIVATION: take a one-shot foreground PTY child request from the
+ * focused client. Returns a window PID or zero. Focus remains WM policy. */
 enum { WM_CHANGE = 1u, WM_DAMAGE = 2u, WM_KEYS = 4u };
 /* NEXT: pass after=0 to start; returns 1 and the next pid, 0 at end.
  * Damage is cumulative and clears only after COPY covers the whole box.

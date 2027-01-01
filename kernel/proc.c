@@ -415,6 +415,16 @@ static struct ttybuf *find_tty(int tty)
     return tab ? &tab->buf : NULL;
 }
 
+int tty_foreground_child(const struct proc *p,int target)
+{
+    if(!p||target<=0||p->background||p->pid==target)return 0;
+    struct ttybuf *t=find_tty(p->tty);
+    if(!t||!t->pty||t->pty->foreground!=p->pgid)return 0;
+    for(unsigned i=0;p&&i<proc_count;i++,p=proc_by_pid(p->ppid))
+        if(p->pid==target)return 1;
+    return 0;
+}
+
 int tty_camera_visible(const struct proc *p)
 {
     int target=0;
@@ -427,10 +437,10 @@ int tty_camera_visible(const struct proc *p)
     if(target){
         /* A foreground job in the focused Terminal's own PTY is local.
            Merely inheriting its VT or process group does not grant access. */
-        if(!t->pty||t->pty->foreground!=p->pgid)return 0;
-        for(unsigned i=0;p&&i<proc_count;i++,p=proc_by_pid(p->ppid))
-            if(p->pid==target)return 1;
-        return 0;
+        /* A graphical child needs its own visible surface. Only a CLI
+           capture may use the terminal's foreground authorization. */
+        for(int i=0;i<MAX_FDS;i++)if(p->fds[i].type==FD_WFB)return 0;
+        return tty_foreground_child(p,target);
     }
     if(p->tty!=tty)return 0;
     struct pty *kp=find_keypad(tty);
@@ -2343,6 +2353,7 @@ static int wm_control(struct proc *p,unsigned op,uint32_t arg)
         if(rc>0 && copy_to_user(p,arg,&r,sizeof r))return -EFAULT_;
         return rc;
     }
+    if(op==WMIO_ACTIVATION)return wm_take_activation();
     if(op==WMIO_FOCUS)return wm_focus(arg);
     if(op==WMIO_DIRECT)return wm_direct(arg);
     if(op==WMIO_GEOMETRY)return wm_published_geometry((int)arg);

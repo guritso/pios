@@ -24,7 +24,7 @@ struct window {
 };
 static struct window *windows;
 int wm_owner;
-static int focused;
+static int focused,activation;
 static int direct_pid;
 static unsigned pending, text_generation;
 
@@ -122,6 +122,7 @@ int wm_open_client(struct proc *p,unsigned type)
             }
         }
         w->geometry=w->frame_geometry=DISPLAY_LEGACY_GEOMETRY; w->video=1; w->immediate=w->keep_awake=0; full_damage(w); w->revision++;
+        if(tty_foreground_child(p,focused))activation=p->pid;
         notify(WM_CHANGE|WM_DAMAGE);
     } else if(type==FD_WINPUT) {
         if(w->input) return -EBUSY_;
@@ -135,6 +136,7 @@ void wm_close_client(int pid,unsigned type)
     struct window *w=findwin(pid);
     if(!w) return;
     if(type==FD_WFB && w->video) {
+        if(activation==pid||focused==pid)activation=0;
         if(direct_pid==pid) direct_pid=0;
         free_pages(w); w->video=0; w->immediate=w->keep_awake=0;
         if(focused==pid) {focused=0; ++text_generation;}
@@ -149,7 +151,7 @@ void wm_close_client(int pid,unsigned type)
 void wm_release(int pid)
 {
     if(!wm_owner || wm_owner!=pid) return;
-    wm_owner=focused=direct_pid=pending=0; ++text_generation;
+    wm_owner=focused=activation=direct_pid=pending=0; ++text_generation;
     /* Tombstone every outstanding session FD before freeing pages. Neither an
      * old descriptor nor an inherited one may affect a replacement session. */
     proc_wm_revoke();
@@ -291,11 +293,20 @@ int wm_copy(const struct wm_copy *r)
     return 0;
 }
 
+int wm_take_activation(void)
+{
+    int pid=activation;
+    activation=0;
+    if(!pid || !tty_foreground_child(proc_by_pid(pid),focused))return 0;
+    return pid;
+}
+
 int wm_focus(uint32_t id)
 {
     struct window *w=id?findwin((int)id):NULL;
     if(id && (!w || !w->video)) return -ENOENT_;
     if((uint32_t)focused==id)return 0;
+    activation=0;
     wm_direct_cancel();
     struct window *old=findwin(focused);
     if(old) {

@@ -7,6 +7,7 @@ extern int wm_owner;
 int wm_acquire(struct proc *p);
 void wm_release(int pid);
 int wm_descendant(const struct proc *p);
+int wm_take_activation(void);
 int wm_open_client(struct proc *p,unsigned type);
 void wm_close_client(int pid,unsigned type);
 int wm_write(int pid,const void *buf,unsigned len);

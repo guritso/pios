@@ -366,6 +366,7 @@ void proc_resume_group(int pid);
 void proc_interrupt_group(int pid);
 int tty_device_access(const struct proc *p);
 int tty_local_control(const struct proc *p);
+int tty_foreground_child(const struct proc *p,int target);
 int tty_camera_visible(const struct proc *p);
 int console_camera_target(int *target);
 int proc_wait(int pid, int *status);
