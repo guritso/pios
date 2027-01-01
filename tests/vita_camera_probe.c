@@ -248,7 +248,12 @@ static void async_test(unsigned stop_phase)
                    a one-skip retry may then acquire a new full frame. */
                 memset(&c,0,sizeof c);m.behavior=4;
                 assert(vita_camera_frame_begin(&dcam,&io,&cfg,&c,now+20,1)==1);
-                assert(vita_camera_frame_poll(&dcam,now+25)==-25);
+                m.behavior=1; /* nothing raised until the second poll */
+                assert(vita_camera_frame_poll(&dcam,now+25)==1);
+                m.dcam[8]=0x47;m.dcam[0x13c/4]=0x12345678u;
+                assert(vita_camera_frame_poll(&dcam,now+32)==-25);
+                assert(c.status==0x47&&c.elapsed==7&&c.poll_gap==7);
+                assert(c.seen[0]==7&&c.seen[1]==7&&c.seen[2]==7&&!c.seen[3]&&!c.seen[4]);
                 assert(!c.guard&&!c.restore&&!dcam.active&&board.active);
                 assert(c.input_size==0x12345678u&&!m.dcam[0x13c/4]);
                 memset(&c,0,sizeof c);m.behavior=0;m.skip=1;

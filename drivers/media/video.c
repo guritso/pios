@@ -94,6 +94,14 @@ static int powerdown(void)
     initialized=warm=0;
     return 0;
 }
+static void report_frame_times(const char *event)
+{
+    char msg[80];
+    snprintf(msg,sizeof msg,"raw=%x t0=%u t1=%u t2=%u t3=%u t4=%u end=%u gap=%u",
+             frame.status,frame.seen[0],frame.seen[1],frame.seen[2],frame.seen[3],
+             frame.seen[4],frame.elapsed,frame.poll_gap);
+    klog("video",event,msg);
+}
 static void report_metrics(void)
 {
     if(!stats.frames||reported==stats.frames)return;
@@ -112,6 +120,7 @@ static void report_frame_error(int rc,int retry)
     snprintf(msg,sizeof msg,"rows=%u/%u guard=%u restore=%u/%d elapsed=%u input=%x",
              frame.yrows,frame.uvrows,frame.guard,frame.restore,sensor.restore,frame.elapsed,frame.input_size);
     klog("video","frame-check",msg);
+    report_frame_times("frame-times");
 }
 static void stop(int cause)
 {
@@ -247,6 +256,8 @@ void video_poll(void)
         if(stats.frames==1)stats.first_ms=done-request_wall;
         else stats.interval_ms=done-last_ready_wall;
         last_ready_wall=done;
+        /* A few good warm frames to compare against failed ones. */
+        if(warm&&stats.frames<=4u)report_frame_times("frame-good");
         warm=1;state=VIDEO_STATE_READY;sequence++;cursor=0;ready_ms=now;
         return;
     }

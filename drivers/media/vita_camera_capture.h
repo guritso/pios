@@ -28,6 +28,9 @@ struct camera_capture_result {
     unsigned yrows, uvrows, ymin, ymax, uvmin, uvmax, checksum;
     uint32_t gate,reset,irq_enable;
     uint32_t route_before[5],route_after[5],control,mode,size,source,sampling,input_size;
+    /* Elapsed ms when raw status bits 0..4 were first polled (meaningful
+     * only for bits set in status), and the longest gap between polls. */
+    unsigned seen[5],poll_gap;
     int result;
 };
 /* Asynchronous form for resident kernel: begin/poll return 1 pending,
@@ -36,7 +39,7 @@ struct camera_dcam_job {
     const struct camera_io *io;
     const struct camera_capture_config *cfg;
     struct camera_capture_result *r;
-    uint32_t deadline, started_ms, timeout_ms;
+    uint32_t deadline, started_ms, timeout_ms, polled_ms;
     unsigned active, started, diagnostic;
 };
 int vita_camera_frame_begin(struct camera_dcam_job *,const struct camera_io *,const struct camera_capture_config *,struct camera_capture_result *,uint32_t now,unsigned skip);

@@ -183,10 +183,14 @@ int vita_camera_frame_poll(struct camera_dcam_job *job,uint32_t now)
         /* Stock copy pulse; no CPU IRQ unmask. Poll local raw flags. */
         WR(D(0x24),0xffffu);WR(D(0x28),IRQ_ALL);
         WR(D(4),1);WR(D(4),0);WR(D(4),2);WR(D(0),0x24u);
-        job->started=1;job->started_ms=now;
+        job->started=1;job->started_ms=job->polled_ms=now;
     }
     uint32_t status=RD(D(0x20));
-    r->status|=status;r->irq|=RD(0x80001004u)&(1u<<6);r->elapsed=now-job->started_ms;
+    r->elapsed=now-job->started_ms;
+    for(unsigned i=0;i<5;i++)if((status&~r->status)&(1u<<i))r->seen[i]=r->elapsed;
+    if(now-job->polled_ms>r->poll_gap)r->poll_gap=now-job->polled_ms;
+    job->polled_ms=now;
+    r->status|=status;r->irq|=RD(0x80001004u)&(1u<<6);
     if(status&IRQ_ERRORS)return finish(job,-25,1);
     if(status&IRQ_DONE)return finish(job,0,1);
     if(r->elapsed>=job->timeout_ms)return finish(job,-24,1);
