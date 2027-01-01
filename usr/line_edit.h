@@ -8,6 +8,8 @@ static unsigned history_count, history_bytes;
 static void remember_line(unsigned len)
 {
     unsigned drop = 0, oldest = 0;
+    if (history_count && str_eq(line, history + history_bytes - history_len[history_count - 1]))
+        return;
     while (history_count - oldest >= HIST || history_bytes - drop + len > HIST_BYTES)
         drop += history_len[oldest++];
     if (oldest) {

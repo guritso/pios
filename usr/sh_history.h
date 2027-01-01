@@ -98,6 +98,13 @@ static void history_save(unsigned used)
             if ((!n && pos) || sys_lseek(fd,pos,SEEK_SET_) != pos) goto done;
             if (size != pos && svc3(SYS_FTRUNCATE,fd,pos,0)) goto done;
             size = pos;
+            /* Skip a repeat of the last record, as bash does with ignoredups. */
+            int at = n - 1 - (int)used;
+            if (at > 0 ? buf[at-1] == '\n' : !at && n == pos) {
+                unsigned i = 0;
+                while (i < used && buf[at+i] == line[i]) i++;
+                if (i == used) goto done;
+            }
         }
         if (size >= 0) {
             line[used] = '\n';

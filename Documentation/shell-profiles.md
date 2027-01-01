@@ -30,7 +30,8 @@ see lines submitted by all shells belonging to the same UID. The default
 file is `/root/.sh_history` for root or `/home/<uid>/.sh_history` for other
 users. Changing HOME does not redirect history writes.
 
-Start a line with a space to exclude it from recall and persistence. Avoid
+A command identical to the last saved one is not saved again. Start a
+line with a space to exclude it from recall and persistence. Avoid
 typing secrets on command lines. History is plain text on the card. Scripts,
 profiles, redirected input and SSH exec requests do not save their contents.
 An explicit interactive invocation of a script can still appear in history.

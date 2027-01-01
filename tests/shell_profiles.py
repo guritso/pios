@@ -149,15 +149,23 @@ with tempfile.TemporaryDirectory() as folder:
             sid = v.command("@open").split()[1]
             assert rpc("@pty 00180050") == "OK"
             send(b"", b"$ ")
+            # Up steps over a repeated command once.
+            send(b"echo twice\r", b"$ ")
+            send(b"echo twice\r", b"$ ")
+            assert b"echo twice" in send(b"\x1b[A", b"echo twice")
             assert b"echo recent" in send(b"\x1b[A", b"echo recent")
         a = v.call("tty_vt_prepare", 0)
-        assert cmd(a, "echo rolled") == "rolled"
+        # Consecutive repeats are stored once; a shared suffix is not a repeat.
+        for word in ("rolled", "rolled", "x echo rolled", "rolled", "rolled"):
+            assert cmd(a, "echo " + word) == word
     finally:
         v.close()
     with PyFatFS(str(card)) as fs:
         history = fs.readbytes("/root/.sh_history")
         assert len(history) < 32768, len(history)
         assert history.startswith(b"echo old\n"), history[:60]
-        assert history.endswith(b"echo old\necho recent\necho rolled\n"), history[-60:]
+        assert history.endswith(b"echo old\necho recent\n"
+                                + (b"echo twice\n" if v.session is not None else b"")
+                                + b"echo rolled\necho x echo rolled\necho rolled\n"), history[-90:]
 
 print("ARM shell login profiles, ENV, dot, script child mode and format fallback passed")
