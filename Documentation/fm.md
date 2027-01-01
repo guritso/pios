@@ -177,3 +177,12 @@ the original three-slot queue completed 1,930,880 samples, delivered
 1,920,000 and dropped 10,880. There were seven possible timing gaps
 and no reported DMA error. Ping sequences 360 through 602 all returned.
 This exercises local playback with PAN, not wireless A2DP playback.
+
+The six-slot USB RAM retest used the same station and script, with PAN,
+ping and repeated SSH sessions. Volume changed from 25% to 10% during
+the run. The listener again reported clean reception. The driver counted
+3,007 blocks in 60,405 ms, 1,924,480 captured samples, 1,920,000 delivered
+and 1,920 dropped. All 239 pings in the measured window (85–323) returned.
+Possible timing gaps increased from seven to eleven, with a maximum block
+interval of 78 ms. The reduction in reader overruns in these two runs
+does not imply lossless capture or isolate scheduling from RF conditions.
