@@ -334,14 +334,15 @@ void local_pcm_mute(int on)
 
 /* ADC0 is shared with the microphone. Keep the stock-verified FM mux
  * and analog playback path unchanged; never route microphone bias here.
- * One pinned page holds three DMA slots. The IRQ re-arms the next slot
+ * Five completed 20 ms blocks can wait behind a busy PAN task. The IRQ re-arms the next slot
  * before a consumer syscall runs; only completed blocks are exposed.
  * A standard DMA channel supports several fragments per block, not
  * linked lists. The 160-frame hardware request size is unchanged. */
-#define FM_SLOTS 3u
-struct fm_page { int16_t pcm[FM_SLOTS][RADIO_DMA_PERIOD]; };
-_Static_assert(sizeof(struct fm_page)<=PAGE_SIZE,"FM ring fits one kernel page");
-static struct fm_page *fm_page;
+#define FM_PAGES 2u
+#define FM_SLOTS 6u
+struct fm_ring { int16_t pcm[FM_SLOTS][RADIO_DMA_PERIOD]; };
+_Static_assert(sizeof(struct fm_ring)<=FM_PAGES*PAGE_SIZE,"FM ring exceeds allocation");
+static struct fm_ring *fm_ring;
 static unsigned fm_dma,fm_slot,fm_head,fm_ready,fm_pos,fm_started;
 static uint32_t fm_saved[5],fm_first_ms,fm_arm_ms;
 static const uint32_t fm_regs[]={VBC+0x10,VBC+0x3c,VBC+0x80,VBC+0x84,APB+0x1c4};
@@ -349,7 +350,7 @@ static const uint32_t fm_masks[]={255,3,63,65535,24};
 static int fm_dma_arm(uint32_t now)
 {
     if(!fm_dma || mic_bad || READ32(MIC_DMA_BASE+8)&1u)return 0;
-    int16_t *p=fm_page->pcm[fm_slot];
+    int16_t *p=fm_ring->pcm[fm_slot];
     clean_invalidate_dcache_range(p,p+RADIO_DMA_PERIOD);
     WRITE32(MIC_DMA_BASE+8,0x30000u);
     WRITE32(MIC_DMA_BASE+12,DMA_W1C|DMA_ENABLE);
@@ -432,14 +433,14 @@ void local_fm_stop(void)
     if(!ok)mic_bad=1;
     for(unsigned i=5;i--;)
         WRITE32(fm_regs[i],(READ32(fm_regs[i])&~fm_masks[i])|fm_saved[i]);
-    /* DMA that cannot be stopped quarantines its destination page. */
+    /* DMA that cannot be stopped quarantines its destination pages. */
     if(ok){
-        clean_invalidate_dcache_range(fm_page,(uint8_t *)fm_page+sizeof *fm_page);
-        memset(fm_page,0,sizeof *fm_page);
-        clean_invalidate_dcache_range(fm_page,(uint8_t *)fm_page+sizeof *fm_page);
-        page_free((uintptr_t)fm_page);
+        clean_invalidate_dcache_range(fm_ring,(uint8_t *)fm_ring+sizeof *fm_ring);
+        memset(fm_ring,0,sizeof *fm_ring);
+        clean_invalidate_dcache_range(fm_ring,(uint8_t *)fm_ring+sizeof *fm_ring);
+        if(page_free_run(MEM_AUDIO,(uintptr_t)fm_ring,FM_PAGES))mic_bad=1;
     }
-    fm_page=0;
+    fm_ring=0;
     fm_dma=fm_ready=0;
 }
 __attribute__((noinline,used)) int local_fm_period(int pid,void *out,unsigned bytes)
@@ -450,16 +451,16 @@ __attribute__((noinline,used)) int local_fm_period(int pid,void *out,unsigned by
     if(phase!=PLAY || muted) return -EAGAIN_;
     if(!fm_dma){
         if(READ32(VBC+0x18)&MIC_VB_DMA) return -EBUSY_;
-        fm_page=(struct fm_page *)page_alloc_for(MEM_AUDIO);
-        if(!fm_page)return -ENOMEM_;
-        uintptr_t p=(uintptr_t)fm_page;
-        if(p<0x14000000u || p+sizeof *fm_page>0x14374000u || (p&31u)){
-            page_free(p);fm_page=0;return -EIO_;
+        fm_ring=(struct fm_ring *)page_alloc_run(MEM_AUDIO,FM_PAGES,0,0x14374000u);
+        if(!fm_ring)return -ENOMEM_;
+        uintptr_t p=(uintptr_t)fm_ring;
+        if(p<0x14000000u || p+sizeof *fm_ring>0x14374000u || (p&31u)){
+            page_free_run(MEM_AUDIO,p,FM_PAGES);fm_ring=0;return -EIO_;
         }
         int rc=mic_dma_acquire();
         if(rc<0){
             if(mic_channel)mic_dma_release();
-            page_free(p);fm_page=0;return rc;
+            page_free_run(MEM_AUDIO,p,FM_PAGES);fm_ring=0;return rc;
         }
         fm_dma=1;fm_slot=fm_head=fm_ready=fm_pos=fm_started=0;
         fm_stats=(struct radio_stream){.version=RADIO_STREAM_VERSION};
@@ -480,7 +481,7 @@ __attribute__((noinline,used)) int local_fm_period(int pid,void *out,unsigned by
         return rc;
     }
     if(!fm_ready)return -EAGAIN_;
-    int16_t *p=fm_page->pcm[fm_head];
+    int16_t *p=fm_ring->pcm[fm_head];
     unsigned n=RADIO_DMA_PERIOD-fm_pos;
     if(n>bytes/2u)n=bytes/2u;
     /* Only this completed slot, never the active DMA destination. */

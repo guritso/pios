@@ -87,11 +87,11 @@ unmeasured.
 
 The new capture path groups four 160-sample ADC requests per DMA block.
 IRQ31 retires a completed 640-sample block and immediately arms the next
-slot. Scheduler polling handles missed interrupts. Three slots occupy
-one demand-allocated pinned 4 KiB page; if the reader falls behind, the
+slot. Scheduler polling handles missed interrupts. Six slots occupy
+two demand-allocated pinned 4 KiB pages; if the reader falls behind, the
 oldest unread samples are dropped and counted. Only completed blocks are
 exposed to the local owner. ADC gain, clocks, mux and the DMA route are
-restored on stop; a page is quarantined if DMA cannot be stopped safely.
+restored on stop; both pages are quarantined if DMA cannot be stopped safely.
 The microphone and the existing speaker path retain ownership rules.
 
 `RADIO_STREAM` returns a versioned snapshot: completion and delivered

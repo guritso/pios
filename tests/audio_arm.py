@@ -367,7 +367,7 @@ try:
     ring_base=word(rx+20)
     def capture(value,ms,irq=True):
         addr=word(rx+20)
-        assert addr in (ring_base,ring_base+1280,ring_base+2560)
+        assert addr in range(ring_base,ring_base+6*1280,1280)
         v.cpu.mem_write(addr,struct.pack('<640h',*([value]*640)))
         now[0]=ms
         v.put(rx+8,0);v.put(rx+12,512)
@@ -385,15 +385,19 @@ try:
     capture(123,24)
     fm_read(160,123)
     capture(234,37)
-    capture(345,50)  # drop the unread 480 samples from first slot
+    capture(345,50)
+    capture(346,63)
+    capture(347,76)
+    assert fm_stats()[5]==0
+    capture(348,89)  # drop the unread 480 samples from first slot
     fm_read(640,234)
-    fm_read(640,345)
+    for value in range(345,349):fm_read(640,value)
     assert v.call('local_fm_period',7,fm_buffer,1280)==2**32-11
-    capture(456,64,False)
+    capture(456,103,False)
     fm_read(640,456)
     stats=fm_stats()
-    assert stats[:8]==(1,1,4,2560,2080,480,3,1),stats
-    assert stats[8:12]==(40,13,14,0),stats
+    assert stats[:8]==(1,1,7,4480,4000,480,6,1),stats
+    assert stats[8:12]==(79,13,14,0),stats
     v.put(rx+8,0);v.put(rx+12,512)
     abort_stream()
     assert word(VBC+0x3c)==old_mux and not word(VBC+0x18)&0x800
