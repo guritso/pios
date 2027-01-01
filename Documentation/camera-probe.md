@@ -480,3 +480,22 @@ Fourteen requests recovered from 17 bit-6 events, including one third
 retry. Closing metrics: first frame 1789 ms, last gap 200 ms, prepare
 11 ms, DMA 126 ms, finish 12 ms and RGB conversion 14 ms. No change in
 overall frame rate is established. Bit 6 remains unresolved.
+
+### Status bit timing on the physical VITA
+
+RAM image 772d5d99c68d0e2b50e0ad224dc711c709d106c29cc51ffd516fbb05510d96f4
+(7da55fd) logs when each raw status bit is first polled. One session
+captured 187 frames, and five requests each recovered on the first retry.
+
+| ms after start | bit 1 | bits 0 and 2 | bits 3 and 4 | bit 6 |
+| --- | --- | --- | --- | --- |
+| Good warm frames (3) | 27-29 | 64-65 | 126-130 | none |
+| Failed frames (5) | 27-29 | 61-65 | none | 80-114 |
+
+Every failure came after bits 0 and 2, partway through the kept frame and
+not in the discarded one. The longest gap between polls was 6 ms in both
+groups, so slow polling is not indicated. Errors were logged at 127111,
+131991, 136876, 141785 and 152105 ms: gaps of 4880, 4885, 4909 and 10320.
+The previous session has some gaps near 5 s but also irregular bursts.
+No PiOS timer has been matched to this spacing. The cause is unresolved;
+a run with Bluetooth stopped is the next comparison.
