@@ -499,3 +499,20 @@ groups, so slow polling is not indicated. Errors were logged at 127111,
 The previous session has some gaps near 5 s but also irregular bursts.
 No PiOS timer has been matched to this spacing. The cause is unresolved;
 a run with Bluetooth stopped is the next comparison.
+
+### Bluetooth comparison on the same boot
+
+| Run | Uptime | Bluetooth | Frames | Recovered errors | DMA start to end | Longest poll gap |
+| --- | --- | --- | --- | --- | --- | --- |
+| 1 | 122-163 s | on | 187 | 5 | 126-130 ms | 6 ms |
+| 2 | 324-356 s | off | 152 | 0 | 144 ms | 1 ms |
+| 3 | 434-461 s | on | 127 | 0 | 140-141 ms | 1 ms |
+
+The last two columns are from the first good warm frames of each run.
+Run 3 was clean with Bluetooth connected, so this does not show that
+Bluetooth causes bit 6. USB stayed connected in all three runs, so the
+cable does not separate them either. Run 1 started each capture at a
+different point relative to the sensor and had longer poll gaps; whether
+that is a cause or a side effect is unknown. Runs 2 and 3 held a 200 ms
+cadence (5 captures/s). Bits 2 and 3 are 63-65 ms apart, so each cycle
+appears to span three sensor frames. That is an inference from timing.
