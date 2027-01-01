@@ -10,8 +10,9 @@ int radio_busy(void){ return owner!=0; }
 int radio_open(int pid)
 {
     if(platform!=VITA_BOARD) return -ENODEV_;
-    /* Shared RF clocks have only been validated with the BT core idle. */
-    if(owner || bluetooth_service.state()!=SERVICE_OFF) return -EBUSY_;
+    /* Keep the clock snapshot valid until fm_survey_close restores it. */
+    enum service_state bt=bluetooth_service.state();
+    if(owner || (bt!=SERVICE_OFF && bt!=SERVICE_ON)) return -EBUSY_;
     struct fm_cal cal={0};
     if(fm_survey_open(&cal)) return -EIO_;
     owner=pid;

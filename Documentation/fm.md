@@ -50,7 +50,9 @@ and 107.9 MHz. These tests do not establish that any station was audible.
 
 The experimental PAN kernel exposes /dev/radio0 to local sessions.
 The receiver is exclusive, close-on-exec and released on exit.
-Bluetooth must be off while it is owned. Initial calibration is still
+Bluetooth must be stable (off or working) before open. Keep its power
+state fixed until close restores the shared clock settings. PAN coexistence
+requires physical validation. Initial calibration is still
 synchronous. Tuning and hardware seek run asynchronously. Pass a scalar
 frequency in kHz to RADIO_TUNE, RADIO_SEEK_UP or RADIO_SEEK_DOWN. Poll
 RADIO_STATUS with a writable struct fm_sample. EAGAIN means in progress,
@@ -165,3 +167,13 @@ The operator subsequently confirmed the speaker reproduction sounded good,
 but the station had weak reception. The wired headset did not reproduce
 audio; it was useful only as an antenna in this test. This is a reception
 and separate output-route issue, not evidence of a DMA timing failure.
+
+## FM with an established PAN connection
+
+The first USB RAM test used 91.7 MHz, the speaker at 25%, the wired
+headset as an antenna and repeated SSH sessions over PAN. The listener
+reported clean reception after positioning the antenna. Over 60,381 ms
+the original three-slot queue completed 1,930,880 samples, delivered
+1,920,000 and dropped 10,880. There were seven possible timing gaps
+and no reported DMA error. Ping sequences 360 through 602 all returned.
+This exercises local playback with PAN, not wireless A2DP playback.
