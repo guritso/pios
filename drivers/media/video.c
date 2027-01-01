@@ -214,7 +214,7 @@ void video_poll(void)
         }
         memset(&frame,0,sizeof frame);
         unsigned start=sys_timer_ms();
-        int rc=vita_camera_frame_begin(&dcam,&io,&config,&frame,now,video_start_skip(warm,retries));
+        int rc=vita_camera_frame_begin(&dcam,&io,&config,&frame,now,warm?1u:6u);
         stats.prepare_ms=sys_timer_ms()-start;
         if(rc<0){report_frame_error(rc,0);if(frame.guard)faulted=1;stop(-EIO_);return;}
         state=VIDEO_STATE_CAPTURING;

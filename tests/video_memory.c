@@ -47,8 +47,6 @@ int main(void)
 {
     preview_test();
     for(int rc=-29;rc<=-20;rc++){
-        assert(video_start_skip(0,0)==6 && video_start_skip(0,3)==6);
-        assert(video_start_skip(1,0)==0 && video_start_skip(1,1)==1);
         assert(video_retry_cold(0,1,rc,22,0x47));
         assert(!video_retry_cold(1,1,rc,22,0x47));
         assert(video_retry_cold(1,2,rc,22,0x47)==(rc!=-25));

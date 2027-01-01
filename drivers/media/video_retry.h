@@ -21,10 +21,3 @@ static inline int video_retry_cold(int warm,unsigned attempt,int rc,
     if(attempt==1)return 0;
     return !(rc==-25 && stage==22 && status==0x47);
 }
-
-/* The sensor remains powered between shots. Discard a frame on warm
- * retries only, and always use full settling after a cold restart. */
-static inline unsigned video_start_skip(int warm,unsigned retries)
-{
-    return warm ? (retries ? 1u : 0u) : 6u;
-}

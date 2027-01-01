@@ -458,3 +458,13 @@ skip 0 on the first warm attempt. Warm retries still discard one frame
 and cold initialization discards six. Keep tracking bit 6 and compare
 visible frame counters under equivalent network loads. Host tests verify
 pixel equality for both panel dimensions and all rotations.
+
+### Warm skip 0 regression on the physical VITA
+
+USB RAM boot of 052b8d1 reached the camera from the graphical Terminal
+with the focus change. After seven completed frames, raw 0x47 occurred
+at 73925 ms (skip 0), then twice with skip 1 and once with skip 6 after a
+sensor restart. The bounded recovery budget was exhausted. One failure
+sequence cannot identify the underlying cause. Restore the previous
+warm skip 1 on every request and keep strip conversion (last RGB time
+14 ms). Compare visible display counters again on hardware.
