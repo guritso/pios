@@ -140,5 +140,24 @@ with tempfile.TemporaryDirectory() as folder:
         assert b"ORDER=system" not in history and b"CHILD=only" not in history
         if v.session is not None:
             assert history.endswith(b"echo persist\necho shared\n"), history[-300:]
+        # Edited or copied in above the cap: still loads, and the next
+        # command brings it back under the cap instead of being dropped.
+        fs.writebytes("/root/.sh_history", b"echo old\n" * 5000 + b"echo recent\necho torn")
+    v = Vita(card)
+    try:
+        if v.session is not None:
+            sid = v.command("@open").split()[1]
+            assert rpc("@pty 00180050") == "OK"
+            send(b"", b"$ ")
+            assert b"echo recent" in send(b"\x1b[A", b"echo recent")
+        a = v.call("tty_vt_prepare", 0)
+        assert cmd(a, "echo rolled") == "rolled"
+    finally:
+        v.close()
+    with PyFatFS(str(card)) as fs:
+        history = fs.readbytes("/root/.sh_history")
+        assert len(history) < 32768, len(history)
+        assert history.startswith(b"echo old\n"), history[:60]
+        assert history.endswith(b"echo old\necho recent\necho rolled\n"), history[-60:]
 
 print("ARM shell login profiles, ENV, dot, script child mode and format fallback passed")

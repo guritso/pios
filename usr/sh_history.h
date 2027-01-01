@@ -30,7 +30,7 @@ static void history_load(int local)
     if (fd < 0) return;
     int size = sys_lseek(fd, 0, SEEK_END_);
     int start = size > HISTORY_TAIL ? size - HISTORY_TAIL : 0;
-    if (size > 0 && size <= HISTORY_FILE_MAX && sys_lseek(fd, start, SEEK_SET_) == start) {
+    if (size > 0 && sys_lseek(fd, start, SEEK_SET_) == start) {
         char block[256];
         unsigned used = 0;
         int skip = start != 0, n;
@@ -84,7 +84,8 @@ static void history_save(unsigned used)
     int fd = history_open(O_RDWR | O_CREAT);
     if (fd < 0) return;
     int size = sys_lseek(fd, 0, SEEK_END_);
-    if (size >= 0 && size <= HISTORY_FILE_MAX) {
+    if (size >= 0) {
+        /* Also recovers a file that was edited or copied in above the cap. */
         if ((unsigned)size + used + 1 > HISTORY_FILE_MAX) size = history_trim(fd, size);
         /* Never join an interrupted last record to a new command. Discard
            the incomplete suffix before appending a full line. */
