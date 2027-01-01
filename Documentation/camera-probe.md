@@ -435,3 +435,12 @@ DCAM 130 ms, preparation 10 ms, finalization 12 ms, RGB565 preview
 that the underlying framing error has disappeared, nor that every
 future session will be uninterrupted. The steady preview remains
 approximately five frames per second.
+
+### Bounded warm retry candidate
+
+For a warm request with a verified rollback, stage 22, rc -25 and raw
+0x47 on the second failure, retry once more without cycling the sensor.
+Reserve the third retry for cold reinitialization. Keep all existing
+frame, DMA, ownership and deadline checks. This targets the two long
+stalls above. It does not diagnose bit 6 or establish a higher FPS.
+Host coverage is in tests/video_memory.c. Physical timing is pending.

@@ -229,12 +229,8 @@ void video_poll(void)
                                           sensor.restore,board.active,dcam.active);
             report_frame_error(rc,retry?(int)retries+1:0);
             if(retry){
-                /* A cold failure or second warm failure requires a full
-                   verified power-down and six-frame warm-up. The first
-                   warm retry keeps the powered sensor. The same global
-                   deadline and three retries bound cold and warm errors. */
                 retries++;
-                if(!warm||retries>1u){
+                if(video_retry_cold(warm,retries,rc,frame.stage,frame.status)){
                     if(powerdown()){stop(-EIO_);return;}
                     retry_after=now+30u;
                 }else retry_after=now+20u;

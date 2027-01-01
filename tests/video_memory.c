@@ -47,6 +47,12 @@ int main(void)
 {
     preview_test();
     for(int rc=-29;rc<=-20;rc++){
+        assert(video_retry_cold(0,1,rc,22,0x47));
+        assert(!video_retry_cold(1,1,rc,22,0x47));
+        assert(video_retry_cold(1,2,rc,22,0x47)==(rc!=-25));
+        assert(video_retry_cold(1,2,rc,22,0x4f));
+        assert(video_retry_cold(1,2,rc,21,0x47));
+        assert(video_retry_cold(1,3,rc,22,0x47));
         assert(video_retry_allowed(rc,0,0,0,0,1,0)==(rc==-24||rc==-25||rc==-28));
         assert(video_retry_allowed(rc,1,0,0,0,1,0)==(rc==-24||rc==-25||rc==-28));
         assert(video_retry_allowed(rc,2,0,0,0,1,0)==(rc==-24||rc==-25||rc==-28));
