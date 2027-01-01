@@ -98,18 +98,19 @@ def arm_listings():
             line = f"{i} test listing-event OK".encode()
             v.cpu.mem_write(v.buffer, line + b"\x00")
             v.call("log_commit", v.buffer)
-        default_log = request(b"dmesg\r")
+        # A leading space keeps history from trying, and logging, the absent card.
+        default_log = request(b" dmesg\r")
         assert b"omitted" not in default_log, default_log
         default_rows = [int(x) for x in re.findall(rb"^(\d+) test listing-event OK\r?$", default_log, re.M)]
         assert default_rows == list(range(6, 70)), default_rows
-        full_log = request(b"dmesg --all\r")
+        full_log = request(b" dmesg --all\r")
         got = [int(x) for x in re.findall(rb"^(\d+) test listing-event OK\r?$", full_log, re.M)]
         assert got == list(range(6, 70)), got
-        piped = request(b"dmesg | wc -l\r")
+        piped = request(b" dmesg | wc -l\r")
         assert b"64" in piped.splitlines(), piped
-        alias = request(b"cat /proc/kmsg\r")
+        alias = request(b" cat /proc/kmsg\r")
         assert [int(x) for x in re.findall(rb"^(\d+) test listing-event OK\r?$", alias, re.M)] == list(range(6,70))
-        skip = request(b"dmesg 3\r")
+        skip = request(b" dmesg 3\r")
         assert [int(x) for x in re.findall(rb"^(\d+) test listing-event OK\r?$", skip, re.M)] == list(range(6,67))
         print("ARM PTY/file/pipe listings, legacy pages and complete log cursor OK")
     finally:
