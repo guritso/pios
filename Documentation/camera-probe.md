@@ -444,3 +444,17 @@ Reserve the third retry for cold reinitialization. Keep all existing
 frame, DMA, ownership and deadline checks. This targets the two long
 stalls above. It does not diagnose bit 6 or establish a higher FPS.
 Host coverage is in tests/video_memory.c. Physical timing is pending.
+
+### Visible preview and warm capture
+
+In two USB sessions with the graphical Terminal still focused, the
+driver reported 144 frames (27 recovered requests) and 283 frames
+(7 recovered requests). Those counts were captures, not presentations.
+A separate focused display sample advanced by 76 frames in 15.15 s.
+
+The next candidate requires the graphical client's own input focus,
+converts quarter-turn RGB565 previews in eight-row strips, and uses
+skip 0 on the first warm attempt. Warm retries still discard one frame
+and cold initialization discards six. Keep tracking bit 6 and compare
+visible frame counters under equivalent network loads. Host tests verify
+pixel equality for both panel dimensions and all rotations.

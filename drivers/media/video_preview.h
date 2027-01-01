@@ -32,14 +32,29 @@ static inline void video_render_rgb565(const uint8_t *luma,const uint8_t *chroma
         default:xs[x]=rx*SW;break;
         }
     }
-    for(unsigned y=0;y<h;y++){
-        unsigned ry=oy+y*ch/h,yo;
-        switch(rotation){
-        case 0:yo=ry*SW;break;
-        case 1:yo=ry;break;
-        case 2:yo=(SH-1u-ry)*SW;break;
-        default:yo=SW-1u-ry;break;
+    /* Quarter turns otherwise revisit hundreds of strided source lines
+       per output row. Convert a cache-sized strip in sensor row order. */
+    if(rotation&1u){
+        enum { ROWS=8 };
+        for(unsigned y=0;y<h;y+=ROWS){
+            unsigned columns[ROWS],rows=h-y<ROWS?h-y:ROWS;
+            for(unsigned j=0;j<rows;j++){
+                unsigned ry=oy+(y+j)*ch/h;
+                columns[j]=rotation==1?ry:SW-1u-ry;
+            }
+            for(unsigned x=0;x<w;x++){
+                const uint8_t *l=luma+xs[x],*uv=chroma+xs[x];
+                for(unsigned j=0;j<rows;j++){
+                    unsigned i=columns[j],c=i&~1u;
+                    out[j*w+x]=video_rgb565(l[i],(int)uv[c]-128,(int)uv[c+1]-128);
+                }
+            }
+            out+=rows*w;
         }
+        return;
+    }
+    for(unsigned y=0;y<h;y++){
+        unsigned ry=oy+y*ch/h,yo=(rotation?SH-1u-ry:ry)*SW;
         for(unsigned x=0;x<w;x++){
             unsigned i=yo+xs[x],c=i&~1u;
             *out++=video_rgb565(luma[i],(int)chroma[c]-128,(int)chroma[c+1]-128);
