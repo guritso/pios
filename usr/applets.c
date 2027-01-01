@@ -584,7 +584,7 @@ static void dmesg_previous(void)
 
 #endif
 
-static void dmesg_stream(unsigned skip)
+static void dmesg_records(unsigned skip, unsigned filed, int after_file)
 {
     unsigned serial, count, missed = 0;
     int rc = sys_klog("@snapshot", cbuf, sizeof cbuf);
@@ -594,6 +594,10 @@ static void dmesg_stream(unsigned skip)
     if (!*end) { fail(-EIO_); return; }
     *end++ = 0;
     if (!parse_u32(cbuf, &serial) || !parse_u32(end, &count)) { fail(-EIO_); return; }
+    if (after_file && filed - serial <= count) {
+        count -= filed - serial;
+        serial = filed;
+    }
     if (skip > count) skip = count;
     for (unsigned i = 0; i < count - skip; i++) {
         char arg[20] = "@record:";
@@ -610,6 +614,34 @@ static void dmesg_stream(unsigned skip)
         success = 0;
         err_text("dmesg: records overwritten during read\n");
     }
+}
+static void dmesg_stream(unsigned skip) { dmesg_records(skip, 0, 0); }
+
+static void dmesg_all(void)
+{
+#ifdef PIOS_NOR_BOOT
+    /* An open reader makes the kernel keep new lines in RAM and postpones
+     * rotation, so the file and the serial below describe the same point. */
+    int fd = sys_open("/var/log/kernel.log", O_RDONLY);
+    if (fd >= 0) {
+        unsigned filed = 0;
+        int rc = sys_klog("@filed", cbuf, sizeof cbuf);
+        if (rc >= 0 && !parse_u32(cbuf, &filed)) rc = -EIO_;
+        if (rc >= 0) {
+            int old = sys_open("/var/log/kernel.log.1", O_RDONLY);
+            if (old >= 0) {
+                rc = stream_copy(old);
+                sys_close(old);
+            }
+        }
+        if (rc >= 0) rc = stream_copy(fd);
+        if (rc < 0) fail(rc);
+        else dmesg_records(0, filed, 1);
+        sys_close(fd);
+        return;
+    }
+#endif
+    dmesg_stream(0);
 }
 #include "monitor.h"
 
@@ -1243,7 +1275,7 @@ static void dispatch(enum applet app, int argc, char **argv, char **envp)
 #ifdef PIOS_NOR_BOOT
         if (argc == 2 && str_eq(arg, "--previous")) { dmesg_previous(); break; }
 #endif
-        if (argc == 2 && str_eq(arg, "--all")) dmesg_stream(0);
+        if (argc == 2 && str_eq(arg, "--all")) dmesg_all();
         else if (argc == 3 && str_eq(arg, "-b") && text_len(argv[2]) <= 2) {
             copy_str(pbuf, "-b");
             copy_str(pbuf + 2, argv[2]);

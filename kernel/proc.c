@@ -3625,6 +3625,8 @@ __attribute__((noinline)) static void handle_other_syscall(struct trapframe *tf)
 #ifdef PIOS_NOR_BOOT
             if (!strncmp(arg,"@previous:",10))
                 rc=current->cred.uid ? -EPERM_ : crash_read(arg+10,out);
+            else if (!strcmp(arg,"@filed"))
+                snprintf(out,sizeof out,"%u",kmsg_filed());
             else
 #endif
             if (arg[0] == '@') rc = log_cursor(arg, out);

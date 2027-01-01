@@ -277,6 +277,7 @@ int main(void)
             crash_mark(TRACE_LIVE,0);
             ab_live_tick();
             crash_tick(elapsed);
+            kmsg_tick(elapsed);
         }
         /* Require the user-mode supervisor to have reached its event loop.
          * A stalled scheduler, failed spawn or dead service never confirms. */
@@ -286,7 +287,7 @@ int main(void)
             awaiting_health=0;
             int rc=boot_health_ok();
             klog("boot","handoff",rc ? "failed" : "confirmed");
-            if (!rc) crash_init();
+            if (!rc) { crash_init(); kmsg_init(elapsed); }
         }
 #endif
     }
@@ -299,6 +300,7 @@ int main(void)
     /* Finish SD programming and readback before releasing the rails. */
     while (swap_busy()) {}
 #ifdef PIOS_NOR_BOOT
+    kmsg_flush();
     crash_stop(shutdown_pending);
 #endif
     start = sys_timer_ms();

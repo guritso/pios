@@ -747,6 +747,7 @@ int eject_sd(void)
         return -1;
 #ifdef PIOS_NOR_BOOT
     crash_detach();
+    kmsg_detach();
 #endif
 #ifdef __arm__
     if (volumes[SD].scan_entry) proc_storage_wake();

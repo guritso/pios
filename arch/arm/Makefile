@@ -117,8 +117,9 @@ arm/app/live.o arm/app/proc.o: ../include/pios/release.h
 arm/app/live.o arm/app/ab.o arm/app/sd_update.o: ../include/pios/bootctl.h  ../boot/ab.h ../boot/vita/board.h
 vpath %.s ../boot/vita
 CFLAGS_NOR = -DPIOS_NOR_BOOT
-APP_OBJS1 += arm/app/crash.o
-arm/app/main.o arm/app/crash.o arm/app/sched.o arm/app/proc.o arm/app/block.o: ../include/pios/crash.h
+APP_OBJS1 += arm/app/crash.o arm/app/kmsg.o
+arm/app/kmsg.o: ../include/pios/release.h
+arm/app/main.o arm/app/crash.o arm/app/kmsg.o arm/app/log.o arm/app/sched.o arm/app/proc.o arm/app/block.o: ../include/pios/crash.h
 arm/app/log.o: ../boot/vita/board.h
 arm/app/console.o: ../drivers/video/boot.h ../drivers/video/boot-logo.h ../drivers/video/boot-logo-render.h
 arm/app/main.o arm/sys/syscode.o: ../boot/vita/splash.h

@@ -516,6 +516,18 @@ check-crash: | build
 	$(CC) -std=c11 -Wall -Wextra -Werror -I. -Iinclude tests/crash.c -o build/test-crash
 	build/test-crash
 
+.PHONY: check-kmsg
+check-kmsg: | build
+	$(CC) -std=c11 -Wall -Wextra -I. -Iinclude tests/kmsg.c vendor/fatfs/ff.c vendor/fatfs/ffunicode.c -o build/test-kmsg
+	rm -f build/kmsg.img
+	truncate -s 40M build/kmsg.img
+	mkfs.fat -F 32 -s 1 build/kmsg.img >/dev/null
+	build/test-kmsg build/kmsg.img
+
+.PHONY: check-kmsg-arm
+check-kmsg-arm: nor-v2
+	PIOS_ARM_BUILD=$(V2_OUT) uv run --no-project --with unicorn --with pynacl --with pyfatfs --with 'setuptools<81' python -B tests/kmsg_arm.py
+
 .PHONY: check-crash-arm
 check-crash-arm: vita-kernel
 	VITA_OUT=$(VITA_OUT) $(PY) tests/crash_arm.py

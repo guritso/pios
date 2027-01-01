@@ -38,7 +38,7 @@ static const char *const usage[APP_COUNT] = {
     [APP_date] = "date [-s DATE TIME]\nRead/set the local RTC.\nYYYY-MM-DD HH:MM:SS",
     [APP_df] = "df [-h]\nShow volume usage.\n  -h  readable sizes",
 #ifdef PIOS_NOR_BOOT
-    [APP_dmesg] = "dmesg [OFFSET | --all]\n  dmesg --previous\nKernel log\n\n  dmesg 5",
+    [APP_dmesg] = "dmesg [OFFSET | --all]\n  dmesg --previous\nKernel log\n--all adds /var/log/kernel.log\n\n  dmesg 5",
 #elif defined(PIOS_PAN)
     [APP_dmesg] = "dmesg [OFFSET | --all]\nKernel log\n\n  dmesg 5",
 #else

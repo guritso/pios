@@ -137,29 +137,21 @@ void log_read_skip(unsigned skip, char *out)
         return;
     }
     unsigned avail = used - skip;
-    unsigned start = (head + RECORDS - avail) % RECORDS;
-    unsigned size = 0;
-    unsigned first_idx = avail;
-    for (unsigned i = 0; i < avail; i++) {
-        unsigned idx = (start + i) % RECORDS;
-        const char *line = records[idx];
-        unsigned need = (unsigned)strlen(line) + 1;
-        if (size + need >= MSG - 24) {
-            first_idx = avail - i;
-            break;
-        }
-        size += (unsigned)sprintf(out + size, "%s\n", line);
+    unsigned size = 0, shown = 0;
+    /* Fit whole records backwards from the newest, then print them in order. */
+    while (shown < avail) {
+        unsigned idx = (head + 2 * RECORDS - skip - shown - 1) % RECORDS;
+        unsigned need = (unsigned)strlen(records[idx]) + 1;
+        if (size + need >= MSG - 24) break;
+        size += need;
+        shown++;
     }
-    if (first_idx < avail) {
-        unsigned hidden = avail - first_idx;
-        char prefix[32];
-        int plen = sprintf(prefix, "[dmesg %u omitted]\n", hidden);
-        if ((unsigned)plen + size < MSG) {
-            memmove(out + plen, out, size + 1);
-            memcpy(out, prefix, (size_t)plen);
-            size += (unsigned)plen;
-        }
-    }
+    size = 0;
+    if (shown < avail)
+        size = (unsigned)sprintf(out, "[dmesg %u omitted]\n", avail - shown);
+    for (; shown; shown--)
+        size += (unsigned)sprintf(out + size, "%s\n",
+                                  records[(head + 2 * RECORDS - skip - shown) % RECORDS]);
     if (size && out[size - 1] == '\n')
         out[size - 1] = 0;
 }
@@ -201,6 +193,14 @@ void log_read(const char *arg, char *out)
 
 #ifdef PIOS_NOR_BOOT
 unsigned log_sequence(void) { return next_record; }
+
+/* Retained line with this serial, or null once it is overwritten. */
+const char *log_line(unsigned serial)
+{
+    unsigned distance = next_record - serial;
+    return !distance || distance > used ? 0 : records[(head + RECORDS - distance) % RECORDS];
+}
+unsigned log_oldest(void) { return next_record - used; }
 
 unsigned log_tail(char (*out)[WIDTH], unsigned capacity)
 {
